@@ -51,6 +51,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
 import com.circaso.ramp.domain.support.MerchantPasskeys
@@ -78,6 +79,7 @@ import com.circaso.ramp.domain.support.TestPayouts
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
+import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.BlockUser
@@ -91,6 +93,7 @@ import com.circaso.ramp.domain.usecases.FinishPasskeyRegistration
 import com.circaso.ramp.domain.usecases.FinishPasskeySignIn
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
+import com.circaso.ramp.domain.usecases.GetKesWithdrawal
 import com.circaso.ramp.domain.usecases.GetMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
@@ -110,10 +113,12 @@ import com.circaso.ramp.domain.usecases.HandlePaymentCallback
 import com.circaso.ramp.domain.usecases.HandlePayoutCallback
 import com.circaso.ramp.domain.usecases.HandleSaleTransfer
 import com.circaso.ramp.domain.usecases.ListBlocks
+import com.circaso.ramp.domain.usecases.ListKesWithdrawals
 import com.circaso.ramp.domain.usecases.ListMerchantOrders
 import com.circaso.ramp.domain.usecases.ListMerchants
 import com.circaso.ramp.domain.usecases.ListOrders
 import com.circaso.ramp.domain.usecases.ListPasskeys
+import com.circaso.ramp.domain.usecases.ListPayoutNumbers
 import com.circaso.ramp.domain.usecases.ListReviewOrders
 import com.circaso.ramp.domain.usecases.ListRoutingDecisions
 import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
@@ -122,6 +127,7 @@ import com.circaso.ramp.domain.usecases.LockWithdrawals
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.ReleaseOrders
 import com.circaso.ramp.domain.usecases.RemovePasskey
+import com.circaso.ramp.domain.usecases.RemovePayoutNumber
 import com.circaso.ramp.domain.usecases.RequestSecurityCode
 import com.circaso.ramp.domain.usecases.RequestSignInCode
 import com.circaso.ramp.domain.usecases.ResetVerification
@@ -154,6 +160,8 @@ import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UpdateEngineSettings
 import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.ramp.domain.usecases.VerifySignInCode
+import com.circaso.ramp.domain.usecases.WithdrawKes
+import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.shared.Asset
 import com.circaso.shared.Money
@@ -392,7 +400,30 @@ class Harness {
     val startOffRamp =
         StartOffRamp(gates, accounts, wallets, quotes, orders, merchants, counters, engine, balancesReader, clock)
     val saleTransfer = HandleSaleTransfer(orders, saleFunding, salePayouts, alerts)
-    val payoutCallback = HandlePayoutCallback(merchants, orders, salePayouts, testPayouts)
+    val payoutNumbers = MemoryPayoutNumbers()
+    val kesWithdrawalRows = MemoryKesWithdrawals()
+    val kesWithdrawals =
+        KesWithdrawals(
+            merchants = merchants,
+            credentials = credentials,
+            pins = pins,
+            sessions = sessions,
+            providers = providers,
+            balances = balancesReader,
+            fees = payoutFees,
+            settings = book,
+            numbers = payoutNumbers,
+            withdrawals = kesWithdrawalRows,
+            holds = payoutHolds,
+            transactor = transactor,
+            clock = clock,
+            stepUp = stepUp,
+            security = securityRows,
+            alerts = merchantAlerts,
+            rampAlerts = alerts,
+            journal = journal,
+        )
+    val payoutCallback = HandlePayoutCallback(merchants, orders, salePayouts, testPayouts, kesWithdrawals)
     val sweepSales = SweepSales(orders, saleFunding, salePayouts, saleFlow, clock)
     val resolveOrder = ResolveOrder(orders, merchants, flow, saleFlow, clock)
     val runRechecks = RunRechecks(orders, flow, salePayouts, saleFunding)
@@ -515,13 +546,14 @@ class Harness {
             alerts,
             transactor,
             clock,
+            payoutNumbers,
         )
     val alertSender =
         AlertSender(alertRows, merchants, securityRows, email, null, lockLinks, book, clock)
     val dailySummaries = DailySummaries(securityRows, ledger, merchantAlerts, clock)
     val merchantOrders = ListMerchantOrders(orders)
     val restorer = SessionRestorer(merchants, sessions, copies, email, clock)
-    val endSessions = EndSessions(merchants, orders, sessions, clock, topUpRows, restorer)
+    val endSessions = EndSessions(merchants, orders, sessions, clock, topUpRows, restorer, kesWithdrawalRows)
     val restoreSessions = RestoreSessions(merchants, restorer, clock)
 
     /** A restart that also lost Redis (or its working copies): what used to happen on every restart. */
@@ -851,6 +883,16 @@ class Harness {
     suspend fun payoutSweep(): Int = sweepSales(TESTNET) + runRechecks() + testPayouts.sweep()
 
     /** The portal's security routes over this harness (2026-11-24). */
+    fun kesWithdrawalService(): KesWithdrawalService =
+        KesWithdrawalService(
+            ListPayoutNumbers(kesWithdrawals),
+            AddPayoutNumber(kesWithdrawals),
+            RemovePayoutNumber(kesWithdrawals),
+            WithdrawKes(kesWithdrawals),
+            ListKesWithdrawals(kesWithdrawals),
+            GetKesWithdrawal(kesWithdrawals),
+        )
+
     fun securityService(): SecurityService =
         SecurityService(
             ListPasskeys(merchantPasskeys),

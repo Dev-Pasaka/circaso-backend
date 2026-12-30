@@ -17,6 +17,7 @@ import com.circaso.ramp.domain.models.SecurityCodePurpose
 import com.circaso.ramp.domain.models.SecurityView
 import com.circaso.ramp.domain.models.StepUpAction
 import com.circaso.ramp.domain.models.StepUpBinding
+import com.circaso.ramp.domain.support.KenyanMobiles
 import com.circaso.ramp.presentation.dto.AssertionChallengeResponse
 import com.circaso.ramp.presentation.dto.AssertionOptionsDto
 import com.circaso.ramp.presentation.dto.AuthenticatorSelectionDto
@@ -153,6 +154,29 @@ fun StepUpRequest.toBinding(merchantId: MerchantId, network: Network): Resource<
                 is Resource.Error -> id
                 is Resource.Success -> Resource.success(StepUpBinding.removePasskey(merchantId, id.data))
             }
+        }
+
+        StepUpAction.ADD_PAYOUT_NUMBER -> {
+            val number = KenyanMobiles.parse(phone.orEmpty()) ?: return malformed("phone", "a Kenyan mobile number")
+            val l = text(label, "label") as? Resource.Success ?: return malformed("label", "required")
+            Resource.success(StepUpBinding.addPayoutNumber(merchantId, number.e164, l.data.trim()))
+        }
+
+        StepUpAction.REMOVE_PAYOUT_NUMBER -> {
+            when (val id = idOf(destinationId, "destinationId")) {
+                is Resource.Error -> id
+                is Resource.Success -> Resource.success(StepUpBinding.removePayoutNumber(merchantId, id.data))
+            }
+        }
+
+        StepUpAction.WITHDRAW_KES -> {
+            val id =
+                idOf(destinationId, "destinationId") as? Resource.Success
+                    ?: return malformed("destinationId", "not an id")
+            val amount =
+                amountMinor?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: return malformed("amountMinor", "KES cents as digits")
+            Resource.success(StepUpBinding.withdrawKes(merchantId, id.data, amount))
         }
     }
 }

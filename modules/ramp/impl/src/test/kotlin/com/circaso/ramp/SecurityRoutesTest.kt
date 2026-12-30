@@ -95,7 +95,17 @@ class SecurityRoutesTest {
             installJson()
             installStatusPages()
             routing {
-                route("/v1") { merchantController(auth, merchants, withdrawals, ramp.securityService()) }
+                route(
+                    "/v1",
+                ) {
+                    merchantController(
+                        auth,
+                        merchants,
+                        withdrawals,
+                        ramp.securityService(),
+                        ramp.kesWithdrawalService(),
+                    )
+                }
             }
         }
     }

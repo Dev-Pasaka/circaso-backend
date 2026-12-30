@@ -16,6 +16,8 @@ import com.circaso.ramp.domain.models.EngineSettingsVersion
 import com.circaso.ramp.domain.models.FeeSplit
 import com.circaso.ramp.domain.models.FinishedOrder
 import com.circaso.ramp.domain.models.KesBalances
+import com.circaso.ramp.domain.models.KesWithdrawal
+import com.circaso.ramp.domain.models.KesWithdrawalState
 import com.circaso.ramp.domain.models.Merchant
 import com.circaso.ramp.domain.models.MerchantAlert
 import com.circaso.ramp.domain.models.MerchantSecurity
@@ -32,6 +34,7 @@ import com.circaso.ramp.domain.models.PaidOutcome
 import com.circaso.ramp.domain.models.Passkey
 import com.circaso.ramp.domain.models.PaymentsIssue
 import com.circaso.ramp.domain.models.PayoutIssue
+import com.circaso.ramp.domain.models.PayoutNumber
 import com.circaso.ramp.domain.models.Period
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.PricingSettings
@@ -71,6 +74,7 @@ import com.circaso.ramp.domain.repositories.CommissionRepository
 import com.circaso.ramp.domain.repositories.CredentialRepository
 import com.circaso.ramp.domain.repositories.EngineSettingsRepository
 import com.circaso.ramp.domain.repositories.InsightRepository
+import com.circaso.ramp.domain.repositories.KesWithdrawalRepository
 import com.circaso.ramp.domain.repositories.MerchantAlertRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.MerchantSecurityRepository
@@ -80,6 +84,7 @@ import com.circaso.ramp.domain.repositories.OrderEventRepository
 import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.PasskeyRepository
 import com.circaso.ramp.domain.repositories.PayoutHoldRepository
+import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
@@ -751,6 +756,85 @@ class MemoryReservations : ReservationRepository {
     }
 }
 
+class MemoryPayoutNumbers : PayoutNumberRepository {
+    val rows = linkedMapOf<UUID, PayoutNumber>()
+
+    override suspend fun insert(number: PayoutNumber): Boolean {
+        if (rows.values.any {
+                it.merchantId == number.merchantId && it.phone == number.phone && it.removedAt == null
+            }
+        ) {
+            return false
+        }
+        rows[number.numberId] = number
+        return true
+    }
+
+    override suspend fun find(numberId: UUID) = rows[numberId]
+
+    override suspend fun live(merchantId: MerchantId) =
+        rows.values.filter { it.merchantId == merchantId && it.removedAt == null }.sortedByDescending { it.createdAt }
+
+    override suspend fun remove(numberId: UUID, at: Instant): Boolean {
+        val number = rows[numberId]?.takeIf { it.removedAt == null } ?: return false
+        rows[numberId] = number.copy(removedAt = at)
+        return true
+    }
+
+    override suspend fun freezeCooling(merchantId: MerchantId, at: Instant): Int {
+        val cooling =
+            rows.values.filter {
+                it.merchantId == merchantId && it.removedAt == null && it.frozenAt == null && it.usableAt.isAfter(at)
+            }
+        cooling.forEach { rows[it.numberId] = it.copy(frozenAt = at) }
+        return cooling.size
+    }
+}
+
+class MemoryKesWithdrawals : KesWithdrawalRepository {
+    val rows = linkedMapOf<UUID, KesWithdrawal>()
+
+    override suspend fun insert(withdrawal: KesWithdrawal): Boolean {
+        val key = withdrawal.idempotencyKey
+        if (rows.values.any { it.merchantId == withdrawal.merchantId && it.state.isOpen }) return false
+        if (key != null && rows.values.any { it.merchantId == withdrawal.merchantId && it.idempotencyKey == key }) {
+            return false
+        }
+        rows[withdrawal.withdrawalId] = withdrawal
+        return true
+    }
+
+    override suspend fun find(withdrawalId: UUID) = rows[withdrawalId]
+
+    override suspend fun byKey(merchantId: MerchantId, idempotencyKey: String) =
+        rows.values.firstOrNull { it.merchantId == merchantId && it.idempotencyKey == idempotencyKey }
+
+    override suspend fun open(merchantId: MerchantId) =
+        rows.values.firstOrNull { it.merchantId == merchantId && it.state.isOpen }
+
+    override suspend fun recent(merchantId: MerchantId, limit: Int) =
+        rows.values
+            .filter { it.merchantId == merchantId }
+            .sortedByDescending { it.createdAt }
+            .take(limit)
+
+    override suspend fun move(withdrawal: KesWithdrawal, from: Set<KesWithdrawalState>): Boolean {
+        val current = rows[withdrawal.withdrawalId]?.takeIf { it.state in from } ?: return false
+        rows[current.withdrawalId] = withdrawal
+        return true
+    }
+
+    override suspend fun stale(before: Instant, limit: Int) =
+        rows.values.filter { it.state.isOpen && it.updatedAt.isBefore(before) }.take(limit)
+
+    override suspend fun totalSince(merchantId: MerchantId, since: Instant) =
+        rows.values
+            .filter {
+                it.merchantId == merchantId && !it.createdAt.isBefore(since) &&
+                    it.state != KesWithdrawalState.NOT_SENT && it.state != KesWithdrawalState.FAILED
+            }.sumOf { it.amountMinor }
+}
+
 /** Saved withdrawal addresses in memory: one live row per merchant, network and address (2026-11-24). */
 class MemoryWithdrawalDestinations : WithdrawalDestinationRepository {
     val rows = linkedMapOf<UUID, WithdrawalDestination>()
@@ -922,9 +1006,6 @@ class MemoryPayoutHolds : PayoutHoldRepository {
         rows.putIfAbsent(order.orderId, Row(order.merchantId, order.payoutHoldMinor, "OPEN"))
     }
 
-    override suspend fun openTotal(merchantId: MerchantId) =
-        rows.values.filter { it.merchantId == merchantId && it.state == "OPEN" }.sumOf { it.amountMinor }
-
     override suspend fun release(orderId: RampOrderId, at: Instant) = close(orderId, "RELEASED")
 
     override suspend fun consume(orderId: RampOrderId, at: Instant) = close(orderId, "CONSUMED")
@@ -932,6 +1013,33 @@ class MemoryPayoutHolds : PayoutHoldRepository {
     private fun close(orderId: RampOrderId, to: String): Boolean {
         val row = rows[orderId]?.takeIf { it.state == "OPEN" } ?: return false
         row.state = to
+        return true
+    }
+
+    /** KES withdrawals' holds (2026-12-30), keyed by the withdrawal. */
+    val withdrawals = mutableMapOf<UUID, Row>()
+
+    override suspend fun openTotal(merchantId: MerchantId) =
+        (rows.values + withdrawals.values)
+            .filter { it.merchantId == merchantId && it.state == "OPEN" }
+            .sumOf { it.amountMinor }
+
+    override suspend fun holdWithdrawal(
+        withdrawalId: UUID,
+        merchantId: MerchantId,
+        amountMinor: Long,
+        at: Instant,
+    ) {
+        withdrawals.putIfAbsent(withdrawalId, Row(merchantId, amountMinor, "OPEN"))
+    }
+
+    override suspend fun closeWithdrawal(
+        withdrawalId: UUID,
+        consumed: Boolean,
+        at: Instant,
+    ): Boolean {
+        val row = withdrawals[withdrawalId]?.takeIf { it.state == "OPEN" } ?: return false
+        row.state = if (consumed) "CONSUMED" else "RELEASED"
         return true
     }
 }

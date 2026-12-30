@@ -259,6 +259,21 @@ interface PayoutHoldRepository {
 
     /** The payout was made. True for the caller that closed it. */
     suspend fun consume(orderId: RampOrderId, at: Instant): Boolean
+
+    /** A KES withdrawal's hold (2026-12-30): its amount and fee, keyed by the withdrawal id, kind `WITHDRAWAL`. */
+    suspend fun holdWithdrawal(
+        withdrawalId: UUID,
+        merchantId: MerchantId,
+        amountMinor: Long,
+        at: Instant,
+    )
+
+    /** Closes a KES withdrawal's hold: consumed when it was paid, else released. True for the caller that closed it. */
+    suspend fun closeWithdrawal(
+        withdrawalId: UUID,
+        consumed: Boolean,
+        at: Instant,
+    ): Boolean
 }
 
 /** `ramp.test_payouts`. One test in flight per merchant (`test_payouts_open_key`). */

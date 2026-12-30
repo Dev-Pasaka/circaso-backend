@@ -33,6 +33,7 @@ import com.circaso.ramp.domain.ports.RampTokens
 import com.circaso.ramp.domain.ports.TradingSessions
 import com.circaso.ramp.domain.ports.Transactor
 import com.circaso.ramp.domain.repositories.CredentialRepository
+import com.circaso.ramp.domain.repositories.KesWithdrawalRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.MerchantWalletRepository
 import com.circaso.ramp.domain.repositories.OrderRepository
@@ -424,6 +425,7 @@ class EndSessions(
     private val clock: Clock,
     private val topUps: TopUpRepository,
     private val restorer: SessionRestorer,
+    private val kesWithdrawals: KesWithdrawalRepository,
 ) {
     /** The minute's run. The tally of what it restored or ended is [last]. */
     suspend operator fun invoke(): Int {
@@ -434,7 +436,9 @@ class EndSessions(
         handled += tally.restored + tally.ended
         sessions.held().forEach { merchantId ->
             val online = merchants.find(merchantId)?.isTradingUntil(now) == true
-            if (!online && !orders.needsKeys(merchantId) && !topUps.hasOpen(merchantId)) {
+            val needed =
+                orders.needsKeys(merchantId) || topUps.hasOpen(merchantId) || kesWithdrawals.open(merchantId) != null
+            if (!online && !needed) {
                 sessions.end(merchantId)
                 handled++
             }

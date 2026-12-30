@@ -148,6 +148,68 @@
     ]
   },
   {
+    "template": "MERCHANT_PAYOUT_NUMBER_ADDED",
+    "file": "merchant-payout-number-added.html",
+    "subject": "An M-Pesa number was added to your Circaso merchant account",
+    "variables": [
+      "LABEL",
+      "NUMBER",
+      "USABLE_FROM",
+      "TIME",
+      "LOCK_URL"
+    ]
+  },
+  {
+    "template": "MERCHANT_PAYOUT_NUMBER_REMOVED",
+    "file": "merchant-payout-number-removed.html",
+    "subject": "An M-Pesa number was removed from your Circaso merchant account",
+    "variables": [
+      "LABEL",
+      "NUMBER",
+      "TIME",
+      "LOCK_URL"
+    ]
+  },
+  {
+    "template": "MERCHANT_KES_WITHDRAWAL_REQUESTED",
+    "file": "merchant-kes-withdrawal-requested.html",
+    "subject": "M-Pesa withdrawal requested from your FinoQ payment wallet",
+    "variables": [
+      "AMOUNT",
+      "FEE",
+      "LABEL",
+      "NUMBER",
+      "TIME",
+      "LOCK_URL"
+    ]
+  },
+  {
+    "template": "MERCHANT_KES_WITHDRAWAL_PAID",
+    "file": "merchant-kes-withdrawal-paid.html",
+    "subject": "Your M-Pesa withdrawal is complete",
+    "variables": [
+      "AMOUNT",
+      "LABEL",
+      "NUMBER",
+      "RECEIPT",
+      "TIME",
+      "LOCK_URL"
+    ]
+  },
+  {
+    "template": "MERCHANT_KES_WITHDRAWAL_FAILED",
+    "file": "merchant-kes-withdrawal-failed.html",
+    "subject": "Your M-Pesa withdrawal did not go through",
+    "variables": [
+      "AMOUNT",
+      "LABEL",
+      "NUMBER",
+      "REASON",
+      "TIME",
+      "LOCK_URL"
+    ]
+  },
+  {
     "template": "MERCHANT_PIN_CHANGED",
     "file": "merchant-pin-changed.html",
     "subject": "Your Circaso Merchants PIN was changed",

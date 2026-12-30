@@ -528,4 +528,87 @@ sealed class RampError(
         "This merchant's withdrawals aren't locked.",
         ErrorKind.CONFLICT,
     )
+
+    // ---- M-Pesa withdrawals from the FinoQ payment wallet (RM22, RM23; 2026-12-30) ----
+
+    /** Not a Kenyan mobile number (`07…`, `01…`, `254…` or `+254…`, nine digits after 254). */
+    data object PhoneInvalid : RampError(
+        "ramp.phone_invalid",
+        "Enter a Kenyan M-Pesa number, like 0712 345 678.",
+        ErrorKind.INVALID,
+        ErrorDetails(fields = listOf(FieldError("phone", "a Kenyan mobile number"))),
+    )
+
+    data object PayoutNumberExists : RampError(
+        "ramp.destination_exists",
+        "You've already saved that number.",
+        ErrorKind.CONFLICT,
+    )
+
+    class PayoutNumbersFull(max: Int) :
+        RampError(
+            "ramp.destinations_full",
+            "You can save up to $max M-Pesa numbers. Remove one first.",
+            ErrorKind.CONFLICT,
+        )
+
+    data object PayoutNumberNotFound : RampError(
+        "ramp.destination_not_found",
+        "We couldn't find that M-Pesa number.",
+        ErrorKind.NOT_FOUND,
+    )
+
+    /** The number is still in its cooling-off delay. */
+    class PayoutNumberNotReady(usableAt: String) :
+        RampError(
+            "ramp.destination_not_ready",
+            "This number can be used from $usableAt.",
+            ErrorKind.CONFLICT,
+            ErrorDetails(fields = listOf(FieldError("numberId", "usable from $usableAt"))),
+        )
+
+    /** Outside KES [min] to [max] a withdrawal, or not whole shillings; [problem] is the field's own words. */
+    class KesAmountInvalid(text: String, problem: String) :
+        RampError(
+            "ramp.amount_invalid",
+            text,
+            ErrorKind.INVALID,
+            ErrorDetails(fields = listOf(FieldError("amountMinor", problem))),
+        )
+
+    /** More than the payment wallet's free part (less what open sales and their fees hold, and this one's fee). */
+    class InsufficientBalance(val freeMinor: Long, freeShown: String) :
+        RampError(
+            "ramp.insufficient_balance",
+            "You can withdraw up to $freeShown: the rest is held for open sales and the payout fee.",
+            ErrorKind.INVALID,
+            ErrorDetails(fields = listOf(FieldError("amountMinor", "at most $freeMinor"))),
+        )
+
+    class KesLimitExceeded(val leftMinor: Long, leftShown: String) :
+        RampError(
+            "ramp.limit_exceeded",
+            "That's over today's withdrawal limit: you can withdraw $leftShown more today.",
+            ErrorKind.INVALID,
+            ErrorDetails(fields = listOf(FieldError("amountMinor", "at most $leftMinor today"))),
+        )
+
+    data object KesWithdrawalInProgress : RampError(
+        "ramp.kes_withdrawal_in_progress",
+        "A withdrawal is still on its way. Wait for it to finish first.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The FinoQ payment wallet couldn't be read, so nothing can say what is free. */
+    data object BalanceUnavailable : RampError(
+        "ramp.balance_unavailable",
+        "We couldn't read your FinoQ payment wallet. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
+    data object KesWithdrawalNotFound : RampError(
+        "ramp.withdrawal_not_found",
+        "We couldn't find that withdrawal.",
+        ErrorKind.NOT_FOUND,
+    )
 }

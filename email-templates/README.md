@@ -27,6 +27,11 @@ Three security emails, designed with circaso.com's look (ink on white, grey pane
 | `merchant-sell-completed.html` | `MERCHANT_SELL_COMPLETED` | A sell order you filled is complete | `ORDER`, `USDC_RECEIVED`, `KES_PAID`, `EARNED`, `TIME` |
 | `merchant-topup-result.html` | `MERCHANT_TOPUP_RESULT` | Your Circaso Merchants top-up | `WALLET`, `AMOUNT`, `RESULT`, `TIME` |
 | `merchant-daily-summary.html` | `MERCHANT_DAILY_SUMMARY` | Your Circaso Merchants daily summary | `DAY`, `ORDERS`, `BOUGHT`, `SOLD`, `EARNED` |
+| `merchant-payout-number-added.html` | `MERCHANT_PAYOUT_NUMBER_ADDED` | An M-Pesa number was added to your Circaso merchant account | `LABEL`, `NUMBER`, `USABLE_FROM`, `TIME`, `LOCK_URL` |
+| `merchant-payout-number-removed.html` | `MERCHANT_PAYOUT_NUMBER_REMOVED` | An M-Pesa number was removed from your Circaso merchant account | `LABEL`, `NUMBER`, `TIME`, `LOCK_URL` |
+| `merchant-kes-withdrawal-requested.html` | `MERCHANT_KES_WITHDRAWAL_REQUESTED` | M-Pesa withdrawal requested from your FinoQ payment wallet | `AMOUNT`, `FEE`, `LABEL`, `NUMBER`, `TIME`, `LOCK_URL` |
+| `merchant-kes-withdrawal-paid.html` | `MERCHANT_KES_WITHDRAWAL_PAID` | Your M-Pesa withdrawal is complete | `AMOUNT`, `LABEL`, `NUMBER`, `RECEIPT`, `TIME`, `LOCK_URL` |
+| `merchant-kes-withdrawal-failed.html` | `MERCHANT_KES_WITHDRAWAL_FAILED` | Your M-Pesa withdrawal did not go through | `AMOUNT`, `LABEL`, `NUMBER`, `REASON`, `TIME`, `LOCK_URL` |
 
 ## Create each one in Resend
 
@@ -40,7 +45,7 @@ If Resend's editor drops the `<style>` block when it imports, the emails still r
 
 ## The merchant security templates (2026-11-24)
 
-The 17 `merchant-*` templates after `merchant-taken-offline.html` are the merchant portal's security alerts, activity emails and security code. Every security alert ends with a **"This wasn't me: lock withdrawals"** button whose link is `{{{LOCK_URL}}}`. `MINUTES` is a number; every other variable is a string. To create them in Resend in one go (instead of pasting each): `RESEND_API_KEY=<a full-access key> bun run publish.ts --merchant-security` prints `NAME <id>` for each; set each id in the admin. A send-only key (the server's) is refused by Resend's template API.
+The 17 `merchant-*` templates after `merchant-taken-offline.html` are the merchant portal's security alerts, activity emails and security code; the five `merchant-payout-number-*` and `merchant-kes-withdrawal-*` ones (2026-12-30) are the security alerts of M-Pesa withdrawals from the FinoQ payment wallet. `NUMBER` is always masked (`+254 7•• ••• 678`), never the whole number. Every security alert ends with a **"This wasn't me: lock withdrawals"** button whose link is `{{{LOCK_URL}}}`. `MINUTES` is a number; every other variable is a string. To create them in Resend in one go (instead of pasting each): `RESEND_API_KEY=<a full-access key> bun run publish.ts --merchant-security` prints `NAME <id>` for each; set each id in the admin. A send-only key (the server's) is refused by Resend's template API.
 
 ## Changing them
 

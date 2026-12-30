@@ -32,6 +32,7 @@ import com.circaso.ramp.domain.repositories.MerchantAlertRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.MerchantSecurityRepository
 import com.circaso.ramp.domain.repositories.PasskeyRepository
+import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.ReservationRepository
 import com.circaso.ramp.domain.repositories.SecuritySettingsRepository
 import com.circaso.ramp.domain.repositories.SessionRepository
@@ -356,6 +357,7 @@ class WithdrawalLock(
     private val rampAlerts: RampAlerts,
     private val transactor: Transactor,
     private val clock: Clock,
+    private val payoutNumbers: PayoutNumberRepository,
 ) {
     suspend fun lock(token: String): Resource<LockOutcome> {
         val alertId = links.alertOf(token) ?: return Resource.error(RampError.LockLinkInvalid)
@@ -374,6 +376,7 @@ class WithdrawalLock(
                 val gone = withdrawals.cancelUnclaimed(merchantId, null, CANCELLED_LOCKED, now)
                 gone.forEach { reservations.closeWithdrawal(it.withdrawalId, consumed = false, at = now) }
                 destinations.freezeCooling(merchantId, now)
+                payoutNumbers.freezeCooling(merchantId, now)
                 val newly = security.lock(merchantId, alertId, gone.size, now)
                 if (newly) alerts.locked(merchantId, gone.size, now)
                 gone.size

@@ -103,7 +103,11 @@ class MerchantRoutesTest {
             installRequestId()
             installJson()
             installStatusPages()
-            routing { route("/v1") { merchantController(auth, merchants, withdrawals, security) } }
+            routing {
+                route(
+                    "/v1",
+                ) { merchantController(auth, merchants, withdrawals, security, ramp.kesWithdrawalService()) }
+            }
         }
     }
 

@@ -50,6 +50,13 @@ enum class EmailTemplate {
     MERCHANT_PASSKEY_ADDED,
     MERCHANT_PASSKEY_REMOVED,
 
+    // M-Pesa withdrawals from the FinoQ payment wallet (2026-12-30): security alerts too.
+    MERCHANT_PAYOUT_NUMBER_ADDED,
+    MERCHANT_PAYOUT_NUMBER_REMOVED,
+    MERCHANT_KES_WITHDRAWAL_REQUESTED,
+    MERCHANT_KES_WITHDRAWAL_PAID,
+    MERCHANT_KES_WITHDRAWAL_FAILED,
+
     /** Confirms that "This wasn't me" locked the merchant's withdrawals. */
     MERCHANT_WITHDRAWALS_LOCKED,
 
@@ -218,6 +225,69 @@ sealed interface Email {
         override val template = EmailTemplate.MERCHANT_WITHDRAWAL_FAILED
 
         override fun toString(): String = "MerchantWithdrawalFailed"
+    }
+
+    /** A saved M-Pesa number for KES withdrawals (2026-12-30); [number] is masked, never the whole number. */
+    data class MerchantPayoutNumberAdded(
+        val label: String,
+        val number: String,
+        val usableFrom: String,
+        override val time: String,
+        override val lockUrl: String?,
+    ) : MerchantSecurityAlert {
+        override val template = EmailTemplate.MERCHANT_PAYOUT_NUMBER_ADDED
+
+        override fun toString(): String = "MerchantPayoutNumberAdded"
+    }
+
+    data class MerchantPayoutNumberRemoved(
+        val label: String,
+        val number: String,
+        override val time: String,
+        override val lockUrl: String?,
+    ) : MerchantSecurityAlert {
+        override val template = EmailTemplate.MERCHANT_PAYOUT_NUMBER_REMOVED
+
+        override fun toString(): String = "MerchantPayoutNumberRemoved"
+    }
+
+    data class MerchantKesWithdrawalRequested(
+        val amount: String,
+        val fee: String,
+        val label: String,
+        val number: String,
+        override val time: String,
+        override val lockUrl: String?,
+    ) : MerchantSecurityAlert {
+        override val template = EmailTemplate.MERCHANT_KES_WITHDRAWAL_REQUESTED
+
+        override fun toString(): String = "MerchantKesWithdrawalRequested"
+    }
+
+    data class MerchantKesWithdrawalPaid(
+        val amount: String,
+        val label: String,
+        val number: String,
+        val receipt: String,
+        override val time: String,
+        override val lockUrl: String?,
+    ) : MerchantSecurityAlert {
+        override val template = EmailTemplate.MERCHANT_KES_WITHDRAWAL_PAID
+
+        override fun toString(): String = "MerchantKesWithdrawalPaid"
+    }
+
+    data class MerchantKesWithdrawalFailed(
+        val amount: String,
+        val label: String,
+        val number: String,
+        val reason: String,
+        override val time: String,
+        override val lockUrl: String?,
+    ) : MerchantSecurityAlert {
+        override val template = EmailTemplate.MERCHANT_KES_WITHDRAWAL_FAILED
+
+        override fun toString(): String = "MerchantKesWithdrawalFailed"
     }
 
     data class MerchantPinChanged(override val time: String, override val lockUrl: String?) : MerchantSecurityAlert {

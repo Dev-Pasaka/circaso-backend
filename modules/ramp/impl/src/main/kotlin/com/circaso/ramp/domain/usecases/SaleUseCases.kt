@@ -23,6 +23,7 @@ import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
 import com.circaso.ramp.domain.support.Engine
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.Periods
 import com.circaso.ramp.domain.support.RoutingCommand
 import com.circaso.ramp.domain.support.SaleFlow
@@ -238,6 +239,7 @@ class HandlePayoutCallback(
     private val orders: OrderRepository,
     private val payouts: SalePayouts,
     private val tests: TestPayouts,
+    private val kesWithdrawals: KesWithdrawals,
 ) {
     suspend operator fun invoke(callbackKey: String, reference: String): Resource<Unit> {
         val merchant = merchants.byCallbackKey(callbackKey) ?: return Resource.success(Unit)
@@ -248,6 +250,7 @@ class HandlePayoutCallback(
             return Resource.success(Unit)
         }
         tests.rung(merchant.merchantId, reference)
+        kesWithdrawals.rung(merchant.merchantId, reference)
         return Resource.success(Unit)
     }
 }

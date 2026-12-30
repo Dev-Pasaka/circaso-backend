@@ -150,6 +150,8 @@ data class StepUpRequest(
     val channelId: String? = null,
     val accountId: String? = null,
     val passkeyId: String? = null,
+    /** `ADD_PAYOUT_NUMBER` (2026-12-30): the number as typed; it is bound in E.164. */
+    val phone: String? = null,
 )
 
 /** MA5 request. */
