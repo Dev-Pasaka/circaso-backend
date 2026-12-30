@@ -34,6 +34,7 @@ import com.circaso.ramp.data.repositories.CredentialRepositoryImpl
 import com.circaso.ramp.data.repositories.DatabaseTransactor
 import com.circaso.ramp.data.repositories.EngineSettingsRepositoryImpl
 import com.circaso.ramp.data.repositories.InsightRepositoryImpl
+import com.circaso.ramp.data.repositories.KesWithdrawalRepositoryImpl
 import com.circaso.ramp.data.repositories.MerchantAlertRepositoryImpl
 import com.circaso.ramp.data.repositories.MerchantRepositoryImpl
 import com.circaso.ramp.data.repositories.MerchantSecurityRepositoryImpl
@@ -42,6 +43,7 @@ import com.circaso.ramp.data.repositories.OrderEventRepositoryImpl
 import com.circaso.ramp.data.repositories.OrderRepositoryImpl
 import com.circaso.ramp.data.repositories.PasskeyRepositoryImpl
 import com.circaso.ramp.data.repositories.PayoutHoldRepositoryImpl
+import com.circaso.ramp.data.repositories.PayoutNumberRepositoryImpl
 import com.circaso.ramp.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.ramp.data.repositories.PricingRepositoryImpl
 import com.circaso.ramp.data.repositories.QuoteRepositoryImpl
@@ -76,6 +78,7 @@ import com.circaso.ramp.data.tables.CommissionsTable
 import com.circaso.ramp.data.tables.EngineSettingsHistoryTable
 import com.circaso.ramp.data.tables.EngineSettingsTable
 import com.circaso.ramp.data.tables.FeeSettlementsTable
+import com.circaso.ramp.data.tables.KesWithdrawalsTable
 import com.circaso.ramp.data.tables.MerchantAlertsTable
 import com.circaso.ramp.data.tables.MerchantCredentialsTable
 import com.circaso.ramp.data.tables.MerchantPasskeysTable
@@ -86,6 +89,7 @@ import com.circaso.ramp.data.tables.MerchantsTable
 import com.circaso.ramp.data.tables.OrderEventsTable
 import com.circaso.ramp.data.tables.OrdersTable
 import com.circaso.ramp.data.tables.PayoutHoldsTable
+import com.circaso.ramp.data.tables.PayoutNumbersTable
 import com.circaso.ramp.data.tables.PreviewAccessTable
 import com.circaso.ramp.data.tables.QuotesTable
 import com.circaso.ramp.data.tables.RealtimeTable
@@ -129,6 +133,7 @@ import com.circaso.ramp.domain.repositories.CommissionRepository
 import com.circaso.ramp.domain.repositories.CredentialRepository
 import com.circaso.ramp.domain.repositories.EngineSettingsRepository
 import com.circaso.ramp.domain.repositories.InsightRepository
+import com.circaso.ramp.domain.repositories.KesWithdrawalRepository
 import com.circaso.ramp.domain.repositories.MerchantAlertRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.MerchantSecurityRepository
@@ -137,6 +142,7 @@ import com.circaso.ramp.domain.repositories.OrderEventRepository
 import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.PasskeyRepository
 import com.circaso.ramp.domain.repositories.PayoutHoldRepository
+import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
@@ -163,6 +169,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
 import com.circaso.ramp.domain.support.MerchantPasskeys
@@ -191,6 +198,7 @@ import com.circaso.ramp.domain.support.TestPayouts
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
+import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AddWithdrawalDestination
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
@@ -206,6 +214,7 @@ import com.circaso.ramp.domain.usecases.FinishPasskeyRegistration
 import com.circaso.ramp.domain.usecases.FinishPasskeySignIn
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
+import com.circaso.ramp.domain.usecases.GetKesWithdrawal
 import com.circaso.ramp.domain.usecases.GetMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSecurity
@@ -235,11 +244,13 @@ import com.circaso.ramp.domain.usecases.HandleSaleTransfer
 import com.circaso.ramp.domain.usecases.HasOpenOrder
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
+import com.circaso.ramp.domain.usecases.ListKesWithdrawals
 import com.circaso.ramp.domain.usecases.ListKycProviders
 import com.circaso.ramp.domain.usecases.ListMerchantOrders
 import com.circaso.ramp.domain.usecases.ListMerchants
 import com.circaso.ramp.domain.usecases.ListOrders
 import com.circaso.ramp.domain.usecases.ListPasskeys
+import com.circaso.ramp.domain.usecases.ListPayoutNumbers
 import com.circaso.ramp.domain.usecases.ListPreviewAccess
 import com.circaso.ramp.domain.usecases.ListReviewOrders
 import com.circaso.ramp.domain.usecases.ListRoutingDecisions
@@ -253,6 +264,7 @@ import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.QueueDailySummaries
 import com.circaso.ramp.domain.usecases.ReleaseOrders
 import com.circaso.ramp.domain.usecases.RemovePasskey
+import com.circaso.ramp.domain.usecases.RemovePayoutNumber
 import com.circaso.ramp.domain.usecases.RemoveWithdrawalDestination
 import com.circaso.ramp.domain.usecases.ReplayFrames
 import com.circaso.ramp.domain.usecases.RequestSecurityCode
@@ -295,6 +307,7 @@ import com.circaso.ramp.domain.usecases.UpdateSecuritySettings
 import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.ramp.domain.usecases.VerifySignInCode
 import com.circaso.ramp.domain.usecases.WithdrawFloat
+import com.circaso.ramp.domain.usecases.WithdrawKes
 import com.circaso.ramp.presentation.api.RampAdminImpl
 import com.circaso.ramp.presentation.api.RampCollectionNotifications
 import com.circaso.ramp.presentation.api.RampEngineAdminImpl
@@ -307,6 +320,7 @@ import com.circaso.ramp.presentation.api.RampSecurityAdminImpl
 import com.circaso.ramp.presentation.controllers.merchantController
 import com.circaso.ramp.presentation.controllers.rampController
 import com.circaso.ramp.presentation.events.WalletEventHandler
+import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.MerchantAuthService
 import com.circaso.ramp.presentation.services.MerchantService
 import com.circaso.ramp.presentation.services.RampAdminService
@@ -366,6 +380,8 @@ internal val rampDatabaseSpec =
                 TopUpsTable,
                 WithdrawalDestinationsTable,
                 WithdrawalsTable,
+                PayoutNumbersTable,
+                KesWithdrawalsTable,
                 MerchantPasskeysTable,
                 MerchantSecurityTable,
                 MerchantAlertsTable,
@@ -436,6 +452,8 @@ fun rampModule(config: Config): Module =
         single<TopUpRepository> { TopUpRepositoryImpl(get(named("ramp.database"))) }
         single<WithdrawalDestinationRepository> { WithdrawalDestinationRepositoryImpl(get(named("ramp.database"))) }
         single<WithdrawalRepository> { WithdrawalRepositoryImpl(get(named("ramp.database"))) }
+        single<PayoutNumberRepository> { PayoutNumberRepositoryImpl(get(named("ramp.database"))) }
+        single<KesWithdrawalRepository> { KesWithdrawalRepositoryImpl(get(named("ramp.database"))) }
         single<EvmAddresses> { Eip55Addresses() }
         // Merchant security (2026-11-24): passkeys, alerts, the lock.
         single<PasskeyRepository> { PasskeyRepositoryImpl(get(named("ramp.database"))) }
@@ -600,6 +618,7 @@ fun rampModule(config: Config): Module =
                 rampAlerts = get(),
                 transactor = get(),
                 clock = clock,
+                payoutNumbers = get(),
             )
         }
         single {
@@ -652,6 +671,29 @@ fun rampModule(config: Config): Module =
             )
         }
         single { WithdrawalSends(get(), get(), get(), get(), get(), get(), clock, get()) }
+        // M-Pesa withdrawals from the FinoQ payment wallet (2026-12-30).
+        single {
+            KesWithdrawals(
+                merchants = get(),
+                credentials = get(),
+                pins = get(),
+                sessions = get(),
+                providers = get(),
+                balances = get(),
+                fees = get(),
+                settings = get(),
+                numbers = get(),
+                withdrawals = get(),
+                holds = get(),
+                transactor = get(),
+                clock = clock,
+                stepUp = get(),
+                security = get(),
+                alerts = get(),
+                rampAlerts = get(),
+                journal = get(),
+            )
+        }
         single {
             MerchantViews(
                 get(),
@@ -694,7 +736,7 @@ fun rampModule(config: Config): Module =
         single { CancelOrder(get(), get(), get(), get()) }
         single { StartOffRamp(get(), get(), get(), get(), get(), get(), get(), get(), get(), clock) }
         single { HandleSaleTransfer(get(), get(), get(), get()) }
-        single { HandlePayoutCallback(get(), get(), get(), get()) }
+        single { HandlePayoutCallback(get(), get(), get(), get(), get()) }
         single { SweepSales(get(), get(), get(), get(), clock) }
         single { ResolveOrder(get(), get(), get(), get(), clock) }
         single { RunRechecks(get(), get(), get(), get()) }
@@ -710,6 +752,13 @@ fun rampModule(config: Config): Module =
         single { GetWithdrawal(get()) }
         single { ListStaffWithdrawals(get(), get(), get()) }
         single { WithdrawalService(get(), get(), get(), get(), get(), get()) }
+        single { ListPayoutNumbers(get()) }
+        single { AddPayoutNumber(get()) }
+        single { RemovePayoutNumber(get()) }
+        single { WithdrawKes(get()) }
+        single { ListKesWithdrawals(get()) }
+        single { GetKesWithdrawal(get()) }
+        single { KesWithdrawalService(get(), get(), get(), get(), get(), get()) }
         single { GetTopUp(get()) }
         single { ListTopUps(get()) }
         single { HandlePaymentCallback(get(), get(), get(), get(), get()) }
@@ -762,7 +811,7 @@ fun rampModule(config: Config): Module =
         single { SendMerchantAlerts(get()) }
         single { QueueDailySummaries(get()) }
         single { ListMerchantOrders(get()) }
-        single { EndSessions(get(), get(), get(), clock, get(), get()) }
+        single { EndSessions(get(), get(), get(), clock, get(), get(), get()) }
         single { RestoreSessions(get(), get(), clock) }
         single { GetEarnings(get(), get(), get(), clock) }
         single { GetStatement(get(), clock) }
@@ -843,6 +892,7 @@ fun rampModule(config: Config): Module =
                 get(),
                 get(),
                 get(),
+                get(),
             )
         }
         single { RampOpsJobsService(get(), get()) }
@@ -883,7 +933,7 @@ fun rampModule(config: Config): Module =
             val security = get<SecurityService>()
             RouteContributor { route ->
                 route.rampController(ramp)
-                route.merchantController(auth, merchants, get(), security)
+                route.merchantController(auth, merchants, get(), security, get())
             }
         }
         single<Ramp> { RampImpl(get()) }

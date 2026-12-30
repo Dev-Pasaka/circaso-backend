@@ -41,6 +41,7 @@ import com.circaso.ramp.presentation.mappers.toSignIn
 import com.circaso.ramp.presentation.mappers.toSwitches
 import com.circaso.ramp.presentation.mappers.toTopUpsResponse
 import com.circaso.ramp.presentation.mappers.toWindow
+import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.MerchantAuthService
 import com.circaso.ramp.presentation.services.MerchantService
 import com.circaso.ramp.presentation.services.SecurityService
@@ -101,6 +102,7 @@ fun Route.merchantController(
     merchants: MerchantService,
     withdrawals: WithdrawalService,
     security: SecurityService,
+    kesWithdrawals: KesWithdrawalService,
 ) {
     route("/ramp/merchant") {
         route("/auth") {
@@ -117,6 +119,7 @@ fun Route.merchantController(
             testPayoutRoutes(merchants)
             topUpRoutes(merchants)
             withdrawalController(withdrawals)
+            kesWithdrawalController(kesWithdrawals)
         }
     }
 }

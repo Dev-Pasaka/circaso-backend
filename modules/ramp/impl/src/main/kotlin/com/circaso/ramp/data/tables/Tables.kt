@@ -245,6 +245,9 @@ object PayoutHoldsTable : Table("ramp.payout_holds") {
     val state = text("state")
     val createdAt = timestamp("created_at")
     val closedAt = timestamp("closed_at").nullable()
+
+    /** `SALE` (keyed by the order) or `WITHDRAWAL` (keyed by the KES withdrawal; V18, 2026-12-30). */
+    val kind = text("kind").default("SALE")
     override val primaryKey = PrimaryKey(orderId)
 }
 
@@ -505,5 +508,43 @@ object WithdrawalsTable : Table("ramp.withdrawals") {
     val sentAt = timestamp("sent_at").nullable()
     val closedAt = timestamp("closed_at").nullable()
     val sendClaimedAt = timestamp("send_claimed_at").nullable()
+    override val primaryKey = PrimaryKey(withdrawalId)
+}
+
+/** A merchant's saved M-Pesa number for KES withdrawals (V18, 2026-12-30). */
+object PayoutNumbersTable : Table("ramp.payout_numbers") {
+    val numberId = javaUUID("number_id")
+    val merchantId = javaUUID("merchant_id")
+    val phone = text("phone")
+    val label = text("label")
+    val createdAt = timestamp("created_at")
+    val usableAt = timestamp("usable_at")
+    val removedAt = timestamp("removed_at").nullable()
+    val frozenAt = timestamp("frozen_at").nullable()
+    override val primaryKey = PrimaryKey(numberId)
+}
+
+/** A KES withdrawal from the FinoQ payment wallet to a saved M-Pesa number (V18, 2026-12-30). */
+object KesWithdrawalsTable : Table("ramp.kes_withdrawals") {
+    val withdrawalId = javaUUID("withdrawal_id")
+    val merchantId = javaUUID("merchant_id")
+    val network = text("network")
+    val provider = text("provider")
+    val numberId = javaUUID("number_id")
+    val phone = text("phone")
+    val label = text("label")
+    val amountMinor = long("amount_minor")
+    val feeMinor = long("fee_minor").nullable()
+    val feeSource = text("fee_source").nullable()
+    val state = text("state")
+    val failure = text("failure").nullable()
+    val outcome = text("outcome").nullable()
+    val idempotencyKey = text("idempotency_key").nullable()
+    val providerReference = text("provider_reference").nullable()
+    val secondaryReference = text("secondary_reference").nullable()
+    val receipt = text("receipt").nullable()
+    val createdAt = timestamp("created_at")
+    val updatedAt = timestamp("updated_at")
+    val closedAt = timestamp("closed_at").nullable()
     override val primaryKey = PrimaryKey(withdrawalId)
 }

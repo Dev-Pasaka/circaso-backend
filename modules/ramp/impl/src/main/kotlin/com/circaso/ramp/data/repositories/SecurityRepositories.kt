@@ -254,6 +254,9 @@ private data class StoredFacts(
     val orders: String? = null,
     val bought: String? = null,
     val sold: String? = null,
+    val number: String? = null,
+    val fee: String? = null,
+    val receipt: String? = null,
 )
 
 private fun AlertFacts.toStored() =
@@ -281,6 +284,9 @@ private fun AlertFacts.toStored() =
         orders,
         bought,
         sold,
+        number,
+        fee,
+        receipt,
     )
 
 private fun StoredFacts.toFacts() =
@@ -308,6 +314,9 @@ private fun StoredFacts.toFacts() =
         orders,
         bought,
         sold,
+        number,
+        fee,
+        receipt,
     )
 
 /** `ramp.merchant_alerts`. */

@@ -8,6 +8,7 @@ import com.circaso.ramp.data.tables.TestPayoutsTable
 import com.circaso.ramp.domain.models.BalanceRead
 import com.circaso.ramp.domain.models.Order
 import com.circaso.ramp.domain.models.PayoutFee
+import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.TestPayout
 import com.circaso.ramp.domain.models.TestPayoutState
 import com.circaso.ramp.domain.repositories.PayoutHoldRepository
@@ -60,18 +61,43 @@ class PayoutHoldRepositoryImpl(private val database: Database) : PayoutHoldRepos
                 .single()[total] ?: 0
         }
 
-    override suspend fun release(orderId: RampOrderId, at: Instant): Boolean = close(orderId, "RELEASED", at)
+    override suspend fun release(orderId: RampOrderId, at: Instant): Boolean = close(orderId.value, "RELEASED", at)
 
-    override suspend fun consume(orderId: RampOrderId, at: Instant): Boolean = close(orderId, "CONSUMED", at)
+    override suspend fun consume(orderId: RampOrderId, at: Instant): Boolean = close(orderId.value, "CONSUMED", at)
+
+    override suspend fun holdWithdrawal(
+        withdrawalId: UUID,
+        merchantId: MerchantId,
+        amountMinor: Long,
+        at: Instant,
+    ) {
+        database.tx("payout-holds.hold-withdrawal") {
+            PayoutHoldsTable.insertIgnore {
+                it[orderId] = withdrawalId
+                it[PayoutHoldsTable.merchantId] = merchantId.value
+                it[PayoutHoldsTable.amountMinor] = amountMinor
+                it[currency] = RampSettings.FIAT
+                it[state] = OPEN
+                it[kind] = "WITHDRAWAL"
+                it[createdAt] = at
+            }
+        }
+    }
+
+    override suspend fun closeWithdrawal(
+        withdrawalId: UUID,
+        consumed: Boolean,
+        at: Instant,
+    ): Boolean = close(withdrawalId, if (consumed) "CONSUMED" else "RELEASED", at)
 
     private suspend fun close(
-        orderId: RampOrderId,
+        id: UUID,
         to: String,
         at: Instant,
     ): Boolean =
         database.tx("payout-holds.close") {
             PayoutHoldsTable.update({
-                (PayoutHoldsTable.orderId eq orderId.value) and (PayoutHoldsTable.state eq OPEN)
+                (PayoutHoldsTable.orderId eq id) and (PayoutHoldsTable.state eq OPEN)
             }) {
                 it[state] = to
                 it[closedAt] = at

@@ -11,8 +11,12 @@ import com.circaso.ramp.domain.models.AlertKind
 import com.circaso.ramp.domain.models.AlertState
 import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.FeeSplit
+import com.circaso.ramp.domain.models.KesWithdrawal
+import com.circaso.ramp.domain.models.KesWithdrawalFailure
+import com.circaso.ramp.domain.models.KesWithdrawalState
 import com.circaso.ramp.domain.models.MerchantAlert
 import com.circaso.ramp.domain.models.Order
+import com.circaso.ramp.domain.models.PayoutNumber
 import com.circaso.ramp.domain.models.Period
 import com.circaso.ramp.domain.models.SignInContext
 import com.circaso.ramp.domain.models.TopUp
@@ -65,6 +69,25 @@ object AlertText {
             "failed_on_chain" -> "the transaction failed on chain"
             "wallet_missing" -> "your float wallet couldn't be found"
             else -> "it couldn't be sent"
+        }
+
+    /** Why a KES withdrawal didn't pay out (2026-12-30), for its email. */
+    fun kesFailure(withdrawal: KesWithdrawal): String =
+        when {
+            withdrawal.state == KesWithdrawalState.UNRESOLVED -> {
+                "FinoQ didn't confirm it in time. Check your M-Pesa messages; Circaso is looking into it"
+            }
+
+            else -> {
+                when (withdrawal.failure) {
+                    KesWithdrawalFailure.INSUFFICIENT_BALANCE -> "your FinoQ payment wallet didn't hold enough"
+                    KesWithdrawalFailure.BELOW_COST -> "the amount is below FinoQ's payout cost"
+                    KesWithdrawalFailure.CREDENTIALS_REFUSED -> "FinoQ refused your account's API keys"
+                    KesWithdrawalFailure.PROVIDER_UNAVAILABLE -> "FinoQ couldn't be reached; nothing was sent"
+                    KesWithdrawalFailure.REFUSED -> "FinoQ refused the payout; nothing was sent"
+                    KesWithdrawalFailure.FAILED, null -> "M-Pesa didn't complete the payout"
+                }
+            }
         }
 }
 
@@ -271,6 +294,51 @@ class MerchantAlerts(private val rows: MerchantAlertRepository) {
             at,
         )
 
+    // ---- M-Pesa withdrawals (2026-12-30) ----
+
+    suspend fun payoutNumberAdded(number: PayoutNumber, at: Instant) =
+        raise(
+            number.merchantId,
+            AlertKind.PAYOUT_NUMBER_ADDED,
+            "payout-number-added-${number.numberId}",
+            AlertFacts(
+                time = AlertText.time(at),
+                label = number.label,
+                number = number.phone.masked(),
+                usableFrom = AlertText.time(number.usableAt),
+            ),
+            at,
+        )
+
+    suspend fun payoutNumberRemoved(number: PayoutNumber, at: Instant) =
+        raise(
+            number.merchantId,
+            AlertKind.PAYOUT_NUMBER_REMOVED,
+            "payout-number-removed-${number.numberId}",
+            AlertFacts(time = AlertText.time(at), label = number.label, number = number.phone.masked()),
+            at,
+        )
+
+    suspend fun kesWithdrawal(
+        kind: AlertKind,
+        withdrawal: KesWithdrawal,
+        at: Instant,
+    ) = raise(
+        withdrawal.merchantId,
+        kind,
+        "kes-withdrawal-${kind.name.lowercase()}-${withdrawal.withdrawalId}",
+        AlertFacts(
+            time = AlertText.time(at),
+            label = withdrawal.label,
+            number = withdrawal.phone.masked(),
+            amount = AlertText.kes(withdrawal.amountMinor),
+            fee = withdrawal.fee?.let { AlertText.kes(it.feeMinor) } ?: "",
+            receipt = withdrawal.receipt ?: "",
+            reason = if (kind == AlertKind.KES_WITHDRAWAL_FAILED) AlertText.kesFailure(withdrawal) else null,
+        ),
+        at,
+    )
+
     companion object {
         /** How long a security email's "This wasn't me" link works. */
         val LINK_LIFETIME: Duration = Duration.ofHours(72)
@@ -430,6 +498,53 @@ class AlertSender(
 
             AlertKind.WITHDRAWALS_LOCKED -> {
                 Email.MerchantWithdrawalsLocked(f.cancelled ?: "0", time)
+            }
+
+            AlertKind.PAYOUT_NUMBER_ADDED -> {
+                Email.MerchantPayoutNumberAdded(
+                    f.label.orEmpty(),
+                    f.number.orEmpty(),
+                    f.usableFrom.orEmpty(),
+                    time,
+                    lockUrl,
+                )
+            }
+
+            AlertKind.PAYOUT_NUMBER_REMOVED -> {
+                Email.MerchantPayoutNumberRemoved(f.label.orEmpty(), f.number.orEmpty(), time, lockUrl)
+            }
+
+            AlertKind.KES_WITHDRAWAL_REQUESTED -> {
+                Email.MerchantKesWithdrawalRequested(
+                    f.amount.orEmpty(),
+                    f.fee.orEmpty(),
+                    f.label.orEmpty(),
+                    f.number.orEmpty(),
+                    time,
+                    lockUrl,
+                )
+            }
+
+            AlertKind.KES_WITHDRAWAL_PAID -> {
+                Email.MerchantKesWithdrawalPaid(
+                    f.amount.orEmpty(),
+                    f.label.orEmpty(),
+                    f.number.orEmpty(),
+                    f.receipt.orEmpty(),
+                    time,
+                    lockUrl,
+                )
+            }
+
+            AlertKind.KES_WITHDRAWAL_FAILED -> {
+                Email.MerchantKesWithdrawalFailed(
+                    f.amount.orEmpty(),
+                    f.label.orEmpty(),
+                    f.number.orEmpty(),
+                    f.reason.orEmpty(),
+                    time,
+                    lockUrl,
+                )
             }
 
             AlertKind.BUY_COMPLETED -> {

@@ -34,6 +34,11 @@ enum class StepUpAction {
     PAYMENT_ACCOUNT,
     PAYOUT_ACCOUNT,
     REMOVE_PASSKEY,
+
+    /** RM22/RM23 (2026-12-30): M-Pesa numbers and withdrawals from the FinoQ payment wallet. */
+    ADD_PAYOUT_NUMBER,
+    REMOVE_PAYOUT_NUMBER,
+    WITHDRAW_KES,
 }
 
 /**
@@ -97,6 +102,22 @@ data class StepUpBinding(
 
         fun removePasskey(merchantId: MerchantId, passkeyId: UUID) =
             StepUpBinding(merchantId, StepUpAction.REMOVE_PASSKEY, null, listOf(passkeyId.toString()))
+
+        /** [phoneE164] is the number already parsed to E.164, on both sides, so `07…` and `+2547…` bind the same. */
+        fun addPayoutNumber(
+            merchantId: MerchantId,
+            phoneE164: String,
+            label: String,
+        ) = StepUpBinding(merchantId, StepUpAction.ADD_PAYOUT_NUMBER, null, listOf(phoneE164, label.trim()))
+
+        fun removePayoutNumber(merchantId: MerchantId, numberId: UUID) =
+            StepUpBinding(merchantId, StepUpAction.REMOVE_PAYOUT_NUMBER, null, listOf(numberId.toString()))
+
+        fun withdrawKes(
+            merchantId: MerchantId,
+            numberId: UUID,
+            amountMinor: Long,
+        ) = StepUpBinding(merchantId, StepUpAction.WITHDRAW_KES, null, listOf(numberId.toString(), "$amountMinor"))
     }
 }
 
@@ -214,6 +235,11 @@ enum class AlertKind(val security: Boolean) {
     PAYMENT_ACCOUNT_CHANGED(true),
     PASSKEY_ADDED(true),
     PASSKEY_REMOVED(true),
+    PAYOUT_NUMBER_ADDED(true),
+    PAYOUT_NUMBER_REMOVED(true),
+    KES_WITHDRAWAL_REQUESTED(true),
+    KES_WITHDRAWAL_PAID(true),
+    KES_WITHDRAWAL_FAILED(true),
     WITHDRAWALS_LOCKED(false),
     BUY_COMPLETED(false),
     SELL_COMPLETED(false),
@@ -253,6 +279,10 @@ data class AlertFacts(
     val orders: String? = null,
     val bought: String? = null,
     val sold: String? = null,
+    /** KES withdrawals (2026-12-30): the number's masked form, the payout fee and M-Pesa's receipt. */
+    val number: String? = null,
+    val fee: String? = null,
+    val receipt: String? = null,
 )
 
 enum class AlertState { PENDING, SENT, SKIPPED, FAILED }

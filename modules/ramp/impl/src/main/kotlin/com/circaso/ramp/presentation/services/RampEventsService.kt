@@ -3,6 +3,7 @@ package com.circaso.ramp.presentation.services
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.ramp.domain.models.SessionTally
 import com.circaso.ramp.domain.ports.LoggedFrame
+import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.TestPayouts
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
@@ -47,6 +48,7 @@ class RampEventsService(
     private val topUps: MerchantTopUps,
     private val announceVerificationsUseCase: AnnounceVerifications,
     private val restoreSessionsUseCase: RestoreSessions,
+    private val kesWithdrawals: KesWithdrawals,
 ) {
     /** The webhook signing secret for a callback on the address ending in [callbackKey], or null. */
     suspend fun callbackSecret(callbackKey: String): String? = callbackSigningSecret(callbackKey)
@@ -62,7 +64,7 @@ class RampEventsService(
     suspend fun sweepSales(network: Network): Int = sweepSales.invoke(network)
 
     /** `ramp.payouts`, once per run: staff's re-checks, the merchants' test payouts and top-ups in flight. */
-    suspend fun rechecksAndTests(): Int = runRechecks() + testPayouts.sweep() + topUps.sweep()
+    suspend fun rechecksAndTests(): Int = runRechecks() + testPayouts.sweep() + topUps.sweep() + kesWithdrawals.sweep()
 
     suspend fun kycNotification(environment: KycEnvironment, sessionId: String): Resource<Unit> =
         handleKycNotification(environment, sessionId)

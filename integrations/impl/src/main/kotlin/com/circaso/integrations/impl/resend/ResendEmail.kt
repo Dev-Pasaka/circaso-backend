@@ -82,6 +82,9 @@ private data class MerchantVariables(
     @SerialName("ORDERS") val orders: String? = null,
     @SerialName("BOUGHT") val bought: String? = null,
     @SerialName("SOLD") val sold: String? = null,
+    @SerialName("NUMBER") val number: String? = null,
+    @SerialName("FEE") val fee: String? = null,
+    @SerialName("RECEIPT") val receipt: String? = null,
     @SerialName("TIME") val time: String? = null,
     @SerialName("LOCK_URL") val lockUrl: String? = null,
 )
@@ -174,6 +177,53 @@ private fun merchantVariables(email: Email): MerchantVariables? =
 
         is Email.MerchantPinChanged -> {
             MerchantVariables(time = email.time, lockUrl = email.lockUrl)
+        }
+
+        is Email.MerchantPayoutNumberAdded -> {
+            MerchantVariables(
+                label = email.label,
+                number = email.number,
+                usableFrom = email.usableFrom,
+                time = email.time,
+                lockUrl = email.lockUrl,
+            )
+        }
+
+        is Email.MerchantPayoutNumberRemoved -> {
+            MerchantVariables(label = email.label, number = email.number, time = email.time, lockUrl = email.lockUrl)
+        }
+
+        is Email.MerchantKesWithdrawalRequested -> {
+            MerchantVariables(
+                amount = email.amount,
+                fee = email.fee,
+                label = email.label,
+                number = email.number,
+                time = email.time,
+                lockUrl = email.lockUrl,
+            )
+        }
+
+        is Email.MerchantKesWithdrawalPaid -> {
+            MerchantVariables(
+                amount = email.amount,
+                label = email.label,
+                number = email.number,
+                receipt = email.receipt,
+                time = email.time,
+                lockUrl = email.lockUrl,
+            )
+        }
+
+        is Email.MerchantKesWithdrawalFailed -> {
+            MerchantVariables(
+                amount = email.amount,
+                label = email.label,
+                number = email.number,
+                reason = email.reason,
+                time = email.time,
+                lockUrl = email.lockUrl,
+            )
         }
 
         is Email.MerchantPaymentAccountChanged -> {
