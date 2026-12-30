@@ -373,17 +373,16 @@ const merchantMails: Mail[] = [
     template: 'MERCHANT_PAYOUT_NUMBER_ADDED',
     file: 'merchant-payout-number-added.html',
     subject: 'An M-Pesa number was added to your Circaso merchant account',
-    preheader: 'A new M-Pesa number can receive withdrawals from your FinoQ payment wallet once its waiting time is over.',
+    preheader: 'A new M-Pesa number can now receive withdrawals from your FinoQ payment wallet.',
     eyebrow: 'Security notice',
     title: 'An M-Pesa number was added',
     intro: [
-      'A new M-Pesa number was saved for withdrawing from your FinoQ payment wallet. It can be used only after a waiting time, ' +
-        'so you have time to remove it if it is not yours.',
+      'A new M-Pesa number was saved for withdrawing from your FinoQ payment wallet. It can be used right away.',
     ],
-    facts: [['Label', '{{{LABEL}}}'], ['Number', '{{{NUMBER}}}'], ['Usable from', '{{{USABLE_FROM}}}'], ['When', '{{{TIME}}}']],
+    facts: [['Label', '{{{LABEL}}}'], ['Number', '{{{NUMBER}}}'], ['When', '{{{TIME}}}']],
     outro: ['If you added it, there is nothing to do.'],
     notYou: notMe('add this number'),
-    variables: ['LABEL', 'NUMBER', 'USABLE_FROM', 'TIME', 'LOCK_URL'],
+    variables: ['LABEL', 'NUMBER', 'TIME', 'LOCK_URL'],
   },
   {
     template: 'MERCHANT_PAYOUT_NUMBER_REMOVED',

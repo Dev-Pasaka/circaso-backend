@@ -8,8 +8,9 @@ import java.util.UUID
 
 /**
  * A merchant's saved M-Pesa number for withdrawing shillings from their FinoQ payment wallet (2026-12-30, RM22). Usable
- * only from [usableAt]: when it was saved plus the cooling-off delay then in force, the same defence against a stolen
- * session as USDC addresses. Not by network: one FinoQ account serves both. Removing keeps the row ([removedAt]).
+ * from [usableAt], which is when it was saved: M-Pesa numbers have no cooling-off (decided 2026-12-30), unlike USDC
+ * addresses; the PIN, the passkey step-up and the "number added" email with its lock link remain. Not by network: one
+ * FinoQ account serves both. Removing keeps the row ([removedAt]).
  */
 data class PayoutNumber(
     val numberId: UUID,

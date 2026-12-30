@@ -227,11 +227,13 @@ sealed interface Email {
         override fun toString(): String = "MerchantWithdrawalFailed"
     }
 
-    /** A saved M-Pesa number for KES withdrawals (2026-12-30); [number] is masked, never the whole number. */
+    /**
+     * A saved M-Pesa number for KES withdrawals (2026-12-30); [number] is masked, never the whole number. Usable at once
+     * (no cooling-off since 2026-12-30), so there is no "usable from".
+     */
     data class MerchantPayoutNumberAdded(
         val label: String,
         val number: String,
-        val usableFrom: String,
         override val time: String,
         override val lockUrl: String?,
     ) : MerchantSecurityAlert {

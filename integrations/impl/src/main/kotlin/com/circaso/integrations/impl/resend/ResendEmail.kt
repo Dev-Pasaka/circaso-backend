@@ -180,13 +180,7 @@ private fun merchantVariables(email: Email): MerchantVariables? =
         }
 
         is Email.MerchantPayoutNumberAdded -> {
-            MerchantVariables(
-                label = email.label,
-                number = email.number,
-                usableFrom = email.usableFrom,
-                time = email.time,
-                lockUrl = email.lockUrl,
-            )
+            MerchantVariables(label = email.label, number = email.number, time = email.time, lockUrl = email.lockUrl)
         }
 
         is Email.MerchantPayoutNumberRemoved -> {

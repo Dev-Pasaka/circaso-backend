@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 
 /**
  * A merchant withdrawing shillings from their FinoQ payment wallet to an M-Pesa number of their own (RM22, RM23;
- * 2026-12-30): numbers wait out a cooling-off delay, the PIN is always asked, only the wallet's free shillings go,
+ * 2026-12-30): numbers are usable once saved (no cooling-off), the PIN is always asked, only the wallet's free shillings go,
  * a withdrawal is sent once and only the provider's lookup says it was paid.
  */
 class KesWithdrawalsTest {
@@ -90,20 +90,17 @@ class KesWithdrawalsTest {
     }
 
     @Test
-    fun `a number is saved with the PIN, waits out the delay, and each change emails the merchant`() =
+    fun `a number is saved with the PIN, is usable at once, and each change emails the merchant`() =
         runTest {
             ready()
             val number = add().data()
 
             assertEquals(PhoneNumber.parse("+254712345678"), number.phone)
-            assertEquals(ramp.clock.instant().plusSeconds(24 * 3_600), number.usableAt)
+            assertEquals(ramp.clock.instant(), number.usableAt)
+            assertTrue(number.isUsableAt(ramp.clock.instant()))
             val book = ramp.kesWithdrawals.book(crynce, TESTNET)
             assertEquals(listOf(number.numberId) to 5, book.numbers.map { it.numberId } to book.max)
             assertEquals("+254 7•• ••• 678", alerts(AlertKind.PAYOUT_NUMBER_ADDED).single().facts.number)
-
-            val early = withdraw(100_000, number).error()
-            assertIs<RampError.PayoutNumberNotReady>(early)
-            assertTrue(ramp.collections.payoutCalls.isEmpty())
 
             assertEquals(RampError.PayoutNumberExists, add("+254712345678").error())
             assertEquals(RampError.PhoneInvalid, add("0812345678").error())
@@ -118,7 +115,7 @@ class KesWithdrawalsTest {
             )
             assertEquals(1, alerts(AlertKind.PAYOUT_NUMBER_REMOVED).size)
             assertEquals(RampError.PayoutNumberNotFound, withdraw(100_000, number).error())
-            assertTrue(add().data().usableAt.isAfter(ramp.clock.instant()), "adding it again restarts the delay")
+            assertEquals(ramp.clock.instant(), add().data().usableAt, "adding it again: usable at once")
         }
 
     @Test
@@ -273,18 +270,18 @@ class KesWithdrawalsTest {
         }
 
     @Test
-    fun `this wasn't me freezes cooling numbers and locks withdrawals`() =
+    fun `this wasn't me locks withdrawals and freezes no number, none being cooling off`() =
         runTest {
             ready()
             val ok = usable()
-            val cooling = add("0711000222").data()
+            val fresh = add("0711000222").data()
             val token = ramp.lockLinks.token(alerts(AlertKind.PAYOUT_NUMBER_ADDED).last().alertId)!!
 
             ramp.withdrawalLock.lock(token).data()
 
-            assertNotNull(
+            assertNull(
                 ramp.payoutNumbers.rows
-                    .getValue(cooling.numberId)
+                    .getValue(fresh.numberId)
                     .frozenAt,
             )
             assertNull(
