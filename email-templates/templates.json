@@ -154,7 +154,6 @@
     "variables": [
       "LABEL",
       "NUMBER",
-      "USABLE_FROM",
       "TIME",
       "LOCK_URL"
     ]

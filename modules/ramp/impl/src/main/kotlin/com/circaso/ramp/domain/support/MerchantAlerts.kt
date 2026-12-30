@@ -305,7 +305,6 @@ class MerchantAlerts(private val rows: MerchantAlertRepository) {
                 time = AlertText.time(at),
                 label = number.label,
                 number = number.phone.masked(),
-                usableFrom = AlertText.time(number.usableAt),
             ),
             at,
         )
@@ -501,13 +500,7 @@ class AlertSender(
             }
 
             AlertKind.PAYOUT_NUMBER_ADDED -> {
-                Email.MerchantPayoutNumberAdded(
-                    f.label.orEmpty(),
-                    f.number.orEmpty(),
-                    f.usableFrom.orEmpty(),
-                    time,
-                    lockUrl,
-                )
+                Email.MerchantPayoutNumberAdded(f.label.orEmpty(), f.number.orEmpty(), time, lockUrl)
             }
 
             AlertKind.PAYOUT_NUMBER_REMOVED -> {

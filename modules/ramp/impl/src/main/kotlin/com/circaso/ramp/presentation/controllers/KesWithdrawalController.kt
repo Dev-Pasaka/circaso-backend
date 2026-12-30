@@ -84,9 +84,8 @@ fun Route.kesWithdrawalController(withdrawals: KesWithdrawalService) {
             notes =
                 "$SESSION $STEP_UP (`ADD_PAYOUT_NUMBER`, with `phone` and `label`). `{ phone, label, pin }`: a " +
                     "Kenyan mobile number (`07…`, `01…`, `254…` or `+254…`), a label of 1 to 40 characters and your " +
-                    "PIN. It can be withdrawn to from `usableAt`, the cooling-off delay after now (24 hours unless " +
-                    "Circaso changed it), your contact phone included. Numbers can't be edited: remove one and add " +
-                    "it again. Each change emails you.",
+                    "PIN. It can be withdrawn to at once (`usableAt` is now: no cooling-off). " +
+                    "Numbers can't be edited: remove one and add it again. Each change emails you.",
         )
 
         post("{numberId}/remove") {

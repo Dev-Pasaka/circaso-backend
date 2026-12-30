@@ -109,7 +109,8 @@ class KesWithdrawals(
     suspend fun book(merchantId: MerchantId, network: Network): PayoutNumberBook =
         PayoutNumberBook(
             numbers = numbers.live(merchantId),
-            delayHours = settings.of(network).withdrawDestinationDelayHours,
+            // Saved M-Pesa numbers have no cooling-off (decided 2026-12-30): usable as soon as they are saved.
+            delayHours = 0,
             max = MAX_NUMBERS,
             now = clock.instant(),
         )
@@ -138,7 +139,7 @@ class KesWithdrawals(
                 phone = phone,
                 label = command.label.trim(),
                 createdAt = now,
-                usableAt = now.plus(settings.of(network).withdrawDestinationDelay),
+                usableAt = now,
             )
         val inserted =
             transactor.run("payout-numbers.add") {
