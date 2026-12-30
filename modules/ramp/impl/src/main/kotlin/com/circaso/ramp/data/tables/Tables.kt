@@ -43,7 +43,7 @@ object SettingsTable : Table("ramp.settings") {
     val onrampFeeBands = text("onramp_fee_bands").default("[]")
     val offrampFeeBands = text("offramp_fee_bands").default("[]")
     val payoutBalanceLowMinor = long("payout_balance_low_minor").default(100_000)
-    val withdrawDestinationDelayHours = integer("withdraw_destination_delay_hours").default(24)
+    val withdrawDestinationDelayHours = integer("withdraw_destination_delay_hours").default(0)
     val withdrawMinMinor = long("withdraw_min_minor").default(1_000_000)
     val withdrawDailyMaxMinor = long("withdraw_daily_max_minor").default(0)
     val onlineSessionMaxDays = integer("online_session_max_days").default(30)

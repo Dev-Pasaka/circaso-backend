@@ -1085,6 +1085,7 @@ class MerchantRoutesTest {
     fun `RM20 and RM21 save an address with the PIN, then withdraw to it once it is usable`() =
         testApplication {
             serve()
+            ramp.withAddressDelay()
             val account = PaymentAccountCommand(CollectionCredentials("Crynce-user", "Crynce-pass", "911"), "482913")
             assertTrue(ramp.storePayments(ramp.crynce.merchantId, TESTNET, account) is Resource.Success)
             val session = signIn("crynce@example.com")

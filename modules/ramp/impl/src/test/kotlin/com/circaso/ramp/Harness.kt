@@ -570,6 +570,22 @@ class Harness {
         DecideMerchant(merchants, merchantWallets, credentials, presence, book, verificationRows, clock)
     val getSettings = GetSettings(settingsRows, book)
     val updateSettings = UpdateSettings(settingsRows, book, providers, kycProviders, clock)
+
+    /**
+     * Turns on a cooling-off delay for new USDC addresses, as staff can: there is none by default since 2026-12-30, so
+     * the tests of the delay set one.
+     */
+    suspend fun withAddressDelay(hours: Int = 24) {
+        val current = (getSettings(com.circaso.shared.Network.TESTNET) as Resource.Success).data
+        check(
+            updateSettings(
+                current.copy(withdrawDestinationDelayHours = hours),
+                current.version,
+                "staff",
+            ) is Resource.Success,
+        )
+    }
+
     val setPreview = SetPreviewAccess(preview, clock)
     val reviewOrders = ListReviewOrders(orders, merchants)
     val insights = MerchantInsights(ledger, ledger)

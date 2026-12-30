@@ -292,12 +292,11 @@ const merchantMails: Mail[] = [
     template: 'MERCHANT_ADDRESS_ADDED',
     file: 'merchant-address-added.html',
     subject: 'A withdrawal address was added to your Circaso merchant account',
-    preheader: 'A new address can receive your float after its cooling-off period. Check it is yours.',
+    preheader: 'A new address can receive your USDC float. Check it is yours.',
     eyebrow: 'Security notice',
     title: 'A withdrawal address was added',
     intro: [
-      'A new address was saved for withdrawing your USDC float. It can be used only after its cooling-off period, ' +
-        'so you have time to remove it if it is not yours.',
+      'A new address was saved for withdrawing your USDC float. Check it is yours.',
     ],
     facts: [['Label', '{{{LABEL}}}'], ['Address', '{{{ADDRESS}}}'], ['Network', '{{{NETWORK}}}'], ['Usable from', '{{{USABLE_FROM}}}'], ['When', '{{{TIME}}}']],
     outro: ['If you added it, there is nothing to do.'],

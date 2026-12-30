@@ -541,6 +541,7 @@ class MerchantSecurityTest {
     @Test
     fun `this wasn't me cancels withdrawals not yet sent, freezes cooling addresses, and takes the merchant offline`() =
         runTest {
+            ramp.withAddressDelay()
             withPin()
             val to = usable()
             val claimed = withdraw(10_000_000, to, idempotencyKey = "claimed").data()
@@ -644,6 +645,7 @@ class MerchantSecurityTest {
     @Test
     fun `only staff lift a lock, and frozen addresses stay frozen`() =
         runTest {
+            ramp.withAddressDelay()
             val token = lockToken()
             val cooling =
                 ramp.destinationRows.rows.values
