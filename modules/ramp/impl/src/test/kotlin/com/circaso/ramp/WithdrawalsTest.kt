@@ -75,6 +75,7 @@ class WithdrawalsTest {
     @Test
     fun `an address is checked, checksummed, never the float's own, and usable only after the delay`() =
         runTest {
+            ramp.withAddressDelay()
             withPin()
 
             assertEquals("ramp.address_invalid", destination("0x1234").error().code)
@@ -135,6 +136,7 @@ class WithdrawalsTest {
     @Test
     fun `an address still cooling off can't be withdrawn to`() =
         runTest {
+            ramp.withAddressDelay()
             withPin()
             val saved = destination().data()
             ramp.clock.advance(23 * 3_600)

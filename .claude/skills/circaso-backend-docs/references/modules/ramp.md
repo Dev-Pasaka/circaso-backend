@@ -1995,3 +1995,6 @@ These also go into `decisions.md`; each is a `TODO(decision: …)` in code, behi
 ## Not in v1
 
 Splitting an order across merchants; currencies other than KES and providers other than PayHero (the contract allows both); assets other than USDC; a merchant mobile app; merchant-set prices and an order book; disputes inside the app (support handles them).
+
+
+**No cooling-off for USDC addresses by default (2026-12-30).** The owner's call, with M-Pesa numbers': `withdraw_destination_delay_hours` defaults to 0 and V20 set it to 0 on both networks and made addresses saved earlier usable (frozen ones stay frozen). Staff can still set a delay (0 to 720 hours) in the admin; it applies to addresses added after that, and the portal shows the wait only when it is above 0. The "address added" email no longer promises a cooling-off period ("Usable from" stays: it is the save time when there is no delay).

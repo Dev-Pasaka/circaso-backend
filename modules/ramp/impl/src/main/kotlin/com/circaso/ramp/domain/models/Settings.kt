@@ -174,7 +174,8 @@ data class RampSettings(
         const val DEFAULT_PAYOUT_BALANCE_LOW_MINOR = 100_000L
 
         /** A day: long enough for a merchant to notice an address they didn't add (the email, the portal). */
-        const val DEFAULT_WITHDRAW_DESTINATION_DELAY_HOURS = 24
+        // No cooling-off by default (decided 2026-12-30): a saved address is usable at once. Staff may still set one.
+        const val DEFAULT_WITHDRAW_DESTINATION_DELAY_HOURS = 0
         const val MAX_WITHDRAW_DESTINATION_DELAY_HOURS = 720
 
         /** 1 USDC. */

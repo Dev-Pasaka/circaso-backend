@@ -78,7 +78,7 @@ class WithdrawalDataTest {
             settingsRows.seed(RampSettings.defaults(TESTNET, now))
             val seeded = settingsRows.load().getValue(TESTNET)
             assertEquals(
-                Triple(24, 1_000_000L, 0L),
+                Triple(0, 1_000_000L, 0L),
                 Triple(seeded.withdrawDestinationDelayHours, seeded.withdrawMinMinor, seeded.withdrawDailyMaxMinor),
             )
             val changed =
