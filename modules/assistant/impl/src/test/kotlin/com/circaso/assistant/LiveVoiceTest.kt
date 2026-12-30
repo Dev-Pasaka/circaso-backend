@@ -70,6 +70,14 @@ private fun JsonObject.type() = this["type"]?.jsonPrimitive?.content
 /** A11, the live voice socket, end to end on Ktor's test host with a scripted transcription, voice and model. */
 class LiveVoiceTest {
     private val logs = ListAppender<ILoggingEvent>()
+
+    /**
+     * A copy of the captured log lines. The server logs on its own threads while a test reads, and ListAppender's list
+     * is a plain ArrayList: appends hold the appender's lock (AppenderBase.doAppend), so copying under it never meets a
+     * write half-way (a ConcurrentModificationException, now and then, before this).
+     */
+    private fun logLines(): List<ILoggingEvent> = synchronized(logs) { logs.list.toList() }
+
     private val assistantLog = LoggerFactory.getLogger("com.circaso.assistant") as Logger
 
     @BeforeTest
@@ -507,9 +515,9 @@ class LiveVoiceTest {
             )
             // The phone sees the close before the server writes its closing line, so wait for it.
             withTimeoutOrNull(5_000) {
-                while (logs.list.none { "live voice closed" in it.formattedMessage }) delay(20)
+                while (logLines().none { "live voice closed" in it.formattedMessage }) delay(20)
             }
-            val lines = logs.list.map { it.formattedMessage + " " + it.argumentArray.orEmpty().joinToString() }
+            val lines = logLines().map { it.formattedMessage + " " + it.argumentArray.orEmpty().joinToString() }
             assertTrue(lines.any { "live voice closed" in it }, "the socket's life is logged")
             assertTrue(
                 lines.none { "hidden balance" in it || "secret balance" in it || "opus-bytes" in it },
@@ -1017,12 +1025,12 @@ class LiveVoiceTest {
                 got.ofType("turn").map { it.text("text") },
             )
             assertTrue(
-                logs.list.any {
+                logLines().any {
                     it.formattedMessage.startsWith("live voice interrupt:") &&
                         "outcome=barged_in" in it.formattedMessage
                 },
             )
-            assertTrue(logs.list.none { "what about" in it.formattedMessage }, "no words in the logs")
+            assertTrue(logLines().none { "what about" in it.formattedMessage }, "no words in the logs")
         }
 
     @Test
@@ -1090,7 +1098,7 @@ class LiveVoiceTest {
 
             assertEquals(5, got.ofType("interrupted").size, "five at once, the rest ignored")
             assertTrue(got.ofType("error").isEmpty(), "never an error: a phone over the limit simply isn't answered")
-            val lines = logs.list.map { it.formattedMessage }.filter { it.startsWith("live voice interrupt:") }
+            val lines = logLines().map { it.formattedMessage }.filter { it.startsWith("live voice interrupt:") }
             assertEquals(5, lines.count { "outcome=already_listening" in it })
             assertEquals(3, lines.count { "outcome=limited" in it })
             assertTrue(lines.all { "lagMs=null" in it }, "a timestamp that doesn't parse is only left out")
@@ -1126,10 +1134,10 @@ class LiveVoiceTest {
                         .single()
                         .isClosed
             }
-            val lines = logs.list.map { it.level.toString() + " " + it.formattedMessage }
-            eventually { logs.list.any { "live voice closed" in it.formattedMessage } }
+            val lines = logLines().map { it.level.toString() + " " + it.formattedMessage }
+            eventually { logLines().any { "live voice closed" in it.formattedMessage } }
             assertTrue(
-                logs.list.any { "live voice closed" in it.formattedMessage && "FrameTooBig" in it.formattedMessage },
+                logLines().any { "live voice closed" in it.formattedMessage && "FrameTooBig" in it.formattedMessage },
                 "the normal closed line, with the reason",
             )
             assertTrue(lines.none { it.startsWith("ERROR") }, "no error log")
