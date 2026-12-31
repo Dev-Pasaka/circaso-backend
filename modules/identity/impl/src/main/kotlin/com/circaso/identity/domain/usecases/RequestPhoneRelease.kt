@@ -9,6 +9,7 @@ import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.PhoneRelease
+import com.circaso.identity.domain.ports.ReleaseLog
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.repositories.Changes
@@ -17,8 +18,10 @@ import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.identity.domain.support.IdentityConfig
 import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.identity.domain.support.randomToken
+import com.circaso.identity.domain.support.sha256Hex
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
+import com.circaso.integrations.api.IntegrationError
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
 import com.circaso.shared.UserId
@@ -46,6 +49,7 @@ class RequestPhoneRelease(
     private val email: EmailGateway,
     private val config: IdentityConfig,
     private val clock: Clock,
+    private val log: ReleaseLog,
 ) {
     suspend operator fun invoke(command: ReleaseCommand): Resource<Instant> {
         if (!command.confirmAbandon) {
@@ -68,47 +72,67 @@ class RequestPhoneRelease(
         }
         val releaseAt = clock.instant().plus(config.phoneReleaseNotice)
         val release = PhoneRelease(owner.userId, userId, releaseAt.toEpochMilli())
-        val opened = open(otp.phoneHmac, release, command.principal)
+        val holderEmail = providers.links(owner.userId).firstNotNullOfOrNull { it.email }
+        val opened = open(otp.phoneHmac, release, command, holderEmail)
         if (opened is Resource.Error) return opened
-        cache.deleteOtp(command.verificationId)
-        providers
-            .links(
-                owner.userId,
-            ).firstNotNullOfOrNull { it.email }
-            ?.let { email.send(it, Email.RecoveryStarted) }
+        // The release stands, so nothing after it may fail the request. A code left behind opens nothing: the turn is
+        // taken, and it expires in minutes.
+        withContext(NonCancellable) { runCatching { cache.deleteOtp(command.verificationId) } }
         return Resource.success(releaseAt)
     }
 
     /**
-     * Takes the number's one request per 7 days, then logs and saves the [release]. A request that ends without a
-     * release, refused, failed or cancelled, gives its turn back, or the person would wait 7 days for nothing.
+     * Takes the number's one request per 7 days, then logs the [release], tells the holder and saves it. A request
+     * that ends without a release, refused, failed or cancelled, gives its turn back, or the person would wait 7 days
+     * for nothing.
+     *
+     * The holder is told before the save, so no release stands that they weren't told about, not even when the server
+     * stops in between. The other way round, an email about a release that then failed, does no harm.
      */
     private suspend fun open(
         phoneHmac: String,
         release: PhoneRelease,
-        principal: Principal,
+        command: ReleaseCommand,
+        holderEmail: String?,
     ): Resource<Unit> {
         val turn = randomToken(16)
-        var saved = false
+        var settled = false
         try {
             if (!cache.takeReleaseTurn(phoneHmac, turn)) {
+                // Nothing of this request to undo; a release found now is the one of the request that has the turn.
+                settled = true
                 return Resource.error(SharedError.RateLimited(config.phoneReleaseNotice.seconds))
             }
-            val logged = logRequest(principal, release.ownerUserId)
+            val logged = logRequest(command.principal, release.ownerUserId)
             if (logged is Resource.Error) return logged
+            val told = holderEmail?.let { tell(it, command.verificationId) }
+            if (told is Resource.Error) return told
             cache.savePhoneRelease(phoneHmac, release)
-            saved = true
+            settled = true
             return logged
         } finally {
-            if (!saved) undo(phoneHmac, release, turn)
+            if (!settled) undo(phoneHmac, release, turn)
+        }
+    }
+
+    /**
+     * The key makes a repeat within the code's few minutes deliver once. Any failure answers alike: what is wrong with
+     * the holder's address is not the requester's to know.
+     */
+    private suspend fun tell(holderEmail: String, verificationId: String): Resource<Unit> {
+        val key = "phone-release-${sha256Hex(verificationId)}"
+        return when (email.send(holderEmail, Email.RecoveryStarted, idempotencyKey = key)) {
+            is Resource.Success -> Resource.success(Unit)
+            is Resource.Error -> Resource.error(IntegrationError.Unavailable("Email"))
         }
     }
 
     /**
      * On the way out of a refusal or a failure: never throws over it, and runs even when cancelled. A save that failed
-     * may still have reached Redis, so the release is looked for, and taken back if it is this request's: its holder
-     * was never told. Redis runs our commands in the order they were sent, so the answer counts for that save. The
-     * turn goes last: when Redis can't answer, whether there is a release is unknown and the turn stays taken.
+     * may still have reached Redis, so the release is looked for, and taken back if it is this request's: the
+     * requester is being told it failed. Redis runs our commands in the order they were sent, so the answer counts for
+     * that save. The turn goes last: when Redis can't answer, whether there is a release is unknown and the turn stays
+     * taken.
      */
     private suspend fun undo(
         phoneHmac: String,
@@ -119,6 +143,8 @@ class RequestPhoneRelease(
             runCatching {
                 if (cache.phoneRelease(phoneHmac) == release) cache.cancelPhoneRelease(phoneHmac)
                 cache.giveBackReleaseTurn(phoneHmac, turn)
+            }.onFailure {
+                log.turnKept(it::class.simpleName.orEmpty())
             }
         }
     }

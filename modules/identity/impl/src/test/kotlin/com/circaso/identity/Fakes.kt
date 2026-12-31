@@ -339,7 +339,14 @@ class MemoryCache : IdentityCache {
         otps.computeIfPresent(verificationId) { _, v -> v.copy(proven = true) }
     }
 
+    /** The next deletion of a code fails, once. */
+    var nextOtpDeletionFails = false
+
     override suspend fun deleteOtp(verificationId: String) {
+        if (nextOtpDeletionFails) {
+            nextOtpDeletionFails = false
+            error("Redis is down")
+        }
         otps.remove(verificationId)
     }
 

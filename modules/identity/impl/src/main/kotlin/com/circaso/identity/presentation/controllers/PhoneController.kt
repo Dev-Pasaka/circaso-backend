@@ -87,7 +87,13 @@ fun Route.phoneController(phones: PhoneService) {
             }.docs<ReleaseRequest, ReleaseResponse>(
                 "I16 · Free a number held by a lost, unverified account after a 7-day notice",
                 TAG,
-                listOf("identity.release_not_allowed", "identity.code_expired", "identity.session_revoked"),
+                listOf(
+                    "identity.release_not_allowed",
+                    "identity.code_expired",
+                    "request.rate_limited",
+                    "integrations.unavailable",
+                    "identity.session_revoked",
+                ),
                 notes = "Scope: `onboarding`. Needs a verification that proved the SIM (I3 and I4).",
             )
         }

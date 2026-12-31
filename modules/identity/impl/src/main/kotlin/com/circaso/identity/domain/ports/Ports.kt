@@ -160,6 +160,12 @@ data class PendingOtp(
 
 data class Hints(val displayName: String?, val avatarUrl: String?)
 
+/** I16's log lines (the domain doesn't log by itself); never the number or its HMAC. */
+interface ReleaseLog {
+    /** A request ended without a release and couldn't give its 7-day turn back; [error] is the exception's class. */
+    fun turnKept(error: String)
+}
+
 data class PhoneRelease(val ownerUserId: UserId, val requesterUserId: UserId, val releaseAtEpochMillis: Long)
 
 /** What a verified access token says. */
