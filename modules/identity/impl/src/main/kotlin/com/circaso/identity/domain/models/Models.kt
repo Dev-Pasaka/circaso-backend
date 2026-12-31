@@ -63,6 +63,14 @@ data class ProviderLink(
     }
 }
 
+/**
+ * A verified email a sign-in brought that isn't the one stored for its login. It is stored only once that sign-in has
+ * given an app session: until then the token alone must not move where the owner's security alerts go.
+ */
+class SignInEmailChange(val provider: SocialProvider, val subject: String, val email: String) {
+    override fun toString(): String = "SignInEmailChange(***)"
+}
+
 enum class DeviceStatus { ACTIVE, REPLACED, REMOVED }
 
 data class Device(

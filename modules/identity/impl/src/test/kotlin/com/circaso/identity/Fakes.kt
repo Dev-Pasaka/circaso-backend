@@ -16,6 +16,7 @@ import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SupportRecovery
 import com.circaso.identity.domain.ports.Hints
 import com.circaso.identity.domain.ports.IdentityCache
@@ -183,7 +184,10 @@ class MemoryStore :
         val owner = ownerOf(link.provider, link.subject)
         if (owner != null && owner != link.userId) return false
         if (owner != null) {
-            link.email?.let { recordEmailVerified(link.provider, link.subject, it, link.emailVerified) }
+            val email = link.email ?: return true
+            if (refreshEmailVerified(link.provider, link.subject, email, link.emailVerified)) {
+                replaceEmail(link.userId, SignInEmailChange(link.provider, link.subject, email))
+            }
             return true
         }
         links.removeAll { it.userId == link.userId && it.provider == link.provider }
@@ -191,15 +195,23 @@ class MemoryStore :
         return true
     }
 
-    override suspend fun recordEmailVerified(
+    override suspend fun refreshEmailVerified(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
-    ) = links.replaceAll {
-        val same = it.provider == provider && it.subject == subject && it.email.equals(email, ignoreCase = true)
-        if (same) it.copy(emailVerified = verified) else it
+    ): Boolean {
+        val stored = links.firstOrNull { it.provider == provider && it.subject == subject } ?: return false
+        if (!stored.email.equals(email, ignoreCase = true)) return verified
+        links.replaceAll { if (it == stored) it.copy(emailVerified = verified) else it }
+        return false
     }
+
+    override suspend fun replaceEmail(userId: UserId, change: SignInEmailChange) =
+        links.replaceAll {
+            val isLogin = it.userId == userId && it.provider == change.provider && it.subject == change.subject
+            if (isLogin) it.copy(email = change.email, emailVerified = true) else it
+        }
 
     override suspend fun links(userId: UserId) = links.filter { it.userId == userId }
 
@@ -392,6 +404,15 @@ class MemoryCache : IdentityCache {
     }
 
     override suspend fun hints(userId: UserId) = hints[userId]
+
+    /** New emails waiting for their sign-in, by the onboarding session; a test clears it to let them expire. */
+    val emailChanges = ConcurrentHashMap<SessionId, SignInEmailChange>()
+
+    override suspend fun saveEmailChange(onboarding: SessionId, change: SignInEmailChange) {
+        emailChanges[onboarding] = change
+    }
+
+    override suspend fun takeEmailChange(onboarding: SessionId) = emailChanges.remove(onboarding)
 
     override suspend fun countRecoveryRequest(phoneHmac: String) = count("recovery:$phoneHmac")
 

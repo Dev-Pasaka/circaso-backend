@@ -150,6 +150,8 @@ class RegisterDevice(
         sessions.afterCommit(activated, opened)
         oldSession?.let { cache.revoke(it) }
         if (newPhone) alertOldPhoneOwner(account.userId, command.model)
+        // Only now is the sign-in complete. The alert above went first, to the address the owner had until now.
+        cache.takeEmailChange(command.principal.sessionId)?.let { providers.replaceEmail(userId, it) }
         if (account.status == AccountStatus.PENDING_PHONE) welcome(account.userId)
 
         return Resource.success(

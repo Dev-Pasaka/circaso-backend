@@ -140,6 +140,7 @@ class RecordingSms : SmsGateway {
 class RecordingEmail : EmailGateway {
     val sent = CopyOnWriteArrayList<EmailTemplate>()
     val keys = CopyOnWriteArrayList<String?>()
+    val recipients = CopyOnWriteArrayList<String>()
 
     override suspend fun send(
         to: String,
@@ -147,6 +148,7 @@ class RecordingEmail : EmailGateway {
         idempotencyKey: String?,
     ): Resource<EmailReceipt> {
         sent += email.template
+        recipients += to
         keys += idempotencyKey
         return Resource.success(EmailReceipt("e", "test"))
     }
@@ -331,6 +333,7 @@ class Harness(
         phone: Phone,
         proofFor: Phone? = null,
         email: String? = "$sub@example.com",
+        provider: SocialProvider = SocialProvider.GOOGLE,
     ): SignInResult {
         val nonce = nonce()
         val proof =
@@ -340,7 +343,7 @@ class Harness(
             }
         val command =
             SignInCommand(
-                SocialProvider.GOOGLE,
+                provider,
                 "dev:$sub:${email.orEmpty()}:Test $sub",
                 nonce,
                 null,
