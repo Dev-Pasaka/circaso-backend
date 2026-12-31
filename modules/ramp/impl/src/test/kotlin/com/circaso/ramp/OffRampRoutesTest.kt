@@ -55,6 +55,10 @@ class OffRampRoutesTest {
             ramp.startKyc,
             ramp.getKyc,
             ramp.startOffRamp,
+            ramp.quotePartnerSale,
+            ramp.startPartnerSale,
+            ramp.getPartnerSale,
+            ramp.cancelPartnerSale,
         )
 
     private fun ApplicationTestBuilder.serve() {

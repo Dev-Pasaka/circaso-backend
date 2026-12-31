@@ -1,5 +1,6 @@
 package com.circaso.ramp.domain.models
 
+import com.circaso.payments.api.CashOutOffer
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.QuoteId
 import com.circaso.ramp.api.RampOrderId
@@ -134,7 +135,7 @@ data class Quote(
     val rateBasis: RateBasis? = null,
     /** Where the fee band that set [feeBps] starts, KES minor units (2026-11-24); null for one flat band. */
     val feeBandFromMinor: Long? = null,
-)
+) : UserQuote
 
 data class Order(
     val orderId: RampOrderId,
@@ -245,6 +246,8 @@ data class QuoteCommand(
     /** Exactly one of the two is given. */
     val fiatMinor: Long?,
     val assetMinor: Long?,
+    /** The number to pay, which a payment partner's price needs (E3). Null: none given, or not a number. */
+    val phone: PhoneNumber? = null,
 )
 
 /** R7's input: the sale's quote and the M-Pesa number to pay, which must be the account's own verified number. */
@@ -266,7 +269,9 @@ data class StartOnRampCommand(
  * An order as its user sees it. [depositAddress] is where a sale's USDC goes (the merchant's float), shown while the
  * user still has to send it.
  */
-data class OrderView(val order: Order, val merchantName: String) {
+data class OrderView(val order: Order, val merchantName: String) : UserOrder {
+    override val id: UUID get() = order.orderId.value
+    override val createdAt: Instant get() = order.createdAt
     val depositAddress: String? get() = order.destinationAddress.takeIf { order.direction == Direction.OFF_RAMP }
 }
 
@@ -302,6 +307,8 @@ data class OffRampStatus(
     val limits: RampLimits,
     /** Selling's fee bands (2026-11-24); one band when the fee is flat. */
     val feeBands: List<RampFeeBand> = emptyList(),
+    /** Selling goes through this payment partner (E3), and never to a merchant; null for everybody else. */
+    val partner: CashOutOffer? = null,
 )
 
 /**

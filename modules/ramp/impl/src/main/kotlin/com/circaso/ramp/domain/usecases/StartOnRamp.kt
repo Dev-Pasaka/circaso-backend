@@ -15,6 +15,7 @@ import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.Periods
 import com.circaso.ramp.domain.support.Purchase
 import com.circaso.ramp.domain.support.PurchaseRouting
@@ -43,6 +44,7 @@ class StartOnRamp(
     private val counters: RampCounters,
     private val purchases: PurchaseRouting,
     private val clock: Clock,
+    private val partners: PartnerRoute,
 ) {
     suspend operator fun invoke(command: StartOnRampCommand): Resource<OrderView> {
         val now = clock.instant()
@@ -62,7 +64,9 @@ class StartOnRamp(
             return Resource.error(RampError.QuoteNotFound)
         }
         if (quote.direction != Direction.ON_RAMP) return Resource.error(RampError.OffRampUnavailable)
-        if (orders.openOf(command.userId) != null) return Resource.error(RampError.OrderInProgress)
+        if (orders.openOf(command.userId) != null || partners.openOrderId(command.userId) != null) {
+            return Resource.error(RampError.OrderInProgress)
+        }
 
         // The payer the provider reports is matched to the user, so only their own verified number may pay.
         if (accounts.resolvePhones(setOf(command.phone))[command.phone] != command.userId) {

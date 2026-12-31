@@ -16,6 +16,7 @@ import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.RampStatus
 import com.circaso.ramp.domain.models.StartOffRampCommand
 import com.circaso.ramp.domain.models.StartOnRampCommand
+import com.circaso.ramp.domain.models.UserOrder
 import com.circaso.ramp.domain.support.Amounts
 import com.circaso.ramp.domain.support.SalePricing
 import com.circaso.ramp.presentation.dto.DepositDto
@@ -67,7 +68,11 @@ fun QuoteRequest.toCommand(userId: UserId, network: Network): Resource<QuoteComm
     val fiatMinor = fiat?.let { Amounts.parse(it.amountMinor, it.amount, FiatAmount.MINOR_DIGITS) }
     val assetMinor = crypto?.let { Amounts.parse(it.amountMinor, it.amount, RampSettings.ASSET_DECIMALS) }
     if (fiatMinor == null && assetMinor == null) return Resource.error(RampError.AmountInvalid)
-    return Resource.success(QuoteCommand(userId, network, side, blockchain.trim().uppercase(), fiatMinor, assetMinor))
+    // A number that isn't one is said by whoever needs it: a merchant's price never does.
+    val payee = phone?.let(PhoneNumber::parse)
+    return Resource.success(
+        QuoteCommand(userId, network, side, blockchain.trim().uppercase(), fiatMinor, assetMinor, payee),
+    )
 }
 
 fun StartOffRampRequest.toCommand(userId: UserId, network: Network): Resource<StartOffRampCommand> {
@@ -142,10 +147,10 @@ private fun OrderView.deposit(address: String): DepositDto {
 }
 
 /** A page of orders; `next` is the cursor for the page after it, null on the last one. */
-fun List<OrderView>.toResponse(limit: Int) =
+fun List<UserOrder>.toResponse(limit: Int) =
     OrdersResponse(
-        orders = map { it.toResponse() },
-        next = lastOrNull()?.takeIf { size >= limit }?.let { cursor(it.order.createdAt, it.order.orderId.value) },
+        orders = map { it.toAnyResponse() },
+        next = lastOrNull()?.takeIf { size >= limit }?.let { cursor(it.createdAt, it.id) },
     )
 
 /** The state without the link: R1's `verification`, RM2's `kyc`. */
@@ -205,6 +210,8 @@ fun RampStatus.toResponse() =
                         daily = Amounts.fiat(offRamp.limits.dailyMinor),
                     ),
                 feeBands = offRamp.feeBands.map { it.toDto() },
+                route = if (offRamp.partner == null) MERCHANT else PARTNER,
+                partner = offRamp.partner?.toDto(),
             ),
     )
 
@@ -213,4 +220,4 @@ internal fun RampFeeBand.toDto() =
 
 private fun RampStatus.canSell(): Boolean =
     offRamp.open && offRamp.merchantOnline && kyc != KycStanding.NONE && !blocked && accountActive &&
-        openOrderId == null
+        openOrderId == null && offRamp.partner?.let { !it.isConsentRequired && it.isEmailConfirmed } != false

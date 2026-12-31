@@ -9,6 +9,8 @@ plugins {
 dependencies {
     implementation(project(":modules:identity:api"))
     implementation(project(":modules:wallet:api"))
+    // Selling through a payment partner (E3): the routes are the ramp's, the orders payments'.
+    implementation(project(":modules:payments:api"))
     implementation(libs.ktor.server.core)
     implementation(libs.koin.core)
     implementation(libs.kotlinx.coroutines.core)
