@@ -4,6 +4,7 @@ import com.circaso.identity.api.Principal
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.ports.AccessTokenVerifier
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.support.toPrincipal
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
 
@@ -17,6 +18,6 @@ class VerifyAccessToken(private val tokens: AccessTokenVerifier, private val cac
         ) {
             return Resource.error(IdentityError.SessionRevoked)
         }
-        return Resource.success(Principal(claims.userId, claims.deviceId, claims.sessionId, claims.scope))
+        return Resource.success(claims.toPrincipal())
     }
 }

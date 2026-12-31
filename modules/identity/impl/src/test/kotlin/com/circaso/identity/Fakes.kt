@@ -12,6 +12,7 @@ import com.circaso.identity.domain.models.GroupKeyPosition
 import com.circaso.identity.domain.models.KeyBackupRoot
 import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
+import com.circaso.identity.domain.models.RecoveryStatus
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
@@ -153,12 +154,20 @@ class MemoryStore :
         val due =
             accounts.values
                 .filter { it.status == AccountStatus.PENDING_PHONE && it.createdAt < createdBefore }
+                .filterNot { hasOpenRecovery(it.userId) }
                 .take(limit)
         due.forEach { account ->
             accounts.remove(account.userId)
             links.removeAll { it.userId == account.userId }
         }
         return due.size
+    }
+
+    private fun hasOpenRecovery(userId: UserId): Boolean {
+        val open = recoveries.values.filter { it.status in RecoveryStatus.OPEN }
+        return links.any { link ->
+            link.userId == userId && open.any { it.newProvider == link.provider && it.newSubject == link.subject }
+        }
     }
 
     override suspend fun dueForDeletion(now: Instant, limit: Int) =
@@ -302,6 +311,7 @@ class MemoryCache : IdentityCache {
     val hints = ConcurrentHashMap<UserId, Hints>()
     val locked = ConcurrentHashMap.newKeySet<UserId>()
     val releases = ConcurrentHashMap<String, PhoneRelease>()
+    private val releaseTurns = ConcurrentHashMap<String, String>()
     private val counters = ConcurrentHashMap<String, Long>()
 
     private fun count(key: String) = counters.merge(key, 1L, Long::plus)!!
@@ -329,7 +339,14 @@ class MemoryCache : IdentityCache {
         otps.computeIfPresent(verificationId) { _, v -> v.copy(proven = true) }
     }
 
+    /** The next deletion of a code fails, once. */
+    var nextOtpDeletionFails = false
+
     override suspend fun deleteOtp(verificationId: String) {
+        if (nextOtpDeletionFails) {
+            nextOtpDeletionFails = false
+            error("Redis is down")
+        }
         otps.remove(verificationId)
     }
 
@@ -391,17 +408,44 @@ class MemoryCache : IdentityCache {
 
     override suspend fun countRecoveryRequest(phoneHmac: String) = count("recovery:$phoneHmac")
 
+    /** Stands in for the next save, once: it fails, before or after running the save it is given. */
+    var nextReleaseSave: (suspend (save: () -> Unit) -> Unit)? = null
+
+    /** The next read of a release, or the next answer to a claim of the 7-day limit, fails, once. */
+    var nextReleaseReadFails = false
+    var nextReleaseClaimAnswerLost = false
+
     override suspend fun savePhoneRelease(phoneHmac: String, release: PhoneRelease) {
-        releases[phoneHmac] = release
+        val save = { releases[phoneHmac] = release }
+        val instead = nextReleaseSave ?: return save()
+        nextReleaseSave = null
+        instead(save)
     }
 
-    override suspend fun phoneRelease(phoneHmac: String) = releases[phoneHmac]
+    override suspend fun phoneRelease(phoneHmac: String): PhoneRelease? {
+        if (nextReleaseReadFails) {
+            nextReleaseReadFails = false
+            error("Redis is down")
+        }
+        return releases[phoneHmac]
+    }
 
     override suspend fun cancelPhoneRelease(phoneHmac: String) {
         releases.remove(phoneHmac)
     }
 
-    override suspend fun countPhoneRelease(phoneHmac: String) = counters.putIfAbsent("release:$phoneHmac", 1L) == null
+    override suspend fun takeReleaseTurn(phoneHmac: String, turn: String): Boolean {
+        val claimed = releaseTurns.putIfAbsent(phoneHmac, turn) == null
+        if (nextReleaseClaimAnswerLost) {
+            nextReleaseClaimAnswerLost = false
+            error("Redis didn't answer")
+        }
+        return claimed
+    }
+
+    override suspend fun giveBackReleaseTurn(phoneHmac: String, turn: String) {
+        releaseTurns.remove(phoneHmac, turn)
+    }
 
     override suspend fun countVaultOpening(userId: UserId) = count("vault-open:$userId")
 

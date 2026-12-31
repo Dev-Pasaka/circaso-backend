@@ -3,6 +3,7 @@ package com.circaso.identity.domain.support
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.AccountStatusChanged
 import com.circaso.identity.api.DeletionGuard
+import com.circaso.identity.api.Principal
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.Account
 import com.circaso.identity.domain.models.NextStep
@@ -19,10 +20,10 @@ import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.SecurityLogRepository
 import com.circaso.identity.domain.repositories.SessionRepository
-import com.circaso.shared.DeviceId
 import com.circaso.shared.EventBus
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
+import com.circaso.shared.SharedError
 import com.circaso.shared.UserId
 import com.circaso.shared.envelope
 import java.time.Clock
@@ -51,20 +52,22 @@ class PhoneOwnership(
     private val config: IdentityConfig,
     private val clock: Clock,
 ) {
+    /** [account] as read just now, and [principal] the onboarding token that proved the SIM. */
     suspend fun confirm(
         account: Account,
         phone: PhoneNumber,
-        deviceId: DeviceId,
+        principal: Principal,
     ): Resource<PhoneVerifiedResult> {
+        if (!principal.isCurrentFor(account)) return Resource.error(IdentityError.SessionRevoked)
         return when (account.status) {
             AccountStatus.ACTIVE -> {
                 if (account.phone != phone) return Resource.error(IdentityError.PhoneMismatch)
-                cache.markPhoneVerified(account.userId, deviceId)
+                cache.markPhoneVerified(account.userId, principal.deviceId)
                 Resource.success(PhoneVerifiedResult(phone.masked(), NextStep.REGISTER_DEVICE))
             }
 
             AccountStatus.PENDING_PHONE -> {
-                claimForSignUp(account.userId, phone, deviceId)
+                claimForSignUp(phone, principal)
             }
 
             else -> {
@@ -73,33 +76,29 @@ class PhoneOwnership(
         }
     }
 
-    private suspend fun claimForSignUp(
-        userId: UserId,
-        phone: PhoneNumber,
-        deviceId: DeviceId,
-    ): Resource<PhoneVerifiedResult> {
+    private suspend fun claimForSignUp(phone: PhoneNumber, principal: Principal): Resource<PhoneVerifiedResult> {
         val holder = accounts.findByPhone(phone)
         val claimed =
             when {
-                holder == null || holder.userId == userId -> claim(userId, phone)
-                else -> takeOverIfReleased(phone, holder.userId, userId)
+                holder == null || holder.userId == principal.userId -> claim(phone, principal)
+                else -> takeOverIfReleased(phone, holder.userId, principal)
             }
         if (claimed is Resource.Error) return claimed
-        cache.markPhoneVerified(userId, deviceId)
+        cache.markPhoneVerified(principal.userId, principal.deviceId)
         return Resource.success(PhoneVerifiedResult(phone.masked(), NextStep.REGISTER_DEVICE))
     }
 
     /** Sets the number on the still-pending account, unless another account got it first. */
-    private suspend fun claim(userId: UserId, phone: PhoneNumber): Resource<Unit> =
+    private suspend fun claim(phone: PhoneNumber, principal: Principal): Resource<Unit> =
         transactor.attempt("accounts.claim-phone") {
-            val account =
-                accounts.lock(userId)?.takeIf { it.status == AccountStatus.PENDING_PHONE }
-                    ?: return@attempt Resource.error(IdentityError.PhoneTaken)
+            val account = accounts.lock(principal.userId) ?: return@attempt Resource.error(SharedError.TokenInvalid)
+            if (!principal.isCurrentFor(account)) return@attempt Resource.error(IdentityError.SessionRevoked)
+            if (account.status != AccountStatus.PENDING_PHONE) return@attempt Resource.error(IdentityError.PhoneTaken)
             claimAndLog(account, phone)
         }
 
     /**
-     * Closes the abandoned account and gives its number to [requester] in one transaction, if the notice the requester
+     * Closes the abandoned account and gives its number to the requester in one transaction, if the notice they
      * started has run out. The closed account is deleted like any other (I14): `deleteAfter` set, its sessions ended
      * and `AccountStatusChanged` written, so it is completed after the grace period. The release lives in Redis, so it
      * is read before the transaction; the event is published and the sessions denied after the commit.
@@ -108,14 +107,15 @@ class PhoneOwnership(
      * abandoned is decided here. The [guards] are asked before the transaction (the wallet refuses while the account
      * holds funds and when it can't say); what identity knows itself is checked under the holder's lock
      * ([isStillAbandoned]). The release is read again after the guards: the wallet may take seconds to ask Circle, and
-     * an owner who signs in meanwhile calls the release off. Every refusal is `identity.phone_taken`, the answer the
-     * app already gives for a number that isn't free.
+     * an owner who signs in meanwhile calls the release off. Every refusal about the holder is `identity.phone_taken`,
+     * the answer the app already gives for a number that isn't free.
      */
     private suspend fun takeOverIfReleased(
         phone: PhoneNumber,
         holderId: UserId,
-        requester: UserId,
+        principal: Principal,
     ): Resource<Unit> {
+        val requester = principal.userId
         val phoneHmac = phones.hmac(phone)
         val release =
             cache.phoneRelease(phoneHmac)?.takeIf { isDue(it, holderId, requester) }
@@ -128,9 +128,11 @@ class PhoneOwnership(
             transactor.attempt("accounts.take-over-phone") {
                 // Two accounts are always locked in the same order, so two operations can't wait for each other.
                 val locked = listOf(holderId, requester).sortedBy { it.value }.associateWith { accounts.lock(it) }
+                val account = locked[requester] ?: return@attempt Resource.error(SharedError.TokenInvalid)
+                if (!principal.isCurrentFor(account)) return@attempt Resource.error(IdentityError.SessionRevoked)
                 val holder = locked[holderId]?.takeIf { it.phone == phone }
-                val account = locked[requester]?.takeIf { it.status == AccountStatus.PENDING_PHONE }
-                if (holder == null || account == null || !isStillAbandoned(holder, noticeStart)) {
+                val isPending = account.status == AccountStatus.PENDING_PHONE
+                if (holder == null || !isPending || !isStillAbandoned(holder, noticeStart)) {
                     return@attempt Resource.error(IdentityError.PhoneTaken)
                 }
                 val ended = sessions.revokeAll(holderId)
@@ -141,9 +143,13 @@ class PhoneOwnership(
                     is Resource.Success -> Resource.success(ended)
                 }
             }
-        if (ended !is Resource.Success) return Resource.error(IdentityError.PhoneTaken)
+        val closedSessions =
+            when (ended) {
+                is Resource.Success -> ended.data
+                is Resource.Error -> return ended
+            }
         store.publish(closed)
-        ended.data.forEach { cache.revoke(it) }
+        closedSessions.forEach { cache.revoke(it) }
         return Resource.success(Unit)
     }
 
@@ -177,12 +183,13 @@ class PhoneOwnership(
 
     /** An account its owner had already deleted is still deleted on the day it was promised. */
     private fun close(holder: Account) =
-        holder.copy(
-            status = AccountStatus.DELETED,
-            phone = null,
-            activeDeviceId = null,
-            deleteAfter = holder.deleteAfter ?: clock.instant().plus(config.deletionGrace),
-        )
+        holder
+            .copy(
+                status = AccountStatus.DELETED,
+                phone = null,
+                activeDeviceId = null,
+                deleteAfter = holder.deleteAfter ?: clock.instant().plus(config.deletionGrace),
+            ).withSignInsEnded()
 
     private fun isDue(
         release: PhoneRelease,

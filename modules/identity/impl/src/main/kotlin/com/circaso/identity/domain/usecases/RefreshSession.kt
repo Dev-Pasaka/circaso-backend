@@ -11,6 +11,7 @@ import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.ports.RefreshLog
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.repositories.Changes
@@ -18,13 +19,13 @@ import com.circaso.identity.domain.repositories.DeviceRepository
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.SessionRepository
 import com.circaso.identity.domain.support.DeviceProofs
+import com.circaso.identity.domain.support.IssuedSession
 import com.circaso.identity.domain.support.RefreshOutcome
 import com.circaso.identity.domain.support.SessionOpener
-import com.circaso.identity.domain.support.sha256Hex
+import com.circaso.identity.domain.support.isLive
 import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.envelope
-import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 
@@ -32,8 +33,12 @@ import java.time.Instant
  * I7: a new token pair for a signed refresh request. The old refresh token dies; presenting an old one again
  * ends the whole session and closes its socket. Only the registered, active phone can refresh.
  *
+ * One old token is no reuse: the one just before the live token, while the live one was never used and for a short
+ * time only. On a weak network the answer to a refresh gets lost, and the phone can only ask again with the token it
+ * still holds; it gets the same refresh token once more ([SessionOpener.missedAnswer], decision 2027-01-01).
+ *
  * The check and the rotation run in one transaction under the account's lock, so two refreshes with the same token
- * can't both rotate: the second sees the new hash and is treated as a reuse.
+ * can't both rotate: the second sees the new hash and gets the first one's token.
  */
 class RefreshSession(
     private val transactor: Transactor,
@@ -45,6 +50,7 @@ class RefreshSession(
     private val opener: SessionOpener,
     private val proofs: DeviceProofs,
     private val bus: EventBus,
+    private val log: RefreshLog,
 ) {
     suspend operator fun invoke(command: RefreshCommand): Resource<RefreshedSession> {
         val sessionId =
@@ -64,18 +70,26 @@ class RefreshSession(
             }
 
             is RefreshOutcome.Reused -> {
+                log.reuseEndedSession(outcome.rotatedAgo)
                 cache.revoke(outcome.session.sessionId)
                 store.publish(Changes(events = outcome.events))
                 Resource.error(IdentityError.SessionRevoked)
             }
 
+            is RefreshOutcome.AnsweredAgain -> {
+                log.answeredAgain(outcome.rotatedAgo)
+                Resource.success(outcome.issued.refreshed())
+            }
+
             is RefreshOutcome.Rotated -> {
-                Resource.success(RefreshedSession(outcome.issued.appTokens(), outcome.issued.agentTokens()))
+                Resource.success(outcome.issued.refreshed())
             }
         }
     }
 
-    /** Inside the transaction: refuse, end the session on a reused token, or rotate it. */
+    private fun IssuedSession.refreshed() = RefreshedSession(appTokens(), agentTokens())
+
+    /** Inside the transaction: refuse, rotate, answer a missed answer again, or end the session on a reused token. */
     private suspend fun decide(command: RefreshCommand, session: Session): RefreshOutcome {
         if (session.status != SessionStatus.ACTIVE || session.deviceId != command.deviceId) {
             return RefreshOutcome.Refused(IdentityError.SessionRevoked)
@@ -90,8 +104,11 @@ class RefreshSession(
             return RefreshOutcome.Refused(IdentityError.DeviceProofInvalid)
         }
 
-        val presented = sha256Hex(command.refreshToken)
-        if (!MessageDigest.isEqual(presented.toByteArray(), session.currentTokenHash.toByteArray())) {
+        if (!session.isLive(command.refreshToken)) {
+            val rotatedAgo = opener.sinceRotation(session)
+            opener.missedAnswer(account, session, command.refreshToken)?.let { missed ->
+                return RefreshOutcome.AnsweredAgain(missed, rotatedAgo)
+            }
             // An old refresh token: someone holds a copy. End the session.
             val events = listOf(bus.envelope(SignedOut(session.userId, session.sessionId)))
             store.write(
@@ -104,10 +121,10 @@ class RefreshSession(
                     events = events,
                 ),
             )
-            return RefreshOutcome.Reused(session, events)
+            return RefreshOutcome.Reused(session, events, rotatedAgo)
         }
 
-        val issued = opener.rotate(account, session)
+        val issued = opener.rotate(account, session, command.refreshToken)
         store.write(Changes(sessions = listOf(issued.session)))
         markSeen(device, issued.session.rotatedAt)
         return RefreshOutcome.Rotated(issued)

@@ -20,6 +20,7 @@ import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.models.VerifyCarrierCommand
 import com.circaso.identity.domain.models.VerifyCodeCommand
 import com.circaso.identity.domain.support.DeviceProofs
+import com.circaso.identity.domain.support.IdentityConfig
 import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.identity.domain.usecases.CreateSupportAccount
 import com.circaso.identity.domain.usecases.GetAccountKind
@@ -296,7 +297,8 @@ class SupportAccountTest {
                 object : Secrets {
                     override fun get(name: String): String? = null
                 }
-            val opener = SessionOpener(Ed25519Tokens(secrets, local = true, clock = clock), h.store, h.cache, clock)
+            val tokens = Ed25519Tokens(secrets, local = true, clock = clock)
+            val opener = SessionOpener(tokens, h.store, h.cache, clock, IdentityConfig().refreshRetryWindow)
             val support =
                 Account(
                     UserId.new(),

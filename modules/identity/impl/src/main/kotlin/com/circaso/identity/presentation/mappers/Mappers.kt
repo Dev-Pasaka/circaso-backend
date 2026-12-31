@@ -74,7 +74,7 @@ private fun malformed(field: String, why: String = "is not valid") =
         SharedError.Malformed(field, why),
     )
 
-fun CallPrincipal.toPrincipal() = Principal(userId, deviceId, SessionId(sessionId), scope)
+fun CallPrincipal.toPrincipal() = Principal(userId, deviceId, SessionId(sessionId), scope, sessionVersion)
 
 private fun provider(raw: String) = SocialProvider.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
 

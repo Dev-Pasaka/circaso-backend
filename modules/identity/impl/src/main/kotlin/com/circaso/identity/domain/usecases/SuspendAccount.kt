@@ -13,6 +13,7 @@ import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.identity.domain.repositories.SessionRepository
+import com.circaso.identity.domain.support.withSignInsEnded
 import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
@@ -22,7 +23,8 @@ import com.circaso.shared.envelope
  * Staff suspend an account (decision 2026-11-08), modelled on I14. Under the account's lock, in one transaction: the
  * account turns `SUSPENDED`, every active session ends, a `SUSPENDED` line goes in its security log and
  * `identity.AccountStatusChanged` in the outbox. After the commit the event is published and every ended session goes
- * on the gateway's deny-list, so access tokens already handed out stop at once rather than in up to 15 minutes.
+ * on the gateway's deny-list, so access tokens already handed out stop at once rather than in up to 15 minutes. An
+ * `onboarding` token has no session, so the account's session version moves on: it stays refused after an unsuspension.
  *
  * What follows from the event is the other modules': the gateway closes the account's sockets, users hides the
  * profile, and the wallet's sender rule refuses its payments (`wallet.account_restricted`). Identity itself refuses
@@ -52,7 +54,7 @@ class SuspendAccount(
                     return@attempt Resource.error(IdentityError.AccountNotActive)
                 }
                 val ended = sessions.revokeAll(userId)
-                val suspended = account.copy(status = AccountStatus.SUSPENDED)
+                val suspended = account.copy(status = AccountStatus.SUSPENDED).withSignInsEnded()
                 val changes =
                     Changes(
                         accounts = listOf(suspended),

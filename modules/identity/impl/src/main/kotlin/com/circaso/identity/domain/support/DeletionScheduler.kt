@@ -81,9 +81,10 @@ class DeletionScheduler(
                     } else {
                         sessions.revokeAll(userId)
                     }
+                val deleted = account.copy(status = AccountStatus.DELETED, deleteAfter = deleteAfter)
                 val changes =
                     Changes(
-                        accounts = listOf(account.copy(status = AccountStatus.DELETED, deleteAfter = deleteAfter)),
+                        accounts = listOf(deleted.withSignInsEnded()),
                         securityEvents =
                             listOf(SecurityEvent(userId, null, SecurityEventType.DELETION_REQUESTED, null, source)),
                         deletionFeedback = listOfNotNull(feedback),

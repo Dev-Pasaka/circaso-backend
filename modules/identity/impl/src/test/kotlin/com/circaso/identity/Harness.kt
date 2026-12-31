@@ -2,6 +2,8 @@ package com.circaso.identity
 
 import com.circaso.identity.api.DeletionGuard
 import com.circaso.identity.api.Principal
+import com.circaso.identity.data.logging.LoggedRefreshLog
+import com.circaso.identity.data.logging.LoggedReleaseLog
 import com.circaso.identity.data.security.EcdsaDeviceKeyVerifier
 import com.circaso.identity.data.security.Ed25519Tokens
 import com.circaso.identity.data.security.KeyedPhoneProtection
@@ -138,12 +140,14 @@ class RecordingSms : SmsGateway {
 class RecordingEmail : EmailGateway {
     val sent = CopyOnWriteArrayList<EmailTemplate>()
     val keys = CopyOnWriteArrayList<String?>()
+    var down = false
 
     override suspend fun send(
         to: String,
         email: Email,
         idempotencyKey: String?,
     ): Resource<EmailReceipt> {
+        if (down) return Resource.error(IntegrationError.Unavailable("email"))
         sent += email.template
         keys += idempotencyKey
         return Resource.success(EmailReceipt("e", "test"))
@@ -234,7 +238,7 @@ class Harness(
     private val tokens = Ed25519Tokens(secrets, local = true, clock = clock)
     private val phones = KeyedPhoneProtection(secrets, local = true)
     private val keys = EcdsaDeviceKeyVerifier()
-    private val opener = SessionOpener(tokens, p.sessions, cache, clock)
+    private val opener = SessionOpener(tokens, p.sessions, cache, clock, config.refreshRetryWindow)
     private val proofs = DeviceProofs(keys, clock, config.proofWindow)
     private val ownership =
         PhoneOwnership(
@@ -296,7 +300,19 @@ class Harness(
             config,
             clock,
         )
-    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs, bus)
+    val refresh =
+        RefreshSession(
+            p.transactor,
+            p.sessions,
+            p.accounts,
+            p.devices,
+            p.store,
+            cache,
+            opener,
+            proofs,
+            bus,
+            LoggedRefreshLog(),
+        )
     val signOut = SignOut(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, bus)
     val updatePushToken = UpdatePushToken(p.transactor, p.accounts, p.devices, p.store)
     val updateVoipToken = UpdateVoipToken(p.transactor, p.accounts, p.devices, p.store)
@@ -313,8 +329,20 @@ class Harness(
         DeletionScheduler(p.transactor, p.accounts, p.sessions, guards, p.store, cache, bus, config, clock)
     val delete = RequestAccountDeletion(p.accounts, deletions)
     val webDelete = RequestWebAccountDeletion(cache, FakeSocial(), p.providers, p.accounts, deletions, clock)
-    val recovery = RequestSupportRecovery(p.accounts, p.providers, p.store, cache, phones, email)
-    val release = RequestPhoneRelease(cache, p.accounts, p.providers, phones, p.store, email, config, clock)
+    val recovery = RequestSupportRecovery(p.transactor, p.accounts, p.providers, p.store, cache, phones, email)
+    val release =
+        RequestPhoneRelease(
+            p.transactor,
+            cache,
+            p.accounts,
+            p.providers,
+            phones,
+            p.store,
+            email,
+            config,
+            clock,
+            LoggedReleaseLog(),
+        )
     val vaultService =
         VaultService(
             GetVaultStatus(p.vaults),
