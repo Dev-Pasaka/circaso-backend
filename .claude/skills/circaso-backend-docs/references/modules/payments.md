@@ -48,7 +48,7 @@ When only the amount stands in the way, the answer is `payments.limit_exceeded` 
 
 `PartnerReads` keeps routes and limits for 60 seconds in memory. A failed read isn't kept, and an old answer never replaces it.
 
-A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used: the answer is `payments.partner_unavailable`, and staff are alerted.
+A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used, no later partner is tried, and staff are alerted. The answer is `payments.partner_unavailable`, or `payments.limit_exceeded` when an earlier partner failed only on the amount.
 
 ## Requests sent once
 

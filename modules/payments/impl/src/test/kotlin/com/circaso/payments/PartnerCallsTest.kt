@@ -363,6 +363,13 @@ class PartnerCallsTest {
             clock.pass(Duration.ofSeconds(1))
             repeat(2) { assertEquals(1, watch()) }
             assertEquals(listOf("unsent $orderId"), alerts.lines.toList())
+            // The job looks while the next try is under way, and once more after it failed too.
+            calls.once(key(CallKind.CONFIRM_DEPOSIT)) {
+                assertEquals(0, watch())
+                PartnerReply.NotSent
+            }
+            assertEquals(1, watch())
+            assertEquals(listOf("unsent $orderId"), alerts.lines.toList(), "still said once")
             send(key(CallKind.CONFIRM_DEPOSIT), accepted())
             assertEquals(0, watch())
         }

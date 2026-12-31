@@ -57,7 +57,9 @@ data class PartnerCheckResponse(
 
 /**
  * `contract`: the partner's USDC contract beside our custody settings: `MATCHES`, `DIFFERS` or `NOT_SET` (we hold no
- * USDC there). Only a match is ever used. `limits` is null with `problem` when they couldn't be read.
+ * USDC there). Only a match is ever used. `operator`: whose network it pays to (`SAFARICOM`, `AIRTEL`), null when
+ * we don't know the partner's `carrier` code. `closed`: why the route is never used (`OPERATOR_UNKNOWN`,
+ * `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`), or null. `limits` is null with `problem` when they couldn't be read.
  */
 @Serializable
 data class PartnerRouteDto(
@@ -66,9 +68,11 @@ data class PartnerRouteDto(
     val kind: String,
     val countryIso: String,
     val currency: String,
+    val operator: String? = null,
     val carrier: String? = null,
     val tokenAddress: String,
     val contract: String,
+    val closed: String? = null,
     val limits: PartnerLimitsDto? = null,
     val problem: String? = null,
 )

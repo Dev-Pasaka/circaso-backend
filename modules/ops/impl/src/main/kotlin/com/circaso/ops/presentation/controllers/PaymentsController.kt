@@ -84,7 +84,7 @@ private fun Route.paymentsReads(payments: PaymentsService) {
         listOf("payments.partner_unknown", MALFORMED, FORBIDDEN),
         notes =
             "${roles("FINANCE", "ADMIN")} $NETWORK Asks the partner live for its routes and limits, and compares its " +
-                "USDC contract with ours. It only reads: no quote, no order, and nobody is named to the partner.",
+                "USDC contract with ours. `closed` says why a route is never used. It only reads: no quote, no order, and nobody is named to the partner.",
     )
 }
 

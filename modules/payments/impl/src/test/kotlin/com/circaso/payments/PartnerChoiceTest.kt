@@ -16,6 +16,7 @@ import com.circaso.payments.domain.models.OffRampState
 import com.circaso.payments.domain.models.PartnerPick
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PayoutWay
+import com.circaso.payments.domain.models.RouteClosure
 import com.circaso.payments.domain.ports.UsdcContracts
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
@@ -203,6 +204,15 @@ class PartnerChoiceTest {
         }
 
     @Test
+    fun `an ambiguous later partner doesn't hide that only the amount was in the way at an earlier one`() =
+        runTest {
+            first.limits = Resource.success(limits(receiveMax = 50_000))
+            second.routes = Resource.success(listOf(route(), route().copy(carrier = "another-code")))
+            assertEquals(kes(50_000), assertLimited(choose()).limits.receiveMax)
+            assertEquals("ambiguous second BASE SAFARICOM", alerts.lines.single())
+        }
+
+    @Test
     fun `case matters in a contract address except on an EVM chain`() {
         val evm = route(tokenAddress = FakePaymentPartner.USDC.lowercase())
         assertEquals(ContractMatch.MATCHES, contracts.match(Network.MAINNET, evm))
@@ -251,6 +261,26 @@ class PartnerChoiceTest {
 
             val unknown = assertIs<Resource.Error>(check("nobody", Network.TESTNET))
             assertEquals(PaymentsError.PartnerUnknown, unknown.error)
+        }
+
+    @Test
+    fun `staff's check says which routes are closed and why`() =
+        runTest {
+            val foreign = "0x9999999999999999999999999999999999999999"
+            first.routes =
+                Resource.success(
+                    listOf(route(), route(operator = null), route(tokenAddress = foreign), route("POLYGON")),
+                )
+            val seen = CheckPartner(partners, reads, contracts)("first", Network.TESTNET).getOrNull()?.routes
+            assertEquals(
+                listOf(
+                    null,
+                    RouteClosure.OPERATOR_UNKNOWN,
+                    RouteClosure.CONTRACT_DIFFERS,
+                    RouteClosure.CONTRACT_NOT_SET,
+                ),
+                seen?.map { it.closed },
+            )
         }
 
     @Test

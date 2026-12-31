@@ -31,7 +31,7 @@ class PartnerChoice(
      * The payout goes the [way] it was asked for or not at all: a payee is never moved to another operator, nor the
      * USDC to another chain, because an amount fits there. `payments.limit_exceeded`, with the limits of the first
      * partner that would otherwise do, when only the amount stands in the way; `payments.partner_unavailable` when
-     * nobody offers the payout, or a partner lists it more than once.
+     * nobody offers the payout. A partner that lists it more than once ends the search, so no later one is tried.
      */
     suspend fun forPayout(
         network: Network,
@@ -44,7 +44,7 @@ class PartnerChoice(
             val routes = usableRoutes(name, partner, network, way, amount)
             if (routes.size > 1) {
                 alerts.ambiguousRoute(name, network, way)
-                return Resource.error(PaymentsError.PartnerUnavailable)
+                break
             }
             val route = routes.firstOrNull() ?: continue
             val limits = reads.limits(name, partner, network, route).getOrNull()?.takeIf { it.isFor(route) } ?: continue

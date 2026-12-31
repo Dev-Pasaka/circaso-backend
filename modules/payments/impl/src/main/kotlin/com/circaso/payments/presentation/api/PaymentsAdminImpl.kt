@@ -85,9 +85,11 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
             kind = route.kind.name,
             countryIso = route.countryIso,
             currency = route.currency,
+            operator = route.operator?.name,
             carrier = route.carrier,
             tokenAddress = route.tokenAddress,
             contract = contract.name,
+            closed = closed?.name,
             limits = limits?.toOps(),
             problem = problem,
         )
