@@ -23,6 +23,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -185,6 +186,31 @@ class PartnerOrderPaymentTest {
         }
 
     @Test
+    fun `an id that is nobody's order, or somebody else's sale, is refused before anything is signed`() =
+        runBlocking<Unit> {
+            ready()
+            h.partnerSales.sales.clear()
+            assertRefused(command(), "nobody's: USDC for a partner's address would be stranded there")
+
+            h.sales.sales[order] = deposit()
+            assertRefused(command(sender = bob), "another person's merchant sale")
+
+            h.sales.ended += order
+            assertRefused(command(sender = bob), "also once it has ended")
+            assertIs<Resource.Success<*>>(h.quoteTransfer(command()), "their own late one: the ramp refunds it")
+        }
+
+    @Test
+    fun `a payment that names no order is sent as before`() =
+        runBlocking<Unit> {
+            ready()
+            h.partnerSales.sales.clear()
+            val unnamed = command().copy(rampOrderId = null)
+            val quoteId = h.quoteTransfer(unnamed).data().quoteId
+            assertIs<Resource.Success<*>>(h.prepareTransfer(unnamed.copy(quoteId = quoteId)))
+        }
+
+    @Test
     fun `an order that can't be checked is not paid`() =
         runBlocking<Unit> {
             ready()
@@ -195,7 +221,8 @@ class PartnerOrderPaymentTest {
 
             assertFailsWith<IllegalStateException> { SaleDeposits { listOf(h.sales, broken) }.awaiting(order) }
             assertEquals(deposit(), SaleDeposits { listOf(h.sales, h.partnerSales) }.awaiting(order))
-            assertTrue(SaleDeposits { listOf(h.sales, h.partnerSales) }.mustMatch(order))
+            assertTrue(SaleDeposits { listOf(h.sales, h.partnerSales) }.refuses(order, amina))
+            assertFalse(SaleDeposits { emptyList() }.refuses(order, amina), "no module here has orders")
         }
 
     @Test

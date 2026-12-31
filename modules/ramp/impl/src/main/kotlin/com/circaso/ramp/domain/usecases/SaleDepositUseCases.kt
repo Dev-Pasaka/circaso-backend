@@ -5,6 +5,7 @@ import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.OrderState
 import com.circaso.ramp.domain.ports.UsdcContracts
 import com.circaso.ramp.domain.repositories.OrderRepository
+import com.circaso.shared.UserId
 import com.circaso.wallet.api.SaleDeposit
 import java.time.Clock
 import java.util.UUID
@@ -35,4 +36,10 @@ class FindSaleDeposit(private val orders: OrderRepository, private val usdc: Usd
             fundBy = order.paymentDeadline,
         )
     }
+}
+
+/** Who sells in a merchant's sale, whatever became of it; null for a purchase or no order of ours. */
+class FindSaleSeller(private val orders: OrderRepository) {
+    suspend operator fun invoke(orderId: UUID): UserId? =
+        orders.find(RampOrderId(orderId))?.takeIf { it.direction == Direction.OFF_RAMP }?.userId
 }

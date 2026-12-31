@@ -1,6 +1,7 @@
 package com.circaso.payments.domain.usecases
 
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.CashOutQuoteOwner
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.CashOut
@@ -24,10 +25,14 @@ import java.time.Clock
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Whether a price is one of ours, given to this person. An order made from it proves it too, once it is purged. */
-class IsCashOutQuote(private val prices: PriceRepository, private val orders: CashOutRepository) {
-    suspend operator fun invoke(userId: UserId, quoteId: UUID): Boolean =
-        prices.find(quoteId)?.userId == userId || orders.byQuote(quoteId)?.userId == userId
+/** Whom we gave a price. An order made from it still tells once the price itself is purged. */
+class FindCashOutQuoteOwner(private val prices: PriceRepository, private val orders: CashOutRepository) {
+    suspend operator fun invoke(userId: UserId, quoteId: UUID): CashOutQuoteOwner =
+        when (prices.find(quoteId)?.userId ?: orders.byQuote(quoteId)?.userId) {
+            null -> CashOutQuoteOwner.NOBODY
+            userId -> CashOutQuoteOwner.THEY
+            else -> CashOutQuoteOwner.SOMEBODY_ELSE
+        }
 }
 
 /** One order, to the person who made it; null for anybody else. */
@@ -49,6 +54,11 @@ class ListCashOuts(private val orders: CashOutRepository, private val views: Cas
 /** The order that keeps a person from starting another. */
 class FindOpenCashOut(private val orders: CashOutRepository) {
     suspend operator fun invoke(userId: UserId): UUID? = orders.openOf(userId)?.orderId?.value
+}
+
+/** Who made an order, whatever became of it; null when it isn't one of ours. */
+class FindCashOutPayer(private val orders: CashOutRepository) {
+    suspend operator fun invoke(orderId: UUID): UserId? = orders.find(PaymentOrderId(orderId))?.userId
 }
 
 /** Whether an id is one of our orders, whoever made it and whatever became of it. */

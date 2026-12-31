@@ -5,15 +5,16 @@ import com.circaso.payments.api.CashOutConsent
 import com.circaso.payments.api.CashOutOffer
 import com.circaso.payments.api.CashOutOrder
 import com.circaso.payments.api.CashOutQuote
+import com.circaso.payments.api.CashOutQuoteOwner
 import com.circaso.payments.api.CashOutStart
 import com.circaso.payments.domain.models.CashOutPageCursor
 import com.circaso.payments.domain.usecases.CancelCashOut
+import com.circaso.payments.domain.usecases.FindCashOutQuoteOwner
 import com.circaso.payments.domain.usecases.FindOpenCashOut
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
 import com.circaso.payments.domain.usecases.GetConsent
 import com.circaso.payments.domain.usecases.IsCashOut
-import com.circaso.payments.domain.usecases.IsCashOutQuote
 import com.circaso.payments.domain.usecases.IsPartnerRoute
 import com.circaso.payments.domain.usecases.ListCashOuts
 import com.circaso.payments.domain.usecases.PriceCashOut
@@ -31,7 +32,7 @@ class CashOutOfferService(
     private val getConsent: GetConsent,
     private val recordConsent: RecordConsent,
     private val priceCashOut: PriceCashOut,
-    private val isCashOutQuote: IsCashOutQuote,
+    private val findQuoteOwner: FindCashOutQuoteOwner,
 ) {
     suspend fun isOpenTo(userId: UserId, network: Network): Boolean = isPartnerRoute(userId, network)
 
@@ -47,7 +48,7 @@ class CashOutOfferService(
 
     suspend fun quote(request: CashOutAsk): Resource<CashOutQuote> = priceCashOut(request)
 
-    suspend fun hasQuote(userId: UserId, quoteId: UUID): Boolean = isCashOutQuote(userId, quoteId)
+    suspend fun quoteOwner(userId: UserId, quoteId: UUID): CashOutQuoteOwner = findQuoteOwner(userId, quoteId)
 }
 
 /** People's own orders. */

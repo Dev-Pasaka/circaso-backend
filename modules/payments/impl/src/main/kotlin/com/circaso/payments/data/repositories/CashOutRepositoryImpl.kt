@@ -13,6 +13,7 @@ import com.circaso.payments.domain.models.CashOutPageCursor
 import com.circaso.payments.domain.models.CashOutReason
 import com.circaso.payments.domain.models.CashOutState
 import com.circaso.payments.domain.models.Funding
+import com.circaso.payments.domain.models.MissingAtPartner
 import com.circaso.payments.domain.models.MoneyAtRisk
 import com.circaso.payments.domain.models.MoveSource
 import com.circaso.payments.domain.models.PartnerSide
@@ -95,6 +96,8 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
         row[OrdersTable.partnerStatus] = order.partnerSide?.status?.name
         row[OrdersTable.partnerRawStatus] = order.partnerSide?.rawStatus
         row[OrdersTable.partnerUpdatedAt] = order.partnerSide?.updatedAt
+        row[OrdersTable.partnerMissingSince] = order.missing?.since
+        row[OrdersTable.partnerMissingAt] = order.missing?.lastAt
         row[OrdersTable.walletTransferId] = order.funding?.transferId
         row[OrdersTable.fundingTxHash] = order.funding?.txHash
         row[OrdersTable.fundedAt] = order.funding?.at
@@ -283,6 +286,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
             payBy = this[OrdersTable.payBy],
             partnerSide = partnerSide(),
             partnerOrderId = this[OrdersTable.partnerOrderId],
+            missing = missing(),
             funding = funding(),
             payoutReference = this[OrdersTable.payoutReference],
             refundTxHash = this[OrdersTable.refundTxHash],
@@ -297,6 +301,13 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
             status = PartnerOrderStatus.valueOf(status),
             rawStatus = this[OrdersTable.partnerRawStatus] ?: return null,
             updatedAt = this[OrdersTable.partnerUpdatedAt] ?: return null,
+        )
+    }
+
+    private fun ResultRow.missing(): MissingAtPartner? {
+        return MissingAtPartner(
+            since = this[OrdersTable.partnerMissingSince] ?: return null,
+            lastAt = this[OrdersTable.partnerMissingAt] ?: return null,
         )
     }
 

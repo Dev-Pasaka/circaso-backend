@@ -97,6 +97,8 @@ object OrdersTable : Table("payments.orders") {
     val partnerStatus = text("partner_status").nullable()
     val partnerRawStatus = text("partner_raw_status").nullable()
     val partnerUpdatedAt = timestamp("partner_updated_at").nullable()
+    val partnerMissingSince = timestamp("partner_missing_since").nullable()
+    val partnerMissingAt = timestamp("partner_missing_at").nullable()
     val walletTransferId = javaUUID("wallet_transfer_id").nullable()
     val fundingTxHash = text("funding_tx_hash").nullable()
     val fundedAt = timestamp("funded_at").nullable()

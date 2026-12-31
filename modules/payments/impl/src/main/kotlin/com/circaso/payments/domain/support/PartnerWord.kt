@@ -5,6 +5,7 @@ import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.CashOutReason
 import com.circaso.payments.domain.models.CashOutState
+import com.circaso.payments.domain.models.MissingAtPartner
 import com.circaso.payments.domain.models.PartnerSide
 import java.time.Duration
 import java.time.Instant
@@ -32,6 +33,12 @@ internal object PartnerWord {
      */
     val MARGIN: Duration = Duration.ofMinutes(20)
     val SHORTEST_WINDOW: Duration = Duration.ofMinutes(3)
+
+    /**
+     * How long "no such order" may only mean that a partner is still catching up: as long as `ReconcileCalls` looks for
+     * an order whose create is unknown before it counts as never made.
+     */
+    val MISSING_PATIENCE: Duration = Duration.ofMinutes(10)
 
     private val EVM_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
     private val NO_ADDRESS = "0x" + "0".repeat(40)
@@ -76,18 +83,46 @@ internal object PartnerWord {
         val held = order.partnerSide
         val side = PartnerSide.of(fresh)
         if (order.state.isFinal || fresh.partnerOrderId != order.partnerOrderId) return null
-        if (held != null && side.updatedAt.isBefore(held.updatedAt)) return null
+        // Older news of the order, but it does have it.
+        if (held != null && side.updatedAt.isBefore(held.updatedAt)) {
+            return order.takeIf { it.missing != null }?.copy(missing = null)
+        }
         val seen =
             order.copy(
                 partnerSide = side,
+                missing = null,
                 payoutReference = fresh.payoutReference ?: order.payoutReference,
                 refundTxHash = fresh.refundTxHash ?: order.refundTxHash,
             )
         return when {
             order.funding == null -> seen
             differenceOf(order, fresh) != null -> seen.toReview(CashOutReason.PARTNER_MISMATCH)
+            order.failureReason == CashOutReason.PARTNER_MISSING -> foundAgain(seen, held?.status)
             else -> moved(seen, fresh.status)
         }
+    }
+
+    /**
+     * An order staff had only because the partner didn't know it goes on where it was. One the partner now calls unpaid
+     * is back to waiting for its one confirmation, unless the partner had seen the USDC before.
+     */
+    private fun foundAgain(order: CashOut, before: PartnerOrderStatus?): CashOut {
+        val status = checkNotNull(order.partnerSide).status
+        if (status != PartnerOrderStatus.AWAITING_DEPOSIT) return moved(order, status)
+        val hadGoneOn = before in DEPOSIT_SEEN && before != PartnerOrderStatus.CHECKING_DEPOSIT
+        return if (hadGoneOn) mismatch(order) else order.to(CashOutState.FUNDED)
+    }
+
+    /**
+     * [order] after the partner said, at [now], that it has none. Repeated for [MISSING_PATIENCE] it is a person's to
+     * look into; no answer before that, or a failed read, moves it. Null when there is nothing to note.
+     */
+    fun missing(order: CashOut, now: Instant): CashOut? {
+        if (order.state.isFinal || order.funding == null) return null
+        val missing = MissingAtPartner(order.missing?.since ?: now, now)
+        val noted = order.copy(missing = missing)
+        val isTheirs = order.state == CashOutState.REVIEW || !missing.hasLasted(MISSING_PATIENCE)
+        return if (isTheirs) noted else noted.toReview(CashOutReason.PARTNER_MISSING)
     }
 
     private fun moved(order: CashOut, status: PartnerOrderStatus): CashOut =

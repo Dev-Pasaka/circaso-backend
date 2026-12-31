@@ -30,7 +30,10 @@ sealed class PaymentsError(
         ErrorKind.UNAVAILABLE,
     )
 
-    /** The amount is outside the partner's live [limits], on the side the person typed. Circaso adds none of its own. */
+    /**
+     * An amount outside the partner's live [limits]: the one the person typed, or what the price makes of it. The words
+     * are about that side. Circaso adds no limits of its own.
+     */
     class LimitExceeded private constructor(val limits: PartnerLimits, shown: String, problem: String) :
         PaymentsError(
             PaymentErrorCodes.LIMIT_EXCEEDED,

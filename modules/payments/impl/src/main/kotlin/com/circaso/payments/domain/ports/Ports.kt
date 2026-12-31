@@ -41,6 +41,9 @@ enum class OrderAlert {
     /** The person has paid, and nobody has yet tried to tell the partner. */
     UNCONFIRMED,
 
+    /** The person has paid, and the partner keeps saying that it has no such order. */
+    MISSING_AT_PARTNER,
+
     /** The partner couldn't pay and may try again. */
     PAYOUT_DELAYED,
     UNRECOGNISED_STATUS,

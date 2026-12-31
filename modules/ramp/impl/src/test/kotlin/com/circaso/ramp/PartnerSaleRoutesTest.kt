@@ -2,6 +2,7 @@ package com.circaso.ramp
 
 import com.circaso.payments.api.CashOutStanding
 import com.circaso.payments.api.PaymentErrorCodes
+import com.circaso.ramp.api.QuoteId
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.RampState
 import com.circaso.ramp.presentation.controllers.partnerConsentController
@@ -276,6 +277,27 @@ class PartnerSaleRoutesTest {
             assertEquals(order.orderId, sell(merchants.quoteId).data(OrderResponse.serializer()).orderId, "a retry")
             assertEquals(409 to "ramp.quote_expired", sell(second.quoteId).failure())
             assertEquals("MERCHANT", read("/orders/${order.orderId}").data(OrderResponse.serializer()).route)
+        }
+
+    @Test
+    fun `R7 answers a price nobody has as expired and somebody else's as not found, like a merchant's`() =
+        app {
+            ramp.openSelling()
+            val theirs = UUID.randomUUID().also { payments.othersQuotes += it }
+            payments.isOpen = false
+            val quoted = quote().data(QuoteResponse.serializer()).quoteId
+            val id = QuoteId(UUID.fromString(quoted))
+            ramp.quotes.rows[id] =
+                ramp.quotes.rows
+                    .getValue(id)
+                    .copy(userId = UserId.new())
+            for (isOpen in listOf(false, true)) {
+                payments.isOpen = isOpen
+                assertEquals(409 to "ramp.quote_expired", sell(UUID.randomUUID().toString()).failure())
+                assertEquals(404 to "ramp.quote_not_found", sell(theirs.toString()).failure())
+                assertEquals(404 to "ramp.quote_not_found", sell(quoted).failure())
+            }
+            assertTrue(payments.started.isEmpty())
         }
 
     @Test

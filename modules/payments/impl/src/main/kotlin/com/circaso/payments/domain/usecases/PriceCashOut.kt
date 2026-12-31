@@ -1,6 +1,7 @@
 package com.circaso.payments.domain.usecases
 
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PayoutAmount
 import com.circaso.integrations.api.PayoutAsk
@@ -96,6 +97,7 @@ class PriceCashOut(
             alerts.stuck("price at ${pick.name}", "not_what_was_asked")
             return Resource.error(PaymentsError.PartnerUnavailable)
         }
+        sideOutside(quote, pick.limits)?.let { return Resource.error(PaymentsError.LimitExceeded.of(pick.limits, it)) }
         val price =
             CashOutPrice(
                 quoteId = Uuid7.generate(now),
@@ -110,6 +112,25 @@ class PriceCashOut(
         prices.insert(price)
         return Resource.success(views.of(price))
     }
+
+    /**
+     * The side of [quote] that is outside the partner's live limits; null when both are inside. Only what was typed was
+     * checked before asking, and the partner would refuse the order for the other. Their step is about typed amounts.
+     */
+    private fun sideOutside(quote: PartnerQuote, limits: PartnerLimits): PayoutAmount? =
+        when {
+            quote.pay !in limits.payMin..limits.payMax -> {
+                PayoutAmount.Pay(quote.pay)
+            }
+
+            quote.receive.amountMinor !in limits.receiveMin.amountMinor..limits.receiveMax.amountMinor -> {
+                PayoutAmount.Receive(quote.receive)
+            }
+
+            else -> {
+                null
+            }
+        }
 
     /** The side the person typed is theirs to decide: a partner may only answer the other one. */
     private fun isForWhatWasAsked(

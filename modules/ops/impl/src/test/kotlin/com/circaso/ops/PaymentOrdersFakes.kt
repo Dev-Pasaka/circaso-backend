@@ -40,6 +40,8 @@ class FakePaymentOrdersAdmin : PaymentOrdersAdmin {
                 depositAddress = "0xpartner",
                 partnerOrderId = "po-1",
                 partnerStatus = "payout_pending",
+                partnerMissingSince = at.takeIf { state == "REVIEW" },
+                partnerMissingAt = at.plusSeconds(600).takeIf { state == "REVIEW" },
                 walletTransferId = null,
                 fundingTxHash = null,
                 fundedAt = null,

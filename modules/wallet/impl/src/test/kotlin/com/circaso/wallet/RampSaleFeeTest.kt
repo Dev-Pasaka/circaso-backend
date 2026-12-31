@@ -121,11 +121,13 @@ class RampSaleFeeTest {
         }
 
     @Test
-    fun `someone else sending to the same deposit address, naming the same sale, is priced`() =
+    fun `someone else naming the same sale is refused, and without naming it is priced`() =
         runBlocking<Unit> {
             ready()
 
-            assertPriced(quote(command(sender = bob)))
+            val refused = h.quoteTransfer(command(sender = bob))
+            assertEquals("wallet.ramp_order_mismatch", (refused as Resource.Error).error.code)
+            assertPriced(quote(command(sender = bob, rampOrderId = null)))
         }
 
     @Test
@@ -144,7 +146,6 @@ class RampSaleFeeTest {
 
             assertPriced(quote(command(to = "0x" + "1234567890".repeat(4))))
             assertPriced(quote(command(rampOrderId = null)))
-            assertPriced(quote(command(rampOrderId = UUID.randomUUID())))
         }
 
     @Test

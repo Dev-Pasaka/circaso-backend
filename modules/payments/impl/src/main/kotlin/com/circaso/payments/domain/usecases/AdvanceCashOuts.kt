@@ -77,6 +77,7 @@ class SweepCashOuts(
         flow.sayReview(after)
         val isUntold = telling == Telling.NOT_TRIED && isPast(after.funding?.at, CheckSchedule.UNCONFIRMED_AFTER)
         sayIf(isUntold, OrderAlert.UNCONFIRMED, after)
+        sayIf(after.missing?.hasLasted(MISSING_AFTER) == true, OrderAlert.MISSING_AT_PARTNER, after)
         val waitsSince = after.funding?.at ?: after.payBy.takeIf { after.state == CashOutState.AWAITING_TRANSFER }
         sayIf(after.state.isOpen && isPast(waitsSince, QUIET_AFTER), OrderAlert.QUIET, after)
     }
@@ -103,6 +104,9 @@ class SweepCashOuts(
     private companion object {
         const val LIMIT = 100
         val AFTER_FAILURE: Duration = Duration.ofMinutes(1)
+
+        /** Several looks in a row: one odd answer is nothing to wake anybody for. */
+        val MISSING_AFTER: Duration = Duration.ofMinutes(1)
 
         /** People are waiting: staff hear of an order that goes nowhere for this long. */
         val QUIET_AFTER: Duration = Duration.ofMinutes(30)

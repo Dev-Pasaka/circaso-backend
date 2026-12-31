@@ -21,12 +21,16 @@ import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
 import com.circaso.wallet.api.TransferSummary
 import com.circaso.wallet.api.WalletAmount
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -294,6 +298,34 @@ class CashOutFlowTest {
             assertEquals(CashOutState.COMPLETED, reads(order, PartnerOrderStatus.COMPLETED).state)
             assertEquals(1, confirms())
             assertEquals(0, said("UNCONFIRMED"))
+        }
+
+    @Test
+    fun `two servers that reach the unread confirmation together send one`() =
+        runBlocking<Unit> {
+            val order = harness.opened()
+            unreadable()
+            harness.paid(order)
+            harness.clock.pass(Duration.ofSeconds(90))
+            val arrived = AtomicInteger()
+            val both = CompletableDeferred<Unit>()
+            harness.partner.reading = {
+                if (arrived.incrementAndGet() == 2) both.complete(Unit)
+                withTimeout(30_000) { both.await() }
+            }
+            // The first is still being sent when the other server asks to send it.
+            harness.partner.confirming = {
+                delay(200)
+                PartnerReply.Unknown
+            }
+            listOf(harness.sweep, harness.sweepOfNewServer())
+                .map { sweep -> async(Dispatchers.IO) { sweep() } }
+                .awaitAll()
+            assertEquals(2, arrived.get(), "both looked at it")
+            assertEquals(listOf("po-${order.orderId}" to "0xpaid-${order.orderId}"), harness.partner.confirmed.toList())
+            harness.partner.reading = {}
+            assertEquals(CashOutState.COMPLETED, reads(order, PartnerOrderStatus.COMPLETED).state)
+            assertEquals(1, confirms())
         }
 
     @Test

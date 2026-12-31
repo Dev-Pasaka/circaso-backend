@@ -1,5 +1,6 @@
 package com.circaso.wallet
 
+import com.circaso.shared.UserId
 import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.wallet.api.SaleDeposit
 import java.time.Clock
@@ -18,4 +19,6 @@ class FakeRampSales(private val clock: Clock, private val isExact: Boolean = fal
         sales[orderId]?.takeIf { orderId !in ended && clock.instant().isBefore(it.fundBy) }
 
     override suspend fun mustMatch(orderId: UUID): Boolean = isExact && sales.containsKey(orderId)
+
+    override suspend fun payerOf(orderId: UUID): UserId? = sales[orderId]?.payer
 }

@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.usecases
 import com.circaso.payments.api.CashOutAsk
 import com.circaso.payments.api.CashOutConsent
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.CashOutQuoteOwner
 import com.circaso.payments.api.CashOutStanding
 import com.circaso.payments.api.CashOutStart
 import com.circaso.ramp.api.RampOrderId
@@ -15,6 +16,7 @@ import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.StartOffRampCommand
 import com.circaso.ramp.domain.ports.FrameSender
 import com.circaso.ramp.domain.repositories.OrderRepository
+import com.circaso.ramp.domain.repositories.QuoteRepository
 import com.circaso.ramp.domain.support.Gates
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.shared.Asset
@@ -24,6 +26,7 @@ import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.map
+import java.time.Clock
 
 /** R2 for a person who sells through a payment partner; null when a merchant's price is wanted. */
 class QuotePartnerSale(private val route: PartnerRoute) {
@@ -47,20 +50,35 @@ class QuotePartnerSale(private val route: PartnerRoute) {
 
 /**
  * R7 for a price a payment partner gave; null for a merchant's. Somebody who has since been moved to the partner route
- * can't start a merchant's sale from an older price, but the same request again still finds the sale it made.
+ * can't start a merchant's sale from an older price, but the same request again still finds the sale it made. A price
+ * of nobody's has expired and somebody else's isn't found, as [StartOffRamp] has it.
  */
-class StartPartnerSale(private val route: PartnerRoute, private val orders: OrderRepository) {
+class StartPartnerSale(
+    private val route: PartnerRoute,
+    private val orders: OrderRepository,
+    private val quotes: QuoteRepository,
+    private val clock: Clock,
+) {
     /** [ipAddress] is the caller's, which the partner is told. */
     suspend operator fun invoke(command: StartOffRampCommand, ipAddress: String): Resource<PartnerSale>? {
         val cashOut = route.cashOut ?: return null
-        if (!cashOut.hasQuote(command.userId, command.quoteId.value)) {
-            val isMerchants =
-                !route.isOpenTo(command.userId, command.network) || orders.byQuote(command.quoteId) != null
-            return if (isMerchants) null else Resource.error(RampError.QuoteExpired)
+        when (cashOut.quoteOwner(command.userId, command.quoteId.value)) {
+            CashOutQuoteOwner.THEY -> Unit
+            CashOutQuoteOwner.SOMEBODY_ELSE -> return Resource.error(RampError.QuoteNotFound)
+            CashOutQuoteOwner.NOBODY -> return refusal(command)?.let { Resource.error(it) }
         }
         val start =
             CashOutStart(command.userId, command.network, command.quoteId.value, command.phone, ipAddress)
         return PartnerRoute.inOurWords(cashOut.start(start)).map(::PartnerSale)
+    }
+
+    /** Why no sale is made from a price that isn't a partner's; null when it is for the merchants' route to say. */
+    private suspend fun refusal(command: StartOffRampCommand): RampError? {
+        val isMerchants =
+            !route.isOpenTo(command.userId, command.network) || orders.byQuote(command.quoteId) != null
+        if (isMerchants) return null
+        val owner = quotes.find(command.quoteId, clock.instant())?.userId
+        return if (owner == null || owner == command.userId) RampError.QuoteExpired else RampError.QuoteNotFound
     }
 }
 

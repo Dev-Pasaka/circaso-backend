@@ -11,6 +11,8 @@ import com.circaso.payments.CashOutHarness.Companion.PAY
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.CashOutState
+import com.circaso.payments.domain.ports.OrderAlert
+import com.circaso.payments.domain.support.OrderAlerts
 import com.circaso.payments.domain.usecases.CheckCashOutNow
 import com.circaso.payments.domain.usecases.CompareCashOuts
 import com.circaso.payments.domain.usecases.GetStaffCashOut
@@ -49,6 +51,7 @@ class StaffOrdersTest {
             partners = FakePartners("acme" to harness.partner),
             wallets = harness.wallets,
             alerts = harness.alerts,
+            said = OrderAlerts(harness.alerts, harness.clock),
             clock = harness.clock,
         )
 
@@ -112,6 +115,50 @@ class StaffOrdersTest {
             assertEquals(1, harness.partner.posts.count { it.startsWith("confirm") })
             val over = assertIs<Resource.Error>(staff.checkNow(order.orderId.value))
             assertEquals("payments.order_over", over.error.code)
+        }
+
+    @Test
+    fun `what the partner doesn't have is shown to staff, also after check now, and gone once it is found`() =
+        runBlocking<Unit> {
+            val order = harness.paid(harness.opened())
+            harness.partner.found = Resource.error(IntegrationError.PartnerRefused(PartnerRefusal.NO_SUCH_ORDER))
+            harness.later(Duration.ofSeconds(10))
+            val first = assertNotNull(staff.order(order.orderId.value).getOrNull())
+            assertEquals("checking_deposit", first.order.partnerStatus, "its own last word stays")
+            assertEquals(first.order.partnerMissingSince, assertNotNull(first.order.partnerMissingAt))
+            assertEquals("no_such_order", first.events.last().partnerStatus)
+            assertEquals(order.updatedAt, first.order.updatedAt, "nothing new about the order itself")
+
+            harness.clock.pass(Duration.ofSeconds(1))
+            assertEquals(0, harness.sweep())
+            assertEquals(first.order, staff.checkNow(order.orderId.value).getOrNull())
+            assertEquals(1, harness.sweep())
+            val checked = assertNotNull(staff.order(order.orderId.value).getOrNull())
+            assertEquals(first.order.partnerMissingAt?.plusSeconds(1), checked.order.partnerMissingAt)
+            assertEquals(first.order.partnerMissingSince, checked.order.partnerMissingSince)
+            assertEquals(first.events, checked.events, "one line for all of it")
+
+            harness.partnerSays(PartnerOrderStatus.CHECKING_DEPOSIT) { it.copy(updatedAt = order.createdAt) }
+            harness.later(Duration.ofSeconds(10))
+            val found = assertNotNull(staff.order(order.orderId.value).getOrNull())
+            assertEquals(null to null, found.order.partnerMissingSince to found.order.partnerMissingAt)
+            assertEquals("checking_deposit", found.events.last().partnerStatus)
+        }
+
+    @Test
+    fun `an alert is remembered while it is still found, and forgotten a day after`() =
+        runBlocking<Unit> {
+            val said = OrderAlerts(harness.alerts, harness.clock)
+            val order = harness.opened()
+            said.once(OrderAlert.QUIET, order)
+            repeat(3) {
+                harness.clock.pass(Duration.ofHours(20))
+                said.once(OrderAlert.QUIET, order)
+            }
+            assertEquals(1, harness.alerts.lines.count { it == "QUIET" })
+            harness.clock.pass(Duration.ofHours(25))
+            said.once(OrderAlert.UNCONFIRMED, order)
+            assertEquals(1, said.size, "the first was no longer found")
         }
 
     @Test

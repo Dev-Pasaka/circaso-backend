@@ -216,6 +216,7 @@ import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
 import com.circaso.ramp.domain.usecases.FindSaleDeposit
+import com.circaso.ramp.domain.usecases.FindSaleSeller
 import com.circaso.ramp.domain.usecases.FinishPasskeyRegistration
 import com.circaso.ramp.domain.usecases.FinishPasskeySignIn
 import com.circaso.ramp.domain.usecases.GetCashOutStanding
@@ -734,7 +735,7 @@ fun rampModule(config: Config): Module =
             PartnerRoute { koin.getOrNull<PartnerCashOut>() }
         }
         single { QuotePartnerSale(get()) }
-        single { StartPartnerSale(get(), get()) }
+        single { StartPartnerSale(get(), get(), get(), clock) }
         single { GetPartnerSale(get()) }
         single { CancelPartnerSale(get()) }
         single { GetPartnerConsent(get()) }
@@ -989,7 +990,8 @@ fun rampModule(config: Config): Module =
         single<Ramp> { RampImpl(get()) }
         // Cash Out carries no wallet fee (decision 2026-11-24): the wallet asks what funds an open sale.
         single { FindSaleDeposit(get(), get(), clock) }
-        single { SaleDepositService(get()) }
+        single { FindSaleSeller(get()) }
+        single { SaleDepositService(get(), get()) }
         // Named, because payments binds its own beside it (2026-12-31); the wallet asks every one there is.
         single<RampSaleDeposits>(named("ramp.sale-deposits")) { RampSaleDepositsImpl(get()) }
         single<RampAdmin> { RampAdminImpl(get(), getOrNull()) }

@@ -1,5 +1,6 @@
 package com.circaso.wallet.domain.support
 
+import com.circaso.shared.UserId
 import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.wallet.api.SaleDeposit
 import java.util.UUID
@@ -18,4 +19,12 @@ class SaleDeposits(sources: () -> List<RampSaleDeposits>) {
 
     /** Whether [orderId] takes its exact payment or none at all. */
     suspend fun mustMatch(orderId: UUID): Boolean = all.any { it.mustMatch(orderId) }
+
+    /**
+     * Whether a payment of [payer]'s that doesn't fund [orderId] exactly may not go at all: the order takes its exact
+     * payment or none, or it is nobody's or somebody else's. Where no module has orders there is nobody to ask.
+     */
+    suspend fun refuses(orderId: UUID, payer: UserId): Boolean =
+        all.isNotEmpty() &&
+            (mustMatch(orderId) || all.firstNotNullOfOrNull { it.payerOf(orderId) } != payer)
 }

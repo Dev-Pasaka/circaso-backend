@@ -15,7 +15,11 @@ data class PaymentOrdersResponse(
     val nextCursor: String? = null,
 )
 
-/** Amounts in minor units as strings: `pay` is USDC, `receive` the shillings. `partnerStatus`: the partner's own word. */
+/**
+ * Amounts in minor units as strings: `pay` is USDC, `receive` the shillings. `partnerStatus`: the partner's own last
+ * word. `partnerMissingSince` and `partnerMissingAt` are there while it says it has no such order: the first and the
+ * last time it did.
+ */
 @Serializable
 data class PaymentOrderDto(
     val orderId: String,
@@ -32,6 +36,8 @@ data class PaymentOrderDto(
     val depositAddress: String? = null,
     val partnerOrderId: String? = null,
     val partnerStatus: String? = null,
+    val partnerMissingSince: String? = null,
+    val partnerMissingAt: String? = null,
     val walletTransferId: String? = null,
     val fundingTxHash: String? = null,
     val fundedAt: String? = null,
@@ -50,7 +56,7 @@ data class PaymentOrderDetailResponse(
     val calls: List<PartnerCallDto>,
 )
 
-/** `source`: `PERSON`, `PARTNER`, `WALLET` or `SWEEP`. */
+/** `source`: `PERSON`, `PARTNER`, `WALLET` or `SWEEP`. `partnerStatus` `no_such_order`: the partner had none then. */
 @Serializable
 data class PaymentOrderEventDto(
     val from: String? = null,

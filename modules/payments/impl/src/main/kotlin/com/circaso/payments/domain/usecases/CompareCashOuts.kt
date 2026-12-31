@@ -9,6 +9,7 @@ import com.circaso.payments.domain.models.CashOutState
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.repositories.CashOutRepository
+import com.circaso.payments.domain.support.OrderAlerts
 import com.circaso.payments.domain.support.Reconciliation
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -21,7 +22,6 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * `payments.compare-cash-outs`: reads every order of the last week back from its partner, and its payment from the
@@ -36,11 +36,10 @@ class CompareCashOuts(
     private val partners: PaymentPartners,
     private val wallets: Wallets,
     private val alerts: PaymentAlerts,
+    /** Its own, not the other job's: both speak of `DIFFERS`, about different things. */
+    private val said: OrderAlerts,
     private val clock: Clock,
 ) {
-    /** What this process already told staff, so a difference isn't said every run. */
-    private val said = ConcurrentHashMap.newKeySet<String>()
-
     /** How many orders were compared. */
     suspend operator fun invoke(): Int = Network.entries.sumOf { compare(it) }
 
@@ -77,7 +76,7 @@ class CompareCashOuts(
             val difference = withContext(WalletNetwork(order.network)) { differenceOf(order) } ?: return
             // It may have moved while it was read; then the next run says whether anything is still wrong.
             if (orders.find(order.orderId) != order) return
-            if (said.add("${order.orderId}:$difference")) alerts.order(OrderAlert.DIFFERS, order, difference)
+            said.once(OrderAlert.DIFFERS, order, difference)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

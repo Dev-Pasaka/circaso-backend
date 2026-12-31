@@ -37,7 +37,11 @@ interface PaymentOrdersAdmin {
  */
 data class OpsCashOutPage(val orders: List<OpsCashOut>, val ordersAtRisk: Int, val atRisk: Money)
 
-/** [partnerStatus] is the partner's own word. [state] and [failureReason] are what the person's app reads. */
+/**
+ * [partnerStatus] is the partner's own last word. While it says instead that it has no such order,
+ * [partnerMissingSince] and [partnerMissingAt] are the first and the last time it did. [state] and [failureReason] are
+ * what the person's app reads.
+ */
 data class OpsCashOut(
     val orderId: UUID,
     val userId: UserId,
@@ -52,6 +56,8 @@ data class OpsCashOut(
     val depositAddress: String?,
     val partnerOrderId: String?,
     val partnerStatus: String?,
+    val partnerMissingSince: Instant?,
+    val partnerMissingAt: Instant?,
     val walletTransferId: UUID?,
     val fundingTxHash: String?,
     val fundedAt: Instant?,

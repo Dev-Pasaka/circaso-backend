@@ -49,7 +49,7 @@ Ramp calls `payments:api`; payments never depends on ramp.
 
 **`ON` can't mislead people.** They are told they can cash out only while a partner is offered, orders are allowed and its live limits were just read. Without a partner that has a consent wording, everybody stays with the merchants.
 
-**R1 doesn't wait long for a partner.** `LiveLimits` gives the first partner's routes and limits two seconds together, since the same screen also sells USDC. Without an answer Sell is unavailable, and for 15 seconds nobody waits for it again. The question goes on in the background, one at a time, so a partner that is only slow is there for the next look.
+**R1 doesn't wait long for a partner, and a silent one hides nobody.** `LiveLimits` asks all of staff's partners at once and gives them two seconds for routes and limits together, since the same screen also sells USDC. The first in staff's order that has answered counts. For 15 seconds nobody waits again for one that hasn't, or that failed. Its question goes on in the background, one at a time per partner, so one that is only slow is back in its place for the next look. Without any answer Sell is unavailable.
 
 ## Choosing a partner
 
@@ -120,7 +120,7 @@ The email is `SignInEmails`' (verified only). Without one: `payments.email_uncon
 
 ### Price
 
-A Safaricom number of the account's own is checked **before** the partner is asked (`SafaricomNumbers`, by prefix: a number carried over from another network is refused). The price holds a minute at most and never past the partner's own. Fees are the partner's, already inside both amounts, and passed on as they are, each in its own unit.
+A Safaricom number of the account's own is checked **before** the partner is asked (`SafaricomNumbers`, by prefix: a number carried over from another network is refused). The price holds a minute at most and never past the partner's own. Fees are the partner's, already inside both amounts, and passed on as they are, each in its own unit. **Both sides of the price must be inside the live limits**, not only the one that was typed: otherwise `payments.limit_exceeded`, with the limits of the side that is outside. The step counts for the typed side only.
 
 ### Order
 
@@ -142,6 +142,13 @@ W4 accepts only the order's exact payment ([wallet.md](wallet.md)). `wallet.tran
 
 **A partner that can't be read is told all the same.** The order is read before the confirmation only to save a needless one. When reads still fail 90 seconds after the payment was proven and the partner's last word was that it waits, the one confirmation is sent unread, through the same `PartnerCalls.once`. If its last word was anything else, it isn't. A read's `Retry-After` can't hold back an order that nobody has confirmed: it is looked at again at 90 seconds and at 5 minutes, and each minute while a confirmation still hasn't left this server. A confirmation answered `429` is an unknown outcome and never goes again. While the partner can't be read, nothing goes to `REVIEW` for its confirmation.
 
+**A partner that answers "no such order"** for one that was paid is not one that can't be read. Every such answer is kept on the order (`partner_missing_since`, `partner_missing_at`) until the partner finds it again, however old that news is; a failed read in between changes nothing. One line of history says `no_such_order`, one says when it is over, and `partner_raw_status` stays the partner's own last word.
+
+- After **1 minute** of the same answer staff are alerted, once (`MISSING_AT_PARTNER`).
+- After **10 minutes** the order goes to `REVIEW` (`partner_missing`), as long as `ReconcileCalls` looks for an order whose create is unknown. A partner may take a moment to show an order everywhere, but it had shown this one before the person paid. Two answers at least 10 minutes apart are enough, when nothing could be read in between.
+- Meanwhile nothing is sent: the partner would refuse the one confirmation, and it is kept for when the order is found.
+- Found again, the order goes on from what the partner says. One that waits for its deposit goes back to `FUNDED` and gets its one confirmation, through the same `PartnerCalls.once`; if it had been paying out before, it stays with staff (`partner_mismatch`). Being missing never ends an order as paid, refunded or `not_started`.
+
 ### What the partner says
 
 `PartnerWord.applied` takes a read made just now. Only that moves an order to `PAYING_OUT`, `COMPLETED`, `REFUNDING` or `REFUNDED`; no staff route, webhook or timer does. A read older than the one held is ignored, a final state never moves, and without the wallet's proof a status is only noted.
@@ -152,6 +159,7 @@ W4 accepts only the order's exact payment ([wallet.md](wallet.md)). `wallet.tran
 | The payment isn't the order's | `transfer_mismatch` |
 | Told of the deposit, it still waits | `confirm_unresolved` |
 | It says the deposit is invalid | `deposit_invalid` |
+| It has been saying for 10 minutes that it has no such order (above) | `partner_missing` |
 | Its amounts, address, hash or reference aren't ours, or it goes backwards | `partner_mismatch` |
 
 A later clear word from the partner takes an order out of `REVIEW`. Like a merchant's, an order in `REVIEW` doesn't stop its person from starting another.
@@ -174,12 +182,15 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 
 - **Every refund, while volumes are small (decision 2026-12-31): check it on chain by hand.** Nothing in Circaso proves that a refund arrived. Open the order in ops (`GET /v1/ops/payments/orders?state=REFUNDED`, then the order), take `refundTxHash` to the chain's explorer (`blockchain`), and check that it succeeded, moved our USDC contract, went to the address that `fundingTxHash` came from (the person's own wallet), and for what amount (the partner may keep a network fee; the amount isn't in our data). No hash (`REFUND_WITHOUT_HASH`), or anything that doesn't match: ask the partner, by `partnerOrderId`.
 - **`NEEDS_REVIEW`**: read the order, its events and its calls in ops, then ask the partner by `partnerOrderId`. "Check now" reads it again. Only the partner's own later answer moves it on.
+- **`MISSING_AT_PARTNER`**: the partner says it has no such order, about one that was paid. Send it `partnerOrderId`, `orderId` (its reference) and `fundingTxHash` at once: the person's USDC is at the order's `depositAddress`. "Check now", then the order again after ten seconds: `partnerMissingAt` is the partner's newest such answer, and both fields are empty once it has the order.
 - **`UNCONFIRMED`**: the USDC left 5 minutes ago and nobody has tried to tell the partner, because its last word wasn't that it waits, or it isn't offered here any more. Give the partner `fundingTxHash` and `partnerOrderId`.
 
 ### Known limits
 
-- **USDC sent to a partner's address outside the order's own W4** (another wallet, a second payment) is found only when the partner reports a deposit for an unpaid order. Accepted while only Pasaka's account may use this (decision 2026-12-31); look at it again before opening it to anybody else.
+- **USDC sent to a partner's address outside the order's own W4** (another wallet, a second payment) is found only when the partner reports a deposit for an unpaid order. A W4 that names an order must name one of the payer's own (wallet.md); one that names none can't be recognised. Accepted while only Pasaka's account may use this (decision 2026-12-31); look at it again before opening it to anybody else.
 - **Follow-up: an order in `REVIEW` whose confirmation was never sent has no staff action.** Staff can only tell the partner themselves.
+- **R1's two ranges are each side's own.** Near an end of one, the other side may be outside, so an amount inside R1's limits can still be `payments.limit_exceeded` once it is priced. Only a price says what an amount comes to.
+- **R2 and R7 wait for a partner that accepts the connection and says nothing** until the adapter gives up (30 seconds), before the next partner is tried. Only R1 is held to two seconds.
 - **Follow-up: the wallet's own limits (a payment, 24 hours) are found out at W4**, after the partner's order exists, which then expires unpaid. `wallet:api` has no question for them yet.
 
 ## A partner's doorbell
@@ -206,11 +217,13 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 - `payments.consents`: `(user_id, partner, version)` and when.
 - `payments.outbox`.
 
+`V4__missing_at_partner.sql` adds `partner_missing_since` and `partner_missing_at` to `payments.orders`, both or neither.
+
 The payee is kept masked. Neither the email nor the IP address is stored.
 
 ## Alerts and metrics
 
-ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person (with the partner's refusal, if any), a confirmation that hasn't left, an order that doesn't carry our reference, several routes for one way, a status we don't know. Steps that will be tried again are WARN. About one order (`OrderAlert`): what the partner made isn't what was asked, it went to `REVIEW`, no end 30 minutes after the USDC left, no confirmation tried 5 minutes after it (`UNCONFIRMED`), payout delayed, unknown status, payer barred after paying, a payment for an order that was over, a refund without its transaction, and `DIFFERS` with a code (above; `transfer_…` when a payment naming the order isn't its own). What stays wrong is said once a process (`OrderAlerts`), and the job says `REVIEW` for every order it finds there, so a server that stops between moving an order and saying so loses nothing.
+ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person (with the partner's refusal, if any), a confirmation that hasn't left, an order that doesn't carry our reference, several routes for one way, a status we don't know. Steps that will be tried again are WARN. About one order (`OrderAlert`): what the partner made isn't what was asked, it went to `REVIEW`, no end 30 minutes after the USDC left, no confirmation tried 5 minutes after it (`UNCONFIRMED`), a paid order the partner has said for a minute it doesn't have (`MISSING_AT_PARTNER`), payout delayed, unknown status, payer barred after paying, a payment for an order that was over, a refund without its transaction, and `DIFFERS` with a code (above; `transfer_…` when a payment naming the order isn't its own). What stays wrong is said once a process (`OrderAlerts`, which forgets what hasn't been found for a day; the comparison job keeps its own), and the job says `REVIEW` for every order it finds there, so a server that stops between moving an order and saying so loses nothing.
 
 - `circaso_payments_calls_total` by `partner`, `kind`, `outcome`.
 - `circaso_payments_unsettled_calls` by `partner`. One node at a time runs the job, and one that stops counting reports 0 after five minutes: take the maximum.

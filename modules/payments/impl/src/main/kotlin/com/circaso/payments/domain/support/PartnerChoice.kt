@@ -59,20 +59,19 @@ class PartnerChoice(
         )
     }
 
-    /**
-     * The first partner that takes payouts that [way] now, whatever the amount: what people are told before they type
-     * one. Null when none does.
-     */
-    suspend fun openFor(network: Network, way: PayoutWay): PartnerPick? {
-        for (name in settings.of(network).offRampPartners) {
-            val partner = usable(name, network) ?: continue
-            val route = usableRoutes(name, partner, network) { it.serves(way) }.singleOrNull() ?: continue
-            val limits =
-                reads.limits(name, partner, network, route).getOrNull()?.takeIf { RouteRules.areFor(it, route) }
-                    ?: continue
-            return PartnerPick(name, partner, route, limits)
-        }
-        return null
+    /** Staff's partners that can be asked on [network], in their order. Asks none of them. */
+    suspend fun askable(network: Network): List<String> =
+        settings.of(network).offRampPartners.filter { usable(it, network) != null }
+
+    /** What [name] takes now for payouts that [way], whatever the amount; null when it takes none. */
+    suspend fun limitsAt(
+        name: String,
+        network: Network,
+        way: PayoutWay,
+    ): PartnerLimits? {
+        val partner = usable(name, network) ?: return null
+        val route = usableRoutes(name, partner, network) { it.serves(way) }.singleOrNull() ?: return null
+        return reads.limits(name, partner, network, route).getOrNull()?.takeIf { RouteRules.areFor(it, route) }
     }
 
     private fun usable(name: String, network: Network): PaymentPartner? =

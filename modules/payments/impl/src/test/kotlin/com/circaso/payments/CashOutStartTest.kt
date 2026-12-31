@@ -161,7 +161,67 @@ class CashOutStartTest {
             assertNotNull(harness.offer(harness.person, NETWORK)?.limits)
         }
 
+    @Test
+    fun `a first partner that says nothing doesn't hide the next one's limits`() =
+        runBlocking<Unit> {
+            harness.allow(3, names = listOf("acme", "zeta"))
+            harness.other.routes = Resource.success(listOf(FakePaymentPartner.route(CashOutHarness.CHAIN)))
+            harness.other.limits = Resource.success(FakePaymentPartner.limits(receiveMax = 700_000))
+            val answer = CompletableDeferred<Unit>()
+            harness.partner.stalled = answer
+            repeat(3) {
+                val limits = withTimeout(PATIENT) { harness.offer(harness.person, NETWORK) }?.limits
+                assertEquals(FakePaymentPartner.kes(700_000), limits?.receiveMax)
+            }
+            // Slow isn't gone: once it has answered it is first again, as staff want it.
+            answer.complete(Unit)
+            withTimeout(PATIENT) {
+                while (harness.offer(harness.person, NETWORK)?.limits?.receiveMax !=
+                    FakePaymentPartner.limits().receiveMax
+                ) {
+                    delay(10)
+                }
+            }
+        }
+
     // ---- prices ----------------------------------------------------------------------------------------------
+
+    /** Prices the ask at [pay] USDC millionths and [receive] cents, keeping the side that was typed. */
+    private suspend fun pricedAt(
+        ask: CashOutAsk,
+        pay: Long,
+        receive: Long,
+    ): Resource<*> {
+        val honest = harness.partner.pricing
+        harness.partner.pricing = {
+            val quote = checkNotNull(honest(it).getOrNull())
+            Resource.success(
+                quote.copy(pay = FakePaymentPartner.usdc(pay), receive = FakePaymentPartner.kes(receive)),
+            )
+        }
+        return priced(ask).also { harness.partner.pricing = honest }
+    }
+
+    @Test
+    fun `a price outside the partner's limits on the side nobody typed is refused with those limits`() =
+        runBlocking<Unit> {
+            // 1 to 400 USDC and KES 100 to 50,000.
+            val typed = harness.request()
+            for (pay in listOf(907_693L, 999_999L, 400_000_001L)) {
+                val error = assertIs<PaymentsError.LimitExceeded>(errorOf(pricedAt(typed, pay, 129_000)), "$pay")
+                assertTrue("1 USDC to 400 USDC" in error.message, error.message)
+            }
+            for (pay in listOf(1_000_000L, 400_000_000L)) {
+                assertIs<Resource.Success<*>>(pricedAt(typed, pay, 129_000), "$pay")
+            }
+            val inUsdc = typed.copy(receive = null, pay = PAY)
+            for (receive in listOf(9_999L, 5_000_001L)) {
+                val error = errorOf(pricedAt(inUsdc, 10_000_000, receive))
+                assertTrue("KES 100 to KES 50000" in assertIs<PaymentsError.LimitExceeded>(error).message)
+            }
+            // The limits' step is about what a person types, not about what a price comes to.
+            assertIs<Resource.Success<*>>(pricedAt(inUsdc, 10_000_000, 129_050))
+        }
 
     @Test
     fun `a price keeps the side that was typed, lasts a minute at most and shares nobody's details`() =

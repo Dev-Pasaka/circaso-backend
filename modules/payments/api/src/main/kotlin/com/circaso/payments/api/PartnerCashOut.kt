@@ -34,8 +34,8 @@ interface PartnerCashOut {
 
     suspend fun quote(request: CashOutAsk): Resource<CashOutQuote>
 
-    /** Whether [quoteId] is a price this module gave [userId], so its order is made here. */
-    suspend fun hasQuote(userId: UserId, quoteId: UUID): Boolean
+    /** Whose price of this module's [quoteId] is. Its order is made here when it is [userId]'s. */
+    suspend fun quoteOwner(userId: UserId, quoteId: UUID): CashOutQuoteOwner
 
     /** Makes the order at the partner. The same quote again answers the same order and sends nothing. */
     suspend fun start(request: CashOutStart): Resource<CashOutOrder>
@@ -71,6 +71,9 @@ interface CashOutPolicy {
     /** Whether the person has an order of the other module's still open. */
     suspend fun hasOpenOrder(userId: UserId): Boolean
 }
+
+/** [NOBODY]: not a price of this module's, or one that is long over. */
+enum class CashOutQuoteOwner { THEY, SOMEBODY_ELSE, NOBODY }
 
 enum class CashOutStanding { CLEAR, BLOCKED, KYC_REQUIRED }
 

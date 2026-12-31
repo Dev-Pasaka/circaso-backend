@@ -105,7 +105,8 @@ class CashOutHarness {
     private val settings = SettingsRepositoryImpl(database)
     val callRows = PartnerCallRepositoryImpl(database)
     private val transactor = DatabaseTransactor(database)
-    private val partners = FakePartners("acme" to partner, "zeta" to FakePaymentPartner())
+    val other = FakePaymentPartner()
+    private val partners = FakePartners("acme" to partner, "zeta" to other)
     val wordings = wordingsFor("acme", "zeta")
     private val contracts =
         RouteContracts(
@@ -128,7 +129,7 @@ class CashOutHarness {
     val views = CashOutViews(wordings)
     private val metrics = RecordingMetrics()
     private val calls = PartnerCalls(callRows, transactor, metrics, alerts, clock)
-    private val said = OrderAlerts(alerts)
+    private val said = OrderAlerts(alerts, clock)
     val flow = flowSaying(said)
 
     private fun flowSaying(said: OrderAlerts) =
@@ -184,7 +185,7 @@ class CashOutHarness {
 
     /** The job as a server has it that has just started: it knows of nothing that was said before. */
     fun sweepOfNewServer(): SweepCashOuts {
-        val said = OrderAlerts(alerts)
+        val said = OrderAlerts(alerts, clock)
         val flow = flowSaying(said)
         return SweepCashOuts(orders, driverOf(flow, said), flow, alerts, said, clock)
     }

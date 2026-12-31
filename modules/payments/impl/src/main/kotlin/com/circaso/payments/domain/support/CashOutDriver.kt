@@ -3,6 +3,7 @@ package com.circaso.payments.domain.support
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerOrderStatus
+import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
@@ -178,6 +179,7 @@ class CashOutDriver(
 
     private suspend fun paid(order: CashOut): Driven {
         val read = read(order) ?: return Driven(order)
+        if (read.isMissing) return Driven(missing(order))
         val fresh = read.order ?: return Driven(unread(order, read.partner), read.retryAt)
         val current = apply(order, fresh)
         if (current.state != CashOutState.FUNDED || fresh.status != PartnerOrderStatus.AWAITING_DEPOSIT) {
@@ -187,14 +189,25 @@ class CashOutDriver(
     }
 
     /**
+     * The partner has no such order. It isn't told of the payment now: that one request would be refused, and is kept
+     * for when it finds the order.
+     */
+    private suspend fun missing(order: CashOut): CashOut {
+        val now = clock.instant().truncatedTo(ChronoUnit.MICROS)
+        return flow.move(order.orderId, MoveSource.PARTNER) { PartnerWord.missing(it, now) } ?: order
+    }
+
+    /**
      * [partner] can't be read. Reading first only keeps us from telling it what it knows; the USDC has left, so after a
-     * while it is told unread, by the same single request. Not when it last said anything but that it waits.
+     * while it is told unread, by the same single request. Not when it last said anything but that it waits, "no such
+     * order" included.
      */
     private suspend fun unread(order: CashOut, partner: PaymentPartner): CashOut {
         val paidAt = order.funding?.at ?: return order
         if (clock.instant().isBefore(paidAt.plus(CheckSchedule.CONFIRM_UNREAD_AFTER))) return order
         val current = flow.move(order.orderId, MoveSource.SWEEP) { null } ?: return order
-        val isWaiting = current.partnerSide?.status == PartnerOrderStatus.AWAITING_DEPOSIT
+        val isWaiting =
+            current.missing == null && current.partnerSide?.status == PartnerOrderStatus.AWAITING_DEPOSIT
         if (current.state != CashOutState.FUNDED || !isWaiting) return current
         return confirm(current, partner, isSeenWaiting = false)
     }
@@ -275,7 +288,13 @@ class CashOutDriver(
 
     // ---- reading -------------------------------------------------------------------------------------------------
 
-    private class Read(val partner: PaymentPartner, val order: PartnerOrder?, val retryAt: Instant?)
+    /** [isMissing]: the partner answered, and has no such order. Without it a null [order] is a read that failed. */
+    private class Read(
+        val partner: PaymentPartner,
+        val order: PartnerOrder?,
+        val retryAt: Instant?,
+        val isMissing: Boolean = false,
+    )
 
     /** Null when there is nobody to ask. A read that fails changes nothing. */
     private suspend fun read(order: CashOut): Read? {
@@ -287,11 +306,11 @@ class CashOutDriver(
             }
 
             is Resource.Error -> {
-                (answer.error as? IntegrationError.PartnerRefused)?.let {
-                    alerts.refused(order.partner, order.network, it.reason)
-                }
+                val refusal = (answer.error as? IntegrationError.PartnerRefused)?.reason
+                refusal?.let { alerts.refused(order.partner, order.network, it) }
                 val wait = (answer.error as? IntegrationError.Unavailable)?.retryAfterSeconds
-                Read(partner, null, wait?.let { clock.instant().plusSeconds(it.coerceIn(1, LONGEST_WAIT_SECONDS)) })
+                val retryAt = wait?.let { clock.instant().plusSeconds(it.coerceIn(1, LONGEST_WAIT_SECONDS)) }
+                Read(partner, null, retryAt, isMissing = refusal == PartnerRefusal.NO_SUCH_ORDER)
             }
         }
     }

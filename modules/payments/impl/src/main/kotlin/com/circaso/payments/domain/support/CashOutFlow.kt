@@ -7,6 +7,7 @@ import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.CashOutEvent
 import com.circaso.payments.domain.models.CashOutState
+import com.circaso.payments.domain.models.MissingAtPartner
 import com.circaso.payments.domain.models.MoveSource
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
@@ -18,6 +19,7 @@ import com.circaso.shared.EventEnvelope
 import com.circaso.shared.Uuid7
 import com.circaso.shared.envelope
 import java.time.Clock
+import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /**
@@ -62,31 +64,37 @@ class CashOutFlow(
         val hasMoved = wanted.state != before.state
         check(!before.state.isFinal || !hasMoved) { "A final order can't move" }
         val now = clock.instant().truncatedTo(ChronoUnit.MICROS)
-        val after = wanted.copy(holdsSlot = before.holdsSlot && wanted.state.isOpen, updatedAt = now)
+        // That the partner still doesn't know the order is noted at every look, and is no news of the order itself.
+        val isOnlyMissing = wanted.copy(missing = before.missing) == before
+        val updatedAt = if (isOnlyMissing) before.updatedAt else now
+        val after = wanted.copy(holdsSlot = before.holdsSlot && wanted.state.isOpen, updatedAt = updatedAt)
         orders.save(after, CheckSchedule.next(after, now))
-        if (hasMoved || after.partnerSide?.rawStatus != before.partnerSide?.rawStatus) {
-            orders.addEvent(line(before.state, after, source))
-        }
+        if (hasMoved || statusOf(after) != statusOf(before)) orders.addEvent(line(before.state, after, source, now))
         val event = if (hasMoved) eventOf(after).also { outbox.write(it) } else null
         return Moved(before, after, event)
     }
 
     /** Writes the first line of an order's history, in the transaction that inserts it. */
-    suspend fun begin(order: CashOut) = orders.addEvent(line(null, order, MoveSource.PERSON))
+    suspend fun begin(order: CashOut) = orders.addEvent(line(null, order, MoveSource.PERSON, order.updatedAt))
+
+    /** The partner's own word, or that it has no such order. */
+    private fun statusOf(order: CashOut): String? =
+        if (order.missing != null) MissingAtPartner.STATUS else order.partnerSide?.rawStatus
 
     private fun line(
         from: CashOutState?,
         order: CashOut,
         source: MoveSource,
+        at: Instant,
     ) = CashOutEvent(
         eventId = Uuid7.generate(),
         orderId = order.orderId,
         from = from,
         to = order.state,
-        partnerStatus = order.partnerSide?.rawStatus,
+        partnerStatus = statusOf(order),
         reason = order.failureReason,
         source = source,
-        at = order.updatedAt,
+        at = at,
     )
 
     private fun eventOf(order: CashOut): EventEnvelope =

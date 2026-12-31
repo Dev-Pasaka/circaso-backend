@@ -94,8 +94,13 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
     @Volatile
     var confirming: suspend (String) -> PartnerReply<PartnerOrder> = { PartnerReply.Unknown }
 
+    /** Runs before an order read answers, to hold several readers at the same point. */
+    @Volatile
+    var reading: suspend () -> Unit = {}
+
     override suspend fun order(network: Network, partnerOrderId: String): Resource<PartnerOrder> {
         reads += "order $partnerOrderId"
+        reading()
         return when (val answer = found) {
             is Resource.Error -> {
                 answer

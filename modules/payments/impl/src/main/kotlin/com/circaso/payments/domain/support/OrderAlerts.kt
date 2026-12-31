@@ -4,32 +4,46 @@ import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Tells staff about what stays wrong with an order, once a process: the job finds it again at every look. Each server,
  * and one that was restarted, says it for itself, so nothing is lost when the first stops before it could.
  */
-class OrderAlerts(private val alerts: PaymentAlerts) {
+class OrderAlerts(private val alerts: PaymentAlerts, private val clock: Clock) {
     private data class About(val orderId: PaymentOrderId, val what: OrderAlert)
 
-    /** The detail that was said last. */
-    private val said = ConcurrentHashMap<About, String>()
+    /** [seenAt]: when it was last found wrong. */
+    private data class Said(val detail: String, val seenAt: Instant)
+
+    private val said = ConcurrentHashMap<About, Said>()
+
+    /** How many things are remembered. */
+    val size: Int get() = said.size
 
     fun once(
         what: OrderAlert,
         order: CashOut,
         detail: String? = null,
     ) {
-        if (said.put(About(order.orderId, what), detail.orEmpty()) !=
-            detail.orEmpty()
-        ) {
-            alerts.order(what, order, detail)
-        }
+        val now = clock.instant()
+        val before = said.put(About(order.orderId, what), Said(detail.orEmpty(), now))
+        if (before?.detail == detail.orEmpty()) return
+        // Only something new makes the list longer, so that is when it is tidied.
+        said.values.removeIf { it.seenAt.isBefore(now.minus(KEPT)) }
+        alerts.order(what, order, detail)
     }
 
     /** It is over: should it come back, it is said again. */
     fun over(what: OrderAlert, orderId: PaymentOrderId) {
         said -= About(orderId, what)
+    }
+
+    companion object {
+        /** Longer than any job lets pass between two looks at an order that is still wrong. */
+        val KEPT: Duration = Duration.ofHours(24)
     }
 }

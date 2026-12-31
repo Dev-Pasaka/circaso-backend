@@ -64,6 +64,8 @@ import com.circaso.payments.domain.usecases.CheckCashOutNow
 import com.circaso.payments.domain.usecases.CheckPartner
 import com.circaso.payments.domain.usecases.CompareCashOuts
 import com.circaso.payments.domain.usecases.FindCashOutDeposit
+import com.circaso.payments.domain.usecases.FindCashOutPayer
+import com.circaso.payments.domain.usecases.FindCashOutQuoteOwner
 import com.circaso.payments.domain.usecases.FindOpenCashOut
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
@@ -73,7 +75,6 @@ import com.circaso.payments.domain.usecases.GetStaffCashOut
 import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
 import com.circaso.payments.domain.usecases.IsCashOut
-import com.circaso.payments.domain.usecases.IsCashOutQuote
 import com.circaso.payments.domain.usecases.IsPartnerRoute
 import com.circaso.payments.domain.usecases.ListCashOuts
 import com.circaso.payments.domain.usecases.ListPreviewAccess
@@ -226,7 +227,7 @@ fun paymentsModule(): Module =
  */
 private fun Module.cashOut(clock: Clock) {
     single { CashOutViews(get()) }
-    single { OrderAlerts(get()) }
+    single { OrderAlerts(get(), clock) }
     single { LiveLimits(get(), get(), clock) }
     single {
         val koin = this
@@ -253,7 +254,8 @@ private fun Module.cashOut(clock: Clock) {
     single { GetConsent(get()) }
     single { RecordConsent(get(), get(), clock) }
     single { PriceCashOut(get(), get(), get(), get(), get(), clock) }
-    single { IsCashOutQuote(get(), get()) }
+    single { FindCashOutQuoteOwner(get(), get()) }
+    single { FindCashOutPayer(get()) }
     single {
         StartCashOut(
             gate = get(),
@@ -282,13 +284,13 @@ private fun Module.cashOut(clock: Clock) {
     single<PartnerCallOutcomes> { get<CashOutAnswers>() }
     single<PartnerOrderBell> { get<CashOutAnswers>() }
     single { HandleCashOutTransfer(get(), get(), get()) }
-    single { CompareCashOuts(get(), get(), get(), get(), clock) }
+    single { CompareCashOuts(get(), get(), get(), get(), OrderAlerts(get(), clock), clock) }
     single { SweepCashOuts(get(), get(), get(), get(), get(), clock) }
 
     // presentation
     single { CashOutOfferService(get(), get(), get(), get(), get(), get()) }
     single { CashOutService(get(), get(), get(), get(), get(), get()) }
-    single { CashOutEventsService(get(), get(), get(), get(), get()) }
+    single { CashOutEventsService(get(), get(), get(), get(), get(), get()) }
     single<PartnerCashOut> { PartnerCashOutImpl(get(), get()) }
     // Named, because the ramp binds its own beside it; the wallet asks every one there is.
     single<RampSaleDeposits>(named("payments.sale-deposits")) { CashOutDeposits(get()) }

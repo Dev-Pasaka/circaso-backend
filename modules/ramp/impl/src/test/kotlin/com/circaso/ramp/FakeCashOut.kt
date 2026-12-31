@@ -8,6 +8,7 @@ import com.circaso.payments.api.CashOutLimits
 import com.circaso.payments.api.CashOutOffer
 import com.circaso.payments.api.CashOutOrder
 import com.circaso.payments.api.CashOutQuote
+import com.circaso.payments.api.CashOutQuoteOwner
 import com.circaso.payments.api.CashOutStart
 import com.circaso.payments.api.PartnerCashOut
 import com.circaso.payments.api.PaymentErrorCodes
@@ -38,6 +39,9 @@ class FakeCashOut(private val person: UserId) : PartnerCashOut {
     val started = mutableListOf<CashOutStart>()
     private val quotes = mutableSetOf<UUID>()
 
+    /** Prices given to somebody else. */
+    val othersQuotes = mutableSetOf<UUID>()
+
     override suspend fun isOpenTo(userId: UserId, network: Network): Boolean = isOpen && userId == person
 
     override suspend fun offer(userId: UserId, network: Network): CashOutOffer? =
@@ -64,7 +68,13 @@ class FakeCashOut(private val person: UserId) : PartnerCashOut {
         }
     }
 
-    override suspend fun hasQuote(userId: UserId, quoteId: UUID): Boolean = userId == person && quoteId in quotes
+    override suspend fun quoteOwner(userId: UserId, quoteId: UUID): CashOutQuoteOwner =
+        when {
+            quoteId in othersQuotes -> CashOutQuoteOwner.SOMEBODY_ELSE
+            quoteId !in quotes -> CashOutQuoteOwner.NOBODY
+            userId == person -> CashOutQuoteOwner.THEY
+            else -> CashOutQuoteOwner.SOMEBODY_ELSE
+        }
 
     override suspend fun start(request: CashOutStart): Resource<CashOutOrder> {
         started += request

@@ -52,6 +52,8 @@ class PaymentOrdersRoutesTest {
             assertNull(second.nextCursor)
             val review = read("?network=TESTNET&state=review").page().items.single()
             assertEquals("REVIEW" to "transfer_mismatch", review.state to review.failureReason)
+            assertEquals(review.createdAt, review.partnerMissingSince)
+            assertTrue(review.partnerMissingAt != null && first.items.first().partnerMissingAt == null)
 
             for (path in listOf("", "?network=TESTNET&cursor=x")) {
                 assertEquals(HttpStatusCode.BadRequest, read(path).status, path)

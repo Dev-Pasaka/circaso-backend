@@ -65,6 +65,8 @@ class PaymentOrdersAdminImpl(private val orders: PaymentOrdersAdminService) : Pa
             depositAddress = depositAddress,
             partnerOrderId = partnerOrderId,
             partnerStatus = partnerSide?.rawStatus,
+            partnerMissingSince = missing?.since,
+            partnerMissingAt = missing?.lastAt,
             walletTransferId = funding?.transferId,
             fundingTxHash = funding?.txHash,
             fundedAt = funding?.at,

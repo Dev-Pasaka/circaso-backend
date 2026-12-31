@@ -479,7 +479,7 @@ class Harness {
     val listOrders = ListOrders(orders, merchants, partnerRoute)
     val cancelOrder = CancelOrder(orders, merchants, flow, saleFlow)
     val quotePartnerSale = QuotePartnerSale(partnerRoute)
-    val startPartnerSale = StartPartnerSale(partnerRoute, orders)
+    val startPartnerSale = StartPartnerSale(partnerRoute, orders, quotes, clock)
     val getPartnerSale = GetPartnerSale(partnerRoute)
     val cancelPartnerSale = CancelPartnerSale(partnerRoute)
     val partnerSaleService =

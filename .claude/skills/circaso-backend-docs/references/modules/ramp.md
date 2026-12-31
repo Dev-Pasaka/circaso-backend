@@ -331,7 +331,7 @@ The `log` providers print what they were asked and answer with made-up reference
 
 ### Depends on
 
-`shared`, `infrastructure:api`, `integrations:api`, `identity:api` (account status, the verified phone check) and `wallet:api` (a user's deposit address on a chain; `TransferConfirmed` and `Wallets.transfer` for the off-ramp). **Wallet never depends on ramp:** `rampOrderId` on W4 and on `TransferConfirmed` is an opaque id to the wallet.
+`shared`, `infrastructure:api`, `integrations:api`, `identity:api` (account status, the verified phone check) and `wallet:api` (a user's deposit address on a chain; `TransferConfirmed` and `Wallets.transfer` for the off-ramp). **Wallet never depends on ramp:** `rampOrderId` on W4 and on `TransferConfirmed` is an opaque id to the wallet, which asks whoever binds `RampSaleDeposits` about it.
 
 ### Changes to other modules (all additive)
 
@@ -342,7 +342,7 @@ The `log` providers print what they were asked and answer with made-up reference
 | `integrations` `dev` | A fake and a logging treasury, bound by `treasuryModule` when custody isn't `circle` | Local runs and tests |
 | `ops` | RO1–RO5 on the ops gateway, calling `ramp:api` `RampAdmin`; the `ramp.release` `OpsJob` | Staff routes; signing |
 | gateway | The ramp's app routes inside `walletNetwork { }`; `/v1/hooks/{vendor}/{key}` | The network of a request; a callback address per merchant |
-| `wallet` W4, `TransferConfirmed`, `TransferSummary` | Optional `rampOrderId`; the wallet stores and echoes it, and checks nothing about it | Off-ramp |
+| `wallet` W4, `TransferConfirmed`, `TransferSummary` | Optional `rampOrderId`; the wallet stores and echoes it, and asks `RampSaleDeposits` whether it is the payer's sale | Off-ramp |
 | `integrations:api` | `MerchantFloat`, `MobileCollections`, `CollectionNotifications`, `KycProvider`, `KycNotifications` | — |
 | `shared` | `FiatAmount`; `Scope.MERCHANT` (**Proposed**, with merchant accounts and portal sign-in) | Quotes; the portal |
 | gateway | Webhook vendors `payhero`, `didit`; push wording for `ramp/*`; docs tags "Ramp", "Merchant portal" | — |
@@ -851,8 +851,8 @@ Ramp implements `RealtimeReplay` with its `realtime` table. Merchants get no fra
 | `ramp.chain_unsupported` | INVALID → 400 | A chain the ramp doesn't offer |
 | `ramp.amount_invalid` | INVALID → 400 | Zero, negative, not whole shillings, or both sides given and disagreeing |
 | `ramp.limit_exceeded` | INVALID → 400 | Under the minimum, over the per-order or daily limit |
-| `ramp.quote_not_found` | NOT_FOUND → 404 | No such quote, or not this user's |
-| `ramp.quote_expired` | CONFLICT → 409 | The quote's 60 s are over: ask again |
+| `ramp.quote_not_found` | NOT_FOUND → 404 | Somebody else's quote, another network's, or not one to sell with |
+| `ramp.quote_expired` | CONFLICT → 409 | The quote's 60 s are over, or no such quote: ask again. The same for a merchant's and a partner's |
 | `ramp.phone_not_yours` | INVALID → 400 | The number isn't the account's verified one |
 | `ramp.order_in_progress` | CONFLICT → 409 | The user already has an open order |
 | `ramp.no_merchant_available` | CONFLICT → 409 | Nobody online has the float for this amount |

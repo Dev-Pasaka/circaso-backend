@@ -110,6 +110,13 @@ fun interface RampSaleDeposits {
      * merchant's float; what reaches a partner's address is out of Circaso's hands.
      */
     suspend fun mustMatch(orderId: UUID): Boolean = false
+
+    /**
+     * Who sells in [orderId], whatever its state and for good; null when it isn't one of this module's sales. The
+     * wallet refuses a payment naming a sale that is nobody's or isn't the payer's (`wallet.ramp_order_mismatch`):
+     * nothing would ever match that USDC to an order, and at a partner's address nobody could give it back.
+     */
+    suspend fun payerOf(orderId: UUID): UserId? = null
 }
 
 /**

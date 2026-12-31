@@ -6,6 +6,7 @@ import com.circaso.payments.api.CashOutCursor
 import com.circaso.payments.api.CashOutOffer
 import com.circaso.payments.api.CashOutOrder
 import com.circaso.payments.api.CashOutQuote
+import com.circaso.payments.api.CashOutQuoteOwner
 import com.circaso.payments.api.CashOutStart
 import com.circaso.payments.api.PartnerCashOut
 import com.circaso.payments.domain.models.CashOutPageCursor
@@ -37,7 +38,8 @@ class PartnerCashOutImpl(private val offers: CashOutOfferService, private val or
 
     override suspend fun quote(request: CashOutAsk): Resource<CashOutQuote> = offers.quote(request)
 
-    override suspend fun hasQuote(userId: UserId, quoteId: UUID): Boolean = offers.hasQuote(userId, quoteId)
+    override suspend fun quoteOwner(userId: UserId, quoteId: UUID): CashOutQuoteOwner =
+        offers.quoteOwner(userId, quoteId)
 
     override suspend fun start(request: CashOutStart): Resource<CashOutOrder> = orders.start(request)
 
@@ -66,4 +68,6 @@ class CashOutDeposits(private val events: CashOutEventsService) : RampSaleDeposi
     override suspend fun awaiting(orderId: UUID): SaleDeposit? = events.deposit(orderId)
 
     override suspend fun mustMatch(orderId: UUID): Boolean = events.isOrder(orderId)
+
+    override suspend fun payerOf(orderId: UUID): UserId? = events.payerOf(orderId)
 }

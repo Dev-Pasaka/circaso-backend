@@ -151,6 +151,7 @@ class StartCashOut(
                 payBy = now.plus(PartnerWord.PAY_WINDOW),
                 partnerSide = null,
                 partnerOrderId = null,
+                missing = null,
                 funding = null,
                 payoutReference = null,
                 refundTxHash = null,

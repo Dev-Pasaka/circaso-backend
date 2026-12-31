@@ -12,6 +12,7 @@ import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
 import com.circaso.shared.Network
 import com.circaso.shared.UserId
+import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -77,6 +78,9 @@ enum class CashOutReason(val code: String) {
 
     /** What the partner says of the order isn't what we agreed or know. */
     PARTNER_MISMATCH("partner_mismatch"),
+
+    /** The person has paid, and the partner has been saying for a while that it has no such order. */
+    PARTNER_MISSING("partner_missing"),
     ;
 
     companion object {
@@ -122,6 +126,16 @@ data class PartnerSide(
     }
 }
 
+/** The partner says it has no such order: first at [since], and last at [lastAt], with nothing else in between. */
+data class MissingAtPartner(val since: Instant, val lastAt: Instant) {
+    fun hasLasted(time: Duration): Boolean = !lastAt.isBefore(since.plus(time))
+
+    companion object {
+        /** What an order's history has for it. The partner has no word of its own for an order it doesn't have. */
+        const val STATUS = "no_such_order"
+    }
+}
+
 /** The wallet's proof that the USDC left the person for the partner's address. */
 data class Funding(val transferId: UUID, val txHash: String, val at: Instant)
 
@@ -151,9 +165,12 @@ data class CashOut(
     val depositAddress: String?,
     /** The last moment a payment is prepared. Provisional while [CashOutState.CREATING]. */
     val payBy: Instant,
+    /** What it last said of the order while it had it: kept when it is [missing]. */
     val partnerSide: PartnerSide?,
     /** Null when unknown. Its own order can be learned before, or without, its status. */
     val partnerOrderId: String?,
+    /** Null when the partner has the order, as far as we know. Noted for a paid order only. */
+    val missing: MissingAtPartner?,
     val funding: Funding?,
     val payoutReference: String?,
     val refundTxHash: String?,
