@@ -1,0 +1,112 @@
+package com.circaso.payments.api
+
+import com.circaso.shared.FiatAmount
+import com.circaso.shared.Money
+import com.circaso.shared.Network
+import com.circaso.shared.Resource
+import com.circaso.shared.UserId
+import java.time.Instant
+import java.util.UUID
+
+// Payments' staff contract (decision 2026-12-31), for the ops module behind the ops gateway only. Nothing here ever
+// carries a partner's key, a payee or a user's email.
+
+/**
+ * What staff do with payments: each network's switch and its partners, who may try it in `PREVIEW`, and a look at
+ * what a partner offers right now.
+ */
+interface PaymentsAdmin {
+    suspend fun settings(network: Network): Resource<OpsPaymentSettings>
+
+    /**
+     * Replaces [OpsPaymentSettingsUpdate.network]'s settings. `payments.settings_changed` when they moved on from the
+     * version the update names; `payments.settings_invalid` for a partner this server doesn't offer.
+     */
+    suspend fun updateSettings(update: OpsPaymentSettingsUpdate, by: UUID): Resource<OpsPaymentSettingsChange>
+
+    suspend fun previewAccess(network: Network): Resource<List<OpsPaymentPreviewAccess>>
+
+    /** Whether anything changed. */
+    suspend fun setPreviewAccess(
+        userId: UserId,
+        network: Network,
+        enabled: Boolean,
+        by: UUID,
+    ): Resource<Boolean>
+
+    /** Asks the partner now for its routes and limits. Reads only: never a quote or an order, and nobody is named. */
+    suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck>
+}
+
+/**
+ * One network's settings. [offRampState]: `OFF` (nobody), `PREVIEW` (only the preview list) or `ON`. It stops new
+ * payouts only: orders already made go on. [offRampPartners] are tried in this order. [offered] is read-only: the
+ * partners this server knows.
+ */
+data class OpsPaymentSettings(
+    val network: Network,
+    val offRampState: String,
+    val offRampPartners: List<String>,
+    val version: Long,
+    val updatedBy: String?,
+    val updatedAt: Instant,
+    val offered: List<OpsOfferedPartner>,
+)
+
+/** [isAvailable]: the server that answered has the partner's keys and the partner works on the network. */
+data class OpsOfferedPartner(val name: String, val isAvailable: Boolean)
+
+/** The whole settings as they should be, and the [version] they were read at. */
+data class OpsPaymentSettingsUpdate(
+    val network: Network,
+    val offRampState: String,
+    val offRampPartners: List<String>,
+    val version: Long,
+)
+
+data class OpsPaymentSettingsChange(val before: OpsPaymentSettings, val after: OpsPaymentSettings)
+
+data class OpsPaymentPreviewAccess(
+    val userId: UserId,
+    val network: Network,
+    val grantedBy: String?,
+    val at: Instant,
+)
+
+/**
+ * What a partner answered just now. Without its keys ([isAvailable] false) nothing was asked. [problem] is a code
+ * saying why the routes couldn't be read; null when they were.
+ */
+data class OpsPartnerCheck(
+    val name: String,
+    val network: Network,
+    val isAvailable: Boolean,
+    val problem: String?,
+    val routes: List<OpsPartnerRoute>,
+)
+
+/**
+ * One way out at the partner. [contract] compares its USDC contract with our custody settings: `MATCHES`, `DIFFERS` or
+ * `NOT_SET` (we hold no USDC contract on that chain); only a match is ever used. [limits] are the partner's now, or
+ * null with [problem] saying why they couldn't be read.
+ */
+data class OpsPartnerRoute(
+    val blockchain: String,
+    val asset: String,
+    val kind: String,
+    val countryIso: String,
+    val currency: String,
+    val carrier: String?,
+    val tokenAddress: String,
+    val contract: String,
+    val limits: OpsPartnerLimits?,
+    val problem: String?,
+)
+
+data class OpsPartnerLimits(
+    val payMin: Money,
+    val payMax: Money,
+    val receiveMin: FiatAmount,
+    val receiveMax: FiatAmount,
+    val receiveStep: FiatAmount?,
+)

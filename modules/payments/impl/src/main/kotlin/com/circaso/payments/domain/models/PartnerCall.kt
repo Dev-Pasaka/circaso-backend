@@ -1,0 +1,92 @@
+package com.circaso.payments.domain.models
+
+import com.circaso.integrations.api.PartnerOrder
+import com.circaso.integrations.api.PartnerRefusal
+import com.circaso.payments.api.PaymentOrderId
+import com.circaso.shared.Network
+import com.circaso.shared.Uuid7
+import java.time.Instant
+import java.util.UUID
+
+/** The requests to a partner that must never be sent twice. */
+enum class CallKind { CREATE_ORDER, CONFIRM_DEPOSIT, CANCEL_ORDER }
+
+/** What became of such a request. */
+enum class CallOutcome {
+    /** Claimed, and perhaps sent: a server that stops here leaves the row like this, to be read back. */
+    SENDING,
+    ACCEPTED,
+    REFUSED,
+
+    /** It provably never left this server. */
+    NOT_SENT,
+
+    /** It may have been carried out; only reading the order back can say. */
+    UNKNOWN,
+
+    /** The partner has no order with our reference, asked long enough after. */
+    ABSENT,
+
+    /** Reading didn't settle it: a person must look. */
+    NEEDS_STAFF,
+    ;
+
+    val isSettled: Boolean get() = this != SENDING && this != UNKNOWN
+}
+
+/**
+ * Which request this is. One order makes at most one of each [kind], at one [partner]. [partnerOrderId] is the order
+ * at the partner: unknown while creating it, needed for everything after, or the request could never be read back.
+ */
+data class PartnerCallKey(
+    val orderId: PaymentOrderId,
+    val kind: CallKind,
+    val partner: String,
+    val network: Network,
+    val partnerOrderId: String?,
+) {
+    init {
+        require(kind == CallKind.CREATE_ORDER || partnerOrderId != null) { "$kind needs the partner's order id" }
+    }
+}
+
+/** One row of `payments.partner_calls`: ids and codes, never a person, a payee or an amount. */
+data class PartnerCall(
+    val callId: UUID,
+    val key: PartnerCallKey,
+    val outcome: CallOutcome,
+    val reason: PartnerRefusal?,
+    /** How often the partner answered when asked what became of it. */
+    val lookups: Int,
+    val claimedAt: Instant,
+    val settledAt: Instant?,
+) {
+    companion object {
+        fun claim(key: PartnerCallKey, now: Instant): PartnerCall =
+            PartnerCall(
+                callId = Uuid7.generate(now),
+                key = key,
+                outcome = CallOutcome.SENDING,
+                reason = null,
+                lookups = 0,
+                claimedAt = now,
+                settledAt = null,
+            )
+    }
+}
+
+/** How a call ended: what is written to its row, all at once. */
+data class CallSettlement(
+    val outcome: CallOutcome,
+    val reason: PartnerRefusal?,
+    /** The partner's id for the order, when this is how we learned it; null leaves the row's own. */
+    val partnerOrderId: String?,
+    /** Null while [outcome] is still open. */
+    val settledAt: Instant?,
+)
+
+/** What reading the order back says became of a call; [order] is null when the partner has none. */
+class CallVerdict(val outcome: CallOutcome, val order: PartnerOrder?)
+
+/** Where a page of unsettled calls continues. */
+data class CallCursor(val claimedAt: Instant, val callId: UUID)

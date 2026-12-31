@@ -1,0 +1,144 @@
+package com.circaso.ops
+
+import com.circaso.ops.domain.models.AuditOutcome
+import com.circaso.shared.Network
+import com.circaso.shared.StaffRole
+import com.circaso.shared.UserId
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Payments on the ops routes (decision 2026-12-31): FINANCE and ADMIN read, only ADMIN changes, with a reason, audited
+ * with who, why and what changed.
+ */
+class PaymentsRoutesTest {
+    private val harness = OpsHarness()
+    private val payments = harness.payments
+    private val user = harness.accounts.add()
+
+    private fun HttpRequestBuilder.signedIn(role: StaffRole) {
+        header(OpsHarness.ROLE_HEADER, role.name)
+        header("Idempotency-Key", "key-1")
+    }
+
+    private suspend fun ApplicationTestBuilder.read(path: String, role: StaffRole = StaffRole.FINANCE): HttpResponse =
+        client.get("/v1/ops/payments$path") { signedIn(role) }
+
+    private suspend fun ApplicationTestBuilder.put(
+        path: String,
+        body: String,
+        role: StaffRole = StaffRole.ADMIN,
+    ): HttpResponse =
+        client.put("/v1/ops/payments$path") {
+            signedIn(role)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+
+    @Test
+    fun `finance reads and never changes, support sees nothing, and the network must be named`() =
+        testApplication {
+            application { harness.install(this) }
+            for (path in listOf("/settings", "/preview", "/partners/acme/check")) {
+                assertEquals(HttpStatusCode.OK, read("$path?network=TESTNET").status, path)
+                assertEquals(HttpStatusCode.Forbidden, read("$path?network=TESTNET", StaffRole.SUPPORT).status, path)
+                val noNetwork = read(path)
+                assertEquals(HttpStatusCode.BadRequest, noNetwork.status, path)
+                assertTrue("\"field\":\"network\"" in noNetwork.bodyAsText())
+            }
+            for (role in listOf(StaffRole.FINANCE, StaffRole.SUPPORT)) {
+                assertEquals(HttpStatusCode.Forbidden, put(SETTINGS, OPEN, role).status)
+                assertEquals(HttpStatusCode.Forbidden, put("/preview/$user?network=TESTNET", GRANT, role).status)
+            }
+            assertTrue(payments.updates.isEmpty() && payments.people.isEmpty() && harness.audit.entries.isEmpty())
+        }
+
+    @Test
+    fun `a change of settings needs a reason, is audited with what changed, and a clash comes through`() =
+        testApplication {
+            application { harness.install(this) }
+            assertTrue(
+                """"offRampState":"OFF","offRampPartners":[],"offered":[{"name":"acme","available":true}],""" +
+                    """"version":0""" in read("/settings?network=TESTNET").bodyAsText(),
+            )
+            val noReason = put(SETTINGS, OPEN.replace("first look", " "))
+            assertTrue("ops.reason_required" in noReason.bodyAsText())
+            assertTrue(harness.audit.entries.isEmpty())
+
+            val changed = put(SETTINGS, OPEN)
+            assertEquals(HttpStatusCode.OK, changed.status, changed.bodyAsText())
+            assertTrue(""""offRampState":"PREVIEW","offRampPartners":["acme"]""" in changed.bodyAsText())
+            val line = harness.audit.entries.single()
+            assertEquals("payments_settings.update", line.action)
+            assertEquals("payments_settings" to "TESTNET", line.targetType to line.targetId)
+            assertEquals("first look", line.reason)
+            assertEquals("v0→v1; offRampState OFF→PREVIEW; offRampPartners none→acme", line.detail)
+            assertEquals(harness.ids.getValue(StaffRole.ADMIN), line.actorId)
+
+            val clash = put(SETTINGS, OPEN)
+            assertEquals(HttpStatusCode.Conflict, clash.status)
+            assertTrue("payments.settings_changed" in clash.bodyAsText())
+            assertEquals(1, payments.updates.size)
+        }
+
+    @Test
+    fun `the preview list changes with a reason for a person who exists, and is audited`() =
+        testApplication {
+            application { harness.install(this) }
+            val path = "/preview/$user?network=TESTNET"
+            assertTrue("ops.reason_required" in put(path, """{"enabled":true}""").bodyAsText())
+            val nobody = put("/preview/${UserId.new()}?network=TESTNET", GRANT)
+            assertEquals(HttpStatusCode.NotFound, nobody.status)
+            assertTrue(payments.people.isEmpty() && harness.audit.entries.isEmpty())
+
+            val granted = put(path, GRANT)
+            assertEquals(HttpStatusCode.OK, granted.status, granted.bodyAsText())
+            assertTrue("\"userId\":\"$user\"" in granted.bodyAsText())
+            assertEquals(Network.TESTNET, payments.people.single().network)
+
+            put(path, """{"enabled":false,"reason":"done testing"}""")
+            assertTrue(payments.people.isEmpty())
+            val lines = harness.audit.entries.sortedBy { it.id }
+            assertEquals(listOf("grant TESTNET", "revoke TESTNET"), lines.map { it.detail })
+            assertTrue(lines.all { it.action == "user.payments_preview_access" && it.targetId == user.toString() })
+            assertTrue(lines.all { it.outcome == AuditOutcome.SUCCEEDED })
+        }
+
+    @Test
+    fun `a check shows the partner's routes, whether its USDC is ours, and its limits`() =
+        testApplication {
+            application { harness.install(this) }
+            val body = read("/partners/acme/check?network=MAINNET").bodyAsText()
+            assertTrue(""""contract":"DIFFERS"""" in body, body)
+            assertTrue(
+                """"limits":{"payMinMinor":"1000000","payMaxMinor":"500000000","receiveMinMinor":"10000",""" +
+                    """"receiveMaxMinor":"6000000","receiveStepMinor":"100"}""" in body,
+                body,
+            )
+            assertEquals(listOf("acme" to Network.MAINNET), payments.checks.toList())
+
+            val unknown = read("/partners/nobody/check?network=MAINNET")
+            assertEquals(HttpStatusCode.NotFound, unknown.status)
+            assertTrue("payments.partner_unknown" in unknown.bodyAsText())
+        }
+
+    private companion object {
+        const val SETTINGS = "/settings?network=TESTNET"
+        const val OPEN =
+            """{"offRampState":"preview","offRampPartners":["acme"],"version":0,"reason":"first look"}"""
+        const val GRANT = """{"enabled":true,"reason":"staff tester"}"""
+    }
+}

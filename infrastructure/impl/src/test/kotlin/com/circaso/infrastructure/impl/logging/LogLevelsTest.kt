@@ -28,6 +28,7 @@ class LogLevelsTest {
             "LOG_LEVEL_SUPPORT",
             "LOG_LEVEL_ASSISTANT",
             "LOG_LEVEL_RAMP",
+            "LOG_LEVEL_PAYMENTS",
             "LOG_LEVEL_OPS",
             "LOG_LEVEL_INTEGRATIONS",
             "LOG_LEVEL_CIRCLE",
@@ -221,6 +222,13 @@ class LogLevelsTest {
         configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL" to "WARN", "LOG_LEVEL_RAMP" to "DEBUG")
         assertEquals(Level.DEBUG, levelOf("com.circaso.ramp.domain.usecases.StartOnRamp"))
         assertEquals(Level.WARN, levelOf("com.circaso.wallet.domain.usecases.GetWallet"))
+    }
+
+    @Test
+    fun `LOG_LEVEL_PAYMENTS moves the payments module alone`() {
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL" to "WARN", "LOG_LEVEL_PAYMENTS" to "DEBUG")
+        assertEquals(Level.DEBUG, levelOf("com.circaso.payments.domain.usecases.ReconcileCalls"))
+        assertEquals(Level.WARN, levelOf("com.circaso.ramp.domain.usecases.StartOnRamp"))
     }
 
     @Test

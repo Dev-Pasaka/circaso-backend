@@ -51,6 +51,8 @@ Built 2026-11-08 (Pasaka's decisions of that day; details made by the backend se
 | fees and limits: change, fee bounds (`fees.manage`) | ✓ | | |
 | fee wallets: balances, destinations, withdrawals (`fees.wallet.read`) | ✓ | | ✓ |
 | fee wallets: add or remove a destination, withdraw (`fees.withdraw`) | ✓ | | |
+| payments: settings, preview list, partner check (`payments.read`) | ✓ | | ✓ |
+| payments: change settings and preview list (`payments.manage`) | ✓ | | |
 
 ## Endpoints (all under `/v1/ops`, on the ops gateway only)
 
@@ -226,3 +228,12 @@ The off-ramp's staff side (ramp.md → "As built: the off-ramp"), on the same ro
 - **Insights**: the overview's totals and each merchant row gain `paidOut` (KES paid out to sellers) and `bought` (USDC received for them); `collected` and `sold` are buying's alone; the totals gain `refunded`. The summary's `orders` gains `refunded`, its `merchant` gains `offersOffRamp`, `payoutAccountId` and `payoutIssue`, and it gains `paidOut`, `bought` and `kesBalances` `{ payout, payoutSource, fees, feesSource, readAt, held }`: the merchant's KES at FinoQ **as the app server last read it** (the ops server holds nobody's keys), null amounts being unreadable, never zero. The merchant's orders list takes the sale states (`AWAITING_TRANSFER`, `FUNDED`, `PAYING_OUT`, `REFUNDING`, `REFUNDED`); for a sale `paid` is the KES paid out and `released` the USDC received.
 - **What the admin needs:** on the review list, the direction and a "Resolve" action (mark paid with a receipt field, refund, re-check) with the reason; the selling settings on the Ramp settings form; on a merchant's page their FinoQ balances with the time they were read, their payout account and issue, and selling's money.
 
+## Payments (decision 2026-12-31)
+
+Payment partners' staff routes, under `/v1/ops/payments` inside `networkFiltered { }`, tag `Ops · Payments`, through `payments:api`'s `PaymentsAdmin` ([payments.md](payments.md)). `?network=` is required on each. FINANCE and ADMIN read (`payments.read`); ADMIN changes (`payments.manage`), with a reason and an `Idempotency-Key`.
+
+- **`GET /payments/settings`** → `{ network, offRampState, offRampPartners, offered: [{ name, available }], version, updatedBy, updatedAt }`. `available`: the ops server has the partner's keys and the partner works on the network.
+- **`PUT /payments/settings`** `{ offRampState, offRampPartners, version, reason }` → the same shape. The whole settings; a partner not in `offered` or named twice is `payments.settings_invalid`, an old `version` is `payments.settings_changed`. Audit `payments_settings.update` (target `payments_settings`, the network), with what changed.
+- **`GET /payments/preview`** → `{ network, people: [{ userId, grantedBy, at }] }`, newest first, at most 500.
+- **`PUT /payments/preview/{userId}`** `{ enabled, reason }` → the list afterwards. The person must exist (`ops.user_not_found`). Audit `user.payments_preview_access` (target the user).
+- **`GET /payments/partners/{name}/check`** → `{ name, network, available, problem, routes: [{ blockchain, asset, kind, countryIso, currency, carrier, tokenAddress, contract, limits, problem }] }`. Asks the partner live and only reads: no quote, no order, nobody named. `contract` is `MATCHES`, `DIFFERS` or `NOT_SET`. Without keys, nothing is asked. `payments.partner_unknown` for a name not offered.
