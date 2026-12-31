@@ -9,6 +9,14 @@ For **Claude Code working in the Circaso mobile app** (Kotlin Multiplatform: one
 - **Status words used below:** **READY** (backend finished, safe to build on), **DEV STUB** (the HTTP contract is final but a vendor behind it is faked on dev), **PARTIAL** (works, with a named gap), **MISSING** (not built in the backend; do not invent an endpoint).
 - If the backend says something different from this file, the backend wins: tell Pasaka and fix the file.
 
+> **Changed on 2026-12-31, cash-out through a payment partner (one new route pair R10, new optional fields on R1, R2 and the order, new error codes; additive, nothing changes for people on the merchant route). The contract is final; the backend is being built and stays switched off until staff open it:**
+> 1. **What it is.** For people staff open it to, "Sell USDC for M-Pesa" is paid by a company (the *partner*, first Fonbnk) instead of a Circaso merchant. Same routes (R1, R2, R4 to R7), same W4, same state names. **R1's `offRamp.route`** says which: `MERCHANT` (or missing: today's flow, untouched) or `PARTNER`. A person on the partner route never falls back to merchants.
+> 2. **Two things to do once before the first sale:** agree to share some details with the partner (**R10**, new), and, if `offRamp.partner.emailConfirmed` is false, **"Confirm your email to continue"**, one Google or Apple sign-in with the existing I1 and I2.
+> 3. **The price.** `rate` is what each USDC gives **after every fee**; `partnerFees` lists the partner's fees, in shillings and in USDC, already inside the price. `fee` and `providerFee` are `0`.
+> 4. **`phone` on R2** (new, optional; required on the partner route): the account's own number, checked before a price is asked for.
+> 5. **New codes:** `ramp.consent_required`, `ramp.consent_outdated`, `ramp.email_unconfirmed`, `ramp.phone_unsupported`, `ramp.price_changed`, `ramp.partner_unavailable`, and `wallet.ramp_order_mismatch` (W4, W17). New order state `CREATING`; `FAILED` can now end a sale.
+> 6. **An app from before this** sees `canSell: false` on the partner route, so it shows Sell as not available. All of it is in section 7, "Selling through a payment partner".
+
 > **Changed on 2026-11-24, Cash Out is free of the wallet's fee (no new fields, nothing to migrate):**
 > 1. **What changed.** The W17 quote and the W4 transfer that fund your own sale (the same `blockchain`, `to.address` = `deposit.address`, `amount` = exactly `deposit.amountMinor` of USDC, `rampOrderId` = the order id, from your own wallet, while the sale is `AWAITING_TRANSFER`) now carry **no Circaso fee**: `fee.amountMinor` is `"0"` and `total` is the amount. A sale costs only the ramp's own fee and the M-Pesa payout fee shown on R2. Before, it was priced as a payment to an outside address (on dev, the $5 minimum).
 > 2. **Send `rampOrderId` on W17 too** (the app already does): without it, or with any other amount, the payment is priced as any outside payment.
@@ -681,7 +689,7 @@ A Circle user-controlled wallet: the server never holds keys and never moves mon
 | `GET /v1/assets/icons/{symbol}`<br>**IC1** A coin's icon, by symbol | none | — → `image/svg+xml` (not the envelope) | **READY** | The Web3 Icons mono mark (MIT), one colour in a 24 × 24 box: paint it with a theme colour (a `ColorFilter`), never brand colours. `symbol` in any case, 1–15 letters, digits or dots. `Cache-Control: public, max-age=604800, immutable` and an `ETag` (`If-None-Match` → 304); keep it in the image loader's disk cache. Map wrapped and renamed coins first (`WETH` → `ETH`, `MATIC` → `POL`, `cbBTC` → `BTC`). 600 requests per IP per minute. Errors (envelope): `wallet.icon_symbol_invalid` (400), `wallet.icon_not_found` (404). |
 | `GET /v1/wallet/chains`<br>**W12** The supported chains, and which the wallet is on | `app` | — → ChainsResponse | **PARTIAL** | Each chain is `ENABLED`, `ADDING` (asked for, not signed yet) or `AVAILABLE`, with the asset symbols offered on it; `defaultChain` is where a new wallet starts. A chain retired from receiving (`receiveEnabled: false`) is listed only while your wallet is on it, so it can be emptied. For the wallet-management screen. |
 | `POST /v1/wallet/chains`<br>**W12** Add a supported chain | `app` | AddChainRequest → AddChainResponse | **PARTIAL** | `{ "blockchain": "SOL-DEVNET" }` (a name from the list above). Answers `ADDING` with a challenge to run in the SDK (the PIN creates the wallet there), or `ENABLED` with no challenge when the wallet is already on it, so a repeat is harmless. The chain shows in W1 once Circle has made it. Adds of the same chain within the hour (two taps, two phones) get the same challenge. A retired chain can't be added (`wallet.chain_unsupported`). Removing a chain isn't possible. Errors: `wallet.chain_unsupported`, `wallet.not_found`, `wallet.not_ready`, `wallet.custody_unavailable`, `request.malformed`, `wallet.support_account_has_no_wallet`. |
-| `POST /v1/wallet/transfers`<br>**W4** Prepare a payment | `app` | PrepareTransferRequest → PrepareTransferResponse | **PARTIAL** | `{ "blockchain": "BASE-SEPOLIA", "to": { "userId": "…" } \| { "address": "0x…" }, "amount": { "asset": "USDC", "amountMinor": "20000000" } }` (or `"amount": "20"`; both only if they agree; since 2026-11-07 `asset` is any coin the wallet holds on that chain, in its own decimals), optional `chatId` (paying from that chat: sharing it stands in for reach). The payment leaves from your wallet on that chain. Checks, in this order: account active, your wallet on the chain, hold, amount and limits, the payee, your balance there. Run `challengeId` in the Circle SDK with `sdk` before `expiresAt` (15 minutes); follow it with `transfer.updated` frames or W5. Always the same `Idempotency-Key` for one payment: a retry returns the same transfer (and the same challenge while it can be signed). Send W17's `quoteId`: its fee is charged on top, and `total` is what leaves the wallet (phase 2F, "Fees and limits"). Show a warning before paying an address: payments on chain can't be reversed. On dev Circle runs on testnet: sign the challenge in the SDK, and the frames follow from Circle's webhooks. `proposalId` is refused (`request.malformed`) until Asha's payment proposals exist. **`rampOrderId`** (2026-11-23): the sale it pays (R7), with the order id as the `Idempotency-Key`; `wallet.ramp_order_funded` (409) when another transfer already pays that sale. Since 2026-11-24 a payment that funds your own waiting sale exactly carries no fee (W17 and W4 alike; `no_fee_reason` `RAMP_SALE`). Errors: `wallet.account_restricted`, `wallet.chain_unsupported`, `wallet.not_found`, `wallet.not_ready`, `wallet.not_on_chain`, `wallet.on_hold`, `wallet.amount_invalid`, `wallet.asset_not_held`, `wallet.asset_unpriced`, `wallet.asset_not_supported`, `wallet.limit_exceeded`, `wallet.self_transfer`, `users.not_reachable`, `wallet.recipient_no_wallet`, `wallet.recipient_not_on_chain`, `wallet.address_invalid`, `wallet.insufficient_funds`, `wallet.pin_locked`, `wallet.custody_unavailable`, `request.malformed`, `wallet.support_account_has_no_wallet`, `wallet.fee_changed`. |
+| `POST /v1/wallet/transfers`<br>**W4** Prepare a payment | `app` | PrepareTransferRequest → PrepareTransferResponse | **PARTIAL** | `{ "blockchain": "BASE-SEPOLIA", "to": { "userId": "…" } \| { "address": "0x…" }, "amount": { "asset": "USDC", "amountMinor": "20000000" } }` (or `"amount": "20"`; both only if they agree; since 2026-11-07 `asset` is any coin the wallet holds on that chain, in its own decimals), optional `chatId` (paying from that chat: sharing it stands in for reach). The payment leaves from your wallet on that chain. Checks, in this order: account active, your wallet on the chain, hold, amount and limits, the payee, your balance there. Run `challengeId` in the Circle SDK with `sdk` before `expiresAt` (15 minutes); follow it with `transfer.updated` frames or W5. Always the same `Idempotency-Key` for one payment: a retry returns the same transfer (and the same challenge while it can be signed). Send W17's `quoteId`: its fee is charged on top, and `total` is what leaves the wallet (phase 2F, "Fees and limits"). Show a warning before paying an address: payments on chain can't be reversed. On dev Circle runs on testnet: sign the challenge in the SDK, and the frames follow from Circle's webhooks. `proposalId` is refused (`request.malformed`) until Asha's payment proposals exist. **`rampOrderId`** (2026-11-23): the sale it pays (R7), with the order id as the `Idempotency-Key`; `wallet.ramp_order_funded` (409) when another transfer already pays that sale. Since 2026-11-24 a payment that funds your own waiting sale exactly carries no fee (W17 and W4 alike; `no_fee_reason` `RAMP_SALE`). Errors: `wallet.account_restricted`, `wallet.chain_unsupported`, `wallet.not_found`, `wallet.not_ready`, `wallet.not_on_chain`, `wallet.on_hold`, `wallet.amount_invalid`, `wallet.asset_not_held`, `wallet.asset_unpriced`, `wallet.asset_not_supported`, `wallet.limit_exceeded`, `wallet.self_transfer`, `users.not_reachable`, `wallet.recipient_no_wallet`, `wallet.recipient_not_on_chain`, `wallet.address_invalid`, `wallet.insufficient_funds`, `wallet.pin_locked`, `wallet.custody_unavailable`, `request.malformed`, `wallet.support_account_has_no_wallet`, `wallet.fee_changed`, `wallet.ramp_order_mismatch` (409, 2026-12-31: it names a payment partner's order but isn't exactly its payment, or the order no longer waits; nothing was prepared). |
 | `GET /v1/wallet/transfers/{transferId}`<br>**W5** One payment and its state | `app` | — → TransferResponse | **PARTIAL** | For the sender (`direction: OUT`) and the person paid (`IN`), so the chat's payment card works on both sides. `origin` and `proposalId` are only shown to the sender (null for the person paid). `state`: `AWAITING_SIGNATURE`, `SUBMITTED`, `CONFIRMED`, `FAILED` (see `failureReason`) or `EXPIRED`. Errors: `wallet.transfer_not_found`, `request.malformed`. |
 | `GET /v1/wallet/transactions`<br>**W6** Your payments, newest first | `app` | — → TransactionsResponse | **PARTIAL** | Query: `month` (optional, `YYYY-MM`, a calendar month in UTC), `cursor`, `limit` (default 50, at most 200). **Without `month`** the list runs back through every month: use it for the wallet tab's "Recent" and its infinite scroll. **With `month`** only that month; pass the same `month` with each `cursor`. `nextCursor` is null on the last page. Only payments that were signed appear (`SUBMITTED`, `CONFIRMED`, `FAILED`): an abandoned PIN sheet (`AWAITING_SIGNATURE`, `EXPIRED`) is not a payment. `direction` is `OUT` (you sent it; `transferId` set, open it with W5) or `IN` (it paid you). Since 2026-11-05 an `IN` row from a Circaso payment carries that payment's `transferId` (open it with W5, which serves the person paid) and its `chatId`, once the server has linked it; null for money from an outside address, or when it can't tell which of the sender's payments it was. `counterparty` has `userId`, `displayName`, `handle`, `avatarUrl` when the other side is on Circaso (no name when their account is gone) and the on-chain `address` whenever known: show the name, else a shortened address. `origin` only on `OUT`. Use `id` as the list key. Refresh the first page on `wallet` / `transfer.updated` and `payment.received` frames. 60 requests per user per minute. Errors: `request.malformed` (`month`, `cursor` or `limit`), `request.rate_limited`. |
 | `GET /v1/wallet/recipients/{userId}`<br>**W9** Can this person be paid, and where | `app` | — → RecipientResponse | **PARTIAL** | Query `blockchain` (optional, the chain you mean to pay on) and `chatId` (optional). `status`: `CAN_RECEIVE`, `NO_WALLET` (offer W10: "Amina hasn't set up her wallet yet") or `NO_WALLET_ON_CHAIN` (pick one of `blockchains`, where they can be paid now). Errors: `users.not_reachable`, `wallet.self_transfer`, `wallet.chain_unsupported`, `request.malformed`, `wallet.support_account_has_no_wallet`. |
@@ -714,6 +722,7 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `POST /v1/ramp/onramp/orders`<br>**R3** Buy | `app` | StartOnRampRequest → OrderResponse | **READY** | `{ quoteId, phone }`; `phone` must be the account's own verified number. Sends the M-Pesa prompt. The same quote again returns the same order and no second prompt. Errors: the R2 gates, `ramp.quote_not_found`, `ramp.quote_expired` (ask R2 again), `ramp.order_in_progress`, `ramp.phone_not_yours`, `ramp.wallet_required`, `ramp.too_many_prompts`, `ramp.limit_exceeded`, `ramp.no_merchant_available`, `ramp.merchant_unavailable` (409: the payment couldn't be started with any seller; nothing was taken, no prompt was sent; offer "Try again" with a new quote), `ramp.collections_unavailable` (502: M-Pesa is out of reach), `ramp.custody_unavailable`. |
 | `GET /v1/ramp/orders/{orderId}`<br>**R4** One order | `app` | — → OrderResponse | **READY** | `state`: `RESERVED`, `PAYMENT_REQUESTED`, `PAID`, `RELEASING`, `COMPLETED`, `EXPIRED`, `CANCELLED`, `FAILED`, `REVIEW` (a person at Circaso is looking; point to Support). `txHash` once completed. A sale has its own states, `deposit`, `providerFee` and `receipt`: see below. |
 | `POST /v1/ramp/offramp/orders`<br>**R7** Sell USDC for M-Pesa | `app` | StartOffRampRequest → OrderResponse | **READY** (2026-11-23) | `{ quoteId, phone }` from an `OFF_RAMP` quote; answers `AWAITING_TRANSFER` with `deposit` (where and what to send with W4). See "Selling USDC for M-Pesa" below. |
+| `GET` and `POST /v1/ramp/offramp/consent`<br>**R10** Agree to share details with the payment partner | `app` | `GET`: — → ConsentResponse; `POST`: ConsentRequest → ConsentResponse | **PARTIAL** (2026-12-31: contract final, backend being built) | Only when R1's `offRamp.route` is `PARTNER`. The wording comes from the server with its `version`; `POST { version }` records the agreement. Errors: `ramp.offramp_unavailable`, `ramp.consent_outdated`, `request.malformed`. See "Selling through a payment partner". |
 | `GET /v1/ramp/orders`<br>**R5** My orders | `app` | — → OrdersResponse | **READY** | Newest first; `?limit=` (≤200), `?cursor=` from the previous page's `next`. |
 | `POST /v1/ramp/orders/{orderId}/cancel`<br>**R6** Cancel before paying | `app` | — → OrderResponse | **READY** | While the prompt is still open on the phone it answers `ramp.order_not_cancellable`: dismissing the prompt ends the order by itself. A sale: only while `AWAITING_TRANSFER` and before your transfer was confirmed. |
 
@@ -919,6 +928,147 @@ The same quote again returns the same order. `deposit` is there only while `AWAI
 | `wallet.ramp_order_funded` (409, W4) | Another transfer already pays this sale | Show the order; never send again |
 
 **Good to know.** The person's USDC never goes to anyone but the seller's held wallet or back to the person. Circaso never pays out on its own guess: the sale completes only when the payout provider says the money was paid, and is refunded only when it says it wasn't (or nothing was ever sent). A sale stuck in `PAYING_OUT` is normal for a minute; do not offer a retry.
+
+#### Selling through a payment partner (2026-12-31)
+
+**Status: contract final, backend being built; off everywhere until staff open it to a person.** The person sends their USDC to the partner's address with an ordinary W4 and their PIN; the partner sends the shillings to **their own verified Safaricom M-Pesa number**. Circaso never holds the USDC, so a payment that has left can't be called back by Circaso. That is why the app must follow three rules: send **exactly** what `deposit` says, always with `rampOrderId`, and **never offer to send again**.
+
+**The flow.** R1 (`offRamp.route` is `PARTNER`) → identity verified (R0, as today) → consent (R10) → email confirmed (I1, I2) → R2 → R7 → W17, W4 → frames. Ask for consent and the email when the person taps Sell, or after they have seen a price: R2 works without either, R7 doesn't.
+
+**R1.** Everything from today, plus `route` and `partner`:
+
+```json
+"offRamp": {
+  "open": true, "merchantOnline": true, "canSell": false,
+  "limits": { "currency": "KES", "minOrder": { … "amount": "120" }, "maxOrder": { … "150000" }, "daily": { … "150000" } },
+  "feeBands": [ { "from": { … "0" }, "to": null, "feePercent": "0" } ],
+  "route": "PARTNER",
+  "partner": {
+    "name": "Fonbnk",
+    "blockchains": ["BASE"],
+    "limits": { "payMin":     { "unit": "USDC", "amountMinor": "1000000",    "amount": "1" },
+                "payMax":     { "unit": "USDC", "amountMinor": "1000000000", "amount": "1000" },
+                "receiveMin": { "unit": "KES",  "amountMinor": "12000",      "amount": "120" },
+                "receiveMax": { "unit": "KES",  "amountMinor": "15000000",   "amount": "150000" },
+                "receiveStep": { "unit": "KES", "amountMinor": "100",        "amount": "1" } },
+    "consent": { "required": true, "version": "2026-12-31" },
+    "emailConfirmed": false } }
+```
+
+(The figures are examples.)
+
+- `merchantOnline` means "the partner can take a sale now". False: "Cashing out isn't available right now. Try again soon." Then `partner.limits` is null and the figures in `limits` are `0`: don't show them.
+- `partner.limits` are **the partner's live limits** and move during the day; R2 has the last word. `receiveStep` null: any amount. The older `limits` repeats the shilling side; there is no daily limit on this route, so `daily` repeats `maxOrder`: don't show it. The wallet's own limits still apply to W4.
+- `partner.blockchains` is where the USDC may be sent from. Use it instead of the top-level `blockchains` when selling.
+- `partner.consent.required`: they haven't agreed to `version` yet. `partner.emailConfirmed`: whether Circaso holds an email Google or Apple verified.
+- `canSell` is every gate at once, **consent and email included**. Work out what to show in this order: `blocked` → `accountActive` → `verification` → `openOrderId` (open that order) → `merchantOnline` → `consent.required` → `emailConfirmed` → sell.
+- `partner` is null, and `route` is `MERCHANT`, for everyone else.
+
+**R10: consent.** `GET /v1/ramp/offramp/consent` gives the wording to show, `POST` with the same path records the agreement. **The wording lives on the server only: show `title` and `text` as they come, never a copy in the app.**
+
+```json
+// GET /v1/ramp/offramp/consent → data
+{ "partner": "Fonbnk", "version": "2026-12-31", "required": true, "agreedAt": null,
+  "title": "Share your details with Fonbnk?",
+  "text": "Fonbnk is the company that sends the shillings to your M-Pesa. When you cash out, Circaso shares these details with Fonbnk: your sign-in email, your IP address, your country, your M-Pesa phone number and your wallet address. …",
+  "shares": ["EMAIL", "IP_ADDRESS", "COUNTRY", "PHONE", "WALLET_ADDRESS"] }
+
+// POST /v1/ramp/offramp/consent   (Idempotency-Key)
+{ "version": "2026-12-31" }      // the version that was on the screen
+// → data: the same shape, "required": false, "agreedAt": "2026-12-31T09:12:44Z"
+```
+
+`POST` only when the person taps the agree button; closing the sheet records nothing. Agreeing twice keeps the first time. `ramp.consent_outdated` (409): the wording changed while it was open; `GET` again and show the new one. When the wording or the partner changes later, `consent.required` turns true again. Both routes answer `ramp.offramp_unavailable` (409) to someone who isn't on the partner route.
+
+**"Confirm your email to continue"** (`emailConfirmed: false`, or `ramp.email_unconfirmed` from R7). The person signs in once more with **the Google or Apple login they already use**; there is no new endpoint.
+
+1. `GET /v1/account/security` (I11): `providers` has the login's `provider` and `maskedEmail`. Show the right button, with "Use am•••@gmail.com" (Apple's private relay address is fine).
+2. `POST /v1/auth/nonce` (I1), then the platform's sign-in sheet with that nonce. If they close it: nothing has happened, stay where you are.
+3. Stop other calls while this runs, as for a token refresh, and don't refresh at the same time.
+4. `POST /v1/auth/social` (I2) with **`deviceProof`** (section 6 D), the phone's own `deviceId` and a new `Idempotency-Key`.
+5. Look at `next`:
+   - **`DONE`**, and the new access token's `sub` is the same user: the email is confirmed. **This is a new session and the old one is over at once**: store the new `session` and `agentSession` (access and refresh) over the old ones before any other call, then close the socket and connect again with the new token. No `session.revoked` frame is sent for this. A call still made with the old token answers `401 identity.session_revoked`: retry it with the new token, **don't sign the person out**. Nothing else changes: no phone step, no new PIN, the same device key, keys and chats.
+   - **`DONE` for another `sub`**: they picked a login of another account on this phone. Throw the new tokens away (sign them out with I8, using that new token) and keep the current session, which still works. "That's a different account. Use the one you sign in to Circaso with."
+   - **Anything else** (`VERIFY_PHONE`, `REVERIFY_PHONE`, `REGISTER_DEVICE`): not a login of this account, or the proof wasn't accepted. **Throw the `onboarding` token away and keep the current session**, which still works; show the same sentence. Never carry on to the phone step from here.
+6. `GET /v1/ramp` again. If `emailConfirmed` is still false, the provider gave no verified email: "We couldn't confirm your email. Contact support." Don't loop.
+
+**R2.** The same request, plus `phone`; one side, `crypto` or `fiat`, as before.
+
+```json
+{ "direction": "OFF_RAMP", "blockchain": "BASE", "fiat": { "amount": "1269" }, "phone": "+254712345678" }
+// → data
+{ "quoteId": "0193…", "direction": "OFF_RAMP", "network": "MAINNET", "blockchain": "BASE",
+  "pay":     { "unit": "USDC", "amountMinor": "10000000", "amount": "10" },
+  "receive": { "unit": "KES",  "amountMinor": "126900",   "amount": "1269" },
+  "rate": "126.9",                                                              // receive ÷ pay: after every fee
+  "worth":       { "unit": "KES", "amountMinor": "126900", "amount": "1269" },   // the same as receive
+  "fee":         { "unit": "KES", "amountMinor": "0", "amount": "0" },           // Circaso takes nothing
+  "providerFee": { "unit": "KES", "amountMinor": "0", "amount": "0" },
+  "route": "PARTNER", "partnerName": "Fonbnk",
+  "partnerFees": [ { "unit": "KES",  "amountMinor": "1300",   "amount": "13" },
+                   { "unit": "USDC", "amountMinor": "100000", "amount": "0.1" } ],
+  "expiresAt": "2026-12-31T09:15:00Z" }
+```
+
+- Show it **before** the person confirms: **You send 10 USDC · You receive KES 1,269 · 1 USDC = KES 126.90 after fees · Fees included: KES 13 and 0.1 USDC**. Each entry of `partnerFees` is its own line, in its own unit. **Never add them to `pay`, take them from `receive`, convert one into the other or sum them**: they are inside the price already. An empty list: "Fees are included in this price."
+- `pay × rate = receive` always holds. `rate` is rounded (at most 6 decimals) for showing: never compute an amount from it.
+- The price holds until `expiresAt`, a minute at most. Ask again when it runs out.
+- `route` and `partnerName` are on every quote; `MERCHANT` and null for a merchant's, with `partnerFees` empty.
+
+**R7.** The same request and answer. The answer is `AWAITING_TRANSFER` with `deposit`; the order also has `route`, `partnerName` and `partnerFees`, and `merchantName` is "Circaso": show `partnerName` instead. **Pay by `deposit.expiresAt`**, 3 to 15 minutes away. The same quote again returns the same order and never makes a second one. R7 can take some seconds: keep the same `Idempotency-Key` on a retry.
+
+**W17 and W4** are as for any sale: the order id as W4's `Idempotency-Key`, `rampOrderId` on **both**, exactly `deposit.amountMinor` to `deposit.address` on `deposit.blockchain` from the person's own wallet, no wallet fee. The difference: a merchant refunds a wrong payment, a partner might not, so **the wallet refuses anything that isn't exactly the order's payment with `wallet.ramp_order_mismatch` (409)**, before anything is signed. It also answers this once the order no longer waits: past `deposit.expiresAt`, cancelled, already paid. Nothing has left the wallet. Read the order (R4) and show its state. **Never leave out `rampOrderId` to get past it**, and never let the person copy the deposit address to pay it another way. Sign the challenge right away.
+
+**States** (frame `ramp` / `order.updated`, unchanged):
+
+| State | Means | Show |
+| --- | --- | --- |
+| `CREATING` (new) | The order is being set up with the partner. Seldom seen: R7 usually answers with what follows | "Preparing your order…" No address, no Send, no Cancel |
+| `AWAITING_TRANSFER` | The partner waits for the USDC | `deposit`, a countdown to `deposit.expiresAt`, Send, Cancel (R6) |
+| `FUNDED` | The USDC left the wallet and is confirmed on chain; the partner is being told | "Sending your M-Pesa payment…" Promise no time |
+| `PAYING_OUT` | The partner has the USDC and is paying | The same. It can take longer than a merchant's; after some minutes add "This is taking longer than usual. We'll tell you when it's done." |
+| `COMPLETED` | The partner says the shillings were paid. The only state that means paid | "KES 1,269 sent to your M-Pesa." `receipt` may be null: leave its line out |
+| `REFUNDING` | The partner couldn't pay and is returning the USDC | "We couldn't pay you out. Your USDC is being sent back." |
+| `REFUNDED` | The partner says it was returned; `txHash` is that transaction when known | "Your USDC was sent back." Don't state an amount: the partner may keep a network fee |
+| `EXPIRED` | Nothing was sent in time | "This sale timed out. Nothing left your wallet." New quote |
+| `CANCELLED` | Cancelled before sending | Nothing to say |
+| `FAILED` (new for a sale) | The order never became payable, and no address was shown | "We couldn't start this sale. Nothing left your wallet." New quote |
+| `REVIEW` | Something doesn't add up after money may have moved; a person at Circaso is checking with the partner | "We're checking this sale with the payment company. We'll tell you as soon as we know. You don't need to do anything." Support button. **Don't promise that the USDC comes back by itself, and never offer to send again or to cancel** |
+
+**`EXPIRED` and `CANCELLED` can still move** on this route: USDC signed at the last second may land afterwards. The order then goes to `FUNDED` or `REVIEW`. So keep applying frames to a finished order, and re-read it (R4) when it is opened. `COMPLETED`, `REFUNDED` and `FAILED` are final.
+
+**`failureReason`** (word it, never show it; treat one you don't know by the state alone): `price_changed` (`FAILED`: the partner didn't keep the price), `not_started` (`FAILED`: the partner didn't make the order, or what it made couldn't be checked), `never_funded` (`EXPIRED`), `cancelled` (`CANCELLED`), `sent_after_expiry`, `transfer_mismatch`, `confirm_unresolved`, `deposit_invalid`, `partner_mismatch` (all `REVIEW`: the sentence above for each).
+
+**Cancel (R6)** works while `AWAITING_TRANSFER`, until a W4 for the order has been submitted; then `ramp.order_not_cancellable`. If the person cancels after signing, the payment may still land and the order carries on.
+
+**Orders list (R5)** has both routes together, newest first, with the same `cursor`. `openOrderId` on R1 covers both.
+
+**Errors**, beside those of "Selling USDC for M-Pesa" (which keep their meaning; `ramp.no_merchant_available`, `ramp.payout_fee_unavailable` and `ramp.pricing_unavailable` don't happen here):
+
+| Code | When | What the app does |
+| --- | --- | --- |
+| `ramp.consent_required` (403) | R7 before agreeing, or after the wording changed | R10, then ask for a new price |
+| `ramp.consent_outdated` (409) | R10 `POST` with an older version | `GET` R10 and show it again |
+| `ramp.email_unconfirmed` (403) | R7 without a verified email | "Confirm your email to continue" |
+| `ramp.phone_unsupported` (400) | R2, R7: not a Kenyan Safaricom number, or `phone` missing on R2 | "Cashing out works with Safaricom M-Pesa numbers only." |
+| `ramp.phone_not_yours` (400) | R2 too, on this route | Use the profile's number |
+| `ramp.limit_exceeded` (400) | R2, R7: outside the partner's live limits | Show the server's `message`, which has the limits now; read R1 again |
+| `ramp.price_changed` (409) | R7: the partner didn't keep the price | "The price changed. Here's the new one." R2 again. Nothing was taken |
+| `ramp.partner_unavailable` (502) | R2, R7: the partner can't be reached or can't take this now | "Cashing out isn't available right now. Nothing left your wallet." After R7, read R1: open `openOrderId` if there is one, otherwise start from a new quote |
+| `ramp.quote_expired` (409) | R7 after `expiresAt` | R2 again |
+| `ramp.offramp_unavailable` (409) | Closed to this person meanwhile | Read R1 again |
+| `wallet.ramp_order_mismatch` (409) | W4, W17: not exactly the order's payment, or the order no longer waits | Read the order (R4) and show its state. Never retry without `rampOrderId` |
+
+**Trying it without real money.** A server on a developer's own machine can offer a partner that pays nobody (`route: "PARTNER"`, `partnerName` "Test partner", network `TESTNET`, `BASE-SEPOLIA`). What happens is chosen by **the last two digits of the whole shillings received** (type the amount in shillings):
+
+| Shillings end in | What happens after the USDC is sent |
+| --- | --- |
+| `01` | Slow: stays `PAYING_OUT` for about two minutes, then `COMPLETED` |
+| `02` | Refunded: `REFUNDING`, then `REFUNDED` |
+| `03` | The partner's order runs out before it sees the USDC: `REVIEW` with `sent_after_expiry` |
+| anything else | `PAYING_OUT`, then `COMPLETED` within about half a minute, with a `receipt` |
+
+Not sending at all gives `EXPIRED`. The dev server never offers it.
 
 ### Group wallets (Spaces phase 2)
 
