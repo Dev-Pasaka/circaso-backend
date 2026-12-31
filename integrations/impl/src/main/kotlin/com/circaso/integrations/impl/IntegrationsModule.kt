@@ -83,6 +83,8 @@ import com.circaso.integrations.impl.dev.FakeTextToSpeech
 import com.circaso.integrations.impl.dev.FakeTreasury
 import com.circaso.integrations.impl.dev.FakeVisionModel
 import com.circaso.integrations.impl.dev.FakeWebSearch
+import com.circaso.integrations.impl.dev.LocalPaymentPartner
+import com.circaso.integrations.impl.dev.LocalTransfers
 import com.circaso.integrations.impl.dev.LogCallMedia
 import com.circaso.integrations.impl.dev.LogCollections
 import com.circaso.integrations.impl.dev.LogCryptoPrices
@@ -128,6 +130,7 @@ import com.circaso.integrations.impl.workersai.WorkersAiLiveTranscription
 import com.circaso.integrations.impl.workersai.WorkersAiSpeechToText
 import com.circaso.integrations.impl.workersai.WorkersAiTextToSpeech
 import com.circaso.integrations.impl.workersai.WorkersAiVisionModel
+import com.circaso.shared.Asset
 import com.circaso.shared.Network
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
@@ -332,11 +335,18 @@ fun integrationsModule(config: Config, secrets: Secrets) =
                     autoCompleteSetup = autoCompleteSetup,
                     current = chainsOn(network),
                 )
+
+            // Payments that confirm by themselves: on a developer's machine, and never in real money.
+            fun localOn(network: Network) =
+                LocalTransfers(notifications = { getOrNull<CustodyNotifications>() })
+                    .takeIf { config.environment.isLocal && network == Network.TESTNET }
+
+            fun logOn(network: Network) = LogCustody(fakeOn(network, true), localOn(network))
             pick(
                 "custody",
                 providers =
                     mapOf(
-                        "log" to { NetworkCustody(Network.entries.associateWith { LogCustody(fakeOn(it, true)) }) },
+                        "log" to { NetworkCustody(Network.entries.associateWith { logOn(it) }) },
                         "fake" to { NetworkCustody(Network.entries.associateWith { fakeOn(it, false) }) },
                         "circle" to { NetworkCustody(get<CircleAccounts>().custodies) },
                     ),
@@ -433,9 +443,18 @@ fun integrationsModule(config: Config, secrets: Secrets) =
         }
         // Payment partners: companies that take a person's USDC and pay shillings out. Which are used, and in what order,
         // is a setting staff change, so every one is bound at once. Without its keys a partner is unavailable and the
-        // server starts all the same.
+        // server starts all the same. `local` pays nobody, so it is offered on a developer's machine only.
         single<PaymentPartners> {
-            OfferedPartners(mapOf(FonbnkPartner.NAME to FonbnkPartner(fonbnkClient(secrets, get()))))
+            val koin = this
+            OfferedPartners(
+                real = mapOf(FonbnkPartner.NAME to FonbnkPartner(fonbnkClient(secrets, get()))),
+                local =
+                    if (config.environment.isLocal) {
+                        mapOf(LocalPaymentPartner.NAME to LocalPaymentPartner(contractOf = koin::usdcContract))
+                    } else {
+                        emptyMap()
+                    },
+            )
         }
         // Fonbnk's callback is always served; with no secret it refuses everything.
         single<WebhookVendor>(named("fonbnk.webhook")) {
@@ -688,11 +707,23 @@ class OfferedKyc(
 }
 
 /** The payment partners a server offers ([PaymentPartners]), by name. Tests build one with a partner of their own. */
-class OfferedPartners(private val partners: Map<String, PaymentPartner>) : PaymentPartners {
-    override val names: List<String> = partners.keys.toList()
+class OfferedPartners(
+    private val real: Map<String, PaymentPartner>,
+    private val local: Map<String, PaymentPartner> = emptyMap(),
+) : PaymentPartners {
+    override val names: List<String> = real.keys.toList() + local.keys
 
-    override fun named(name: String): PaymentPartner? = partners[name]
+    override fun named(name: String): PaymentPartner? = real[name] ?: local[name]
 }
+
+/** Our USDC on [blockchain]: from the wallet's settings once it has read them, from the built-in ones until then. */
+private fun Scope.usdcContract(network: Network, blockchain: String): String? =
+    (getOrNull<CustodySetups>()?.current(network) ?: get<CustodySeeds>().seed(network))
+        .supported
+        .find(blockchain)
+        ?.assets
+        ?.firstOrNull { it.symbol == Asset.USDC.symbol }
+        ?.tokenAddress
 
 /** Null, and so unavailable, without `FONBNK_CLIENT_ID` and a `FONBNK_API_SECRET` that can be read. */
 private fun fonbnkClient(secrets: Secrets, clients: HttpClients): FonbnkClient? {

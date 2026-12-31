@@ -794,9 +794,69 @@ class IntegrationsModuleTest {
             )
         for (secrets in incomplete) {
             val partners = koin(secrets).get<PaymentPartners>()
-            assertEquals(listOf("fonbnk"), partners.names)
+            assertEquals(listOf("fonbnk", "local"), partners.names)
             assertFalse(partners.named("fonbnk")!!.isAvailable(Network.MAINNET), "${secrets.keys}")
             assertNull(partners.named("nope"))
+            stopKoin()
+        }
+    }
+
+    @Test
+    fun `log custody pays by itself on a developer's testnet only`() =
+        runTest {
+            val environments =
+                Environment.entries.associateWith { environment ->
+                    val koin =
+                        startKoin {
+                            modules(
+                                integrationsModule(MapConfig(emptyMap(), environment = environment), noSecrets),
+                                module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                            )
+                        }.koin
+                    val custody = koin.get<StablecoinCustody>() as NetworkCustody
+                    val held =
+                        Network.entries.associateWith { network ->
+                            val on = custody.on(network)!!
+                            on.createUser("u-1")
+                            on.createWallet("u-1", UUID.randomUUID())
+                            val wallet = (on.wallets("u-1") as Resource.Success).data.single()
+                            val balances = on.balances("u-1", wallet.walletId, wallet.blockchain) as Resource.Success
+                            balances.data
+                                .first { it.asset.symbol == "USDC" }
+                                .amountMinor
+                                .toLong()
+                        }
+                    stopKoin()
+                    held
+                }
+            val local = environments.getValue(Environment.LOCAL)
+            assertEquals(1_000_000_000L to 0L, local[Network.TESTNET] to local[Network.MAINNET])
+            for (server in listOf(Environment.STAGING, Environment.PRODUCTION)) {
+                assertTrue(environments.getValue(server).values.all { it == 0L }, "$server")
+            }
+        }
+
+    @Test
+    fun `the partner that pays nobody is offered on a developer's machine only`() {
+        assertTrue(koin(emptyMap()).get<PaymentPartners>().named("local")!!.isAvailable(Network.TESTNET))
+        stopKoin()
+        for (environment in listOf(Environment.STAGING, Environment.PRODUCTION)) {
+            val server =
+                startKoin {
+                    modules(
+                        integrationsModule(
+                            // Settings can't bring it back: only the environment decides.
+                            MapConfig(mapOf("integrations.payments.provider" to "local"), environment = environment),
+                            object : Secrets {
+                                override fun get(name: String): String? = null
+                            },
+                        ),
+                        module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                    )
+                }.koin
+            val partners = server.get<PaymentPartners>()
+            assertEquals(listOf("fonbnk"), partners.names, "$environment")
+            assertNull(partners.named("local"), "$environment")
             stopKoin()
         }
     }
