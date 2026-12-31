@@ -15,6 +15,7 @@ import com.circaso.identity.domain.models.RegisterDeviceCommand
 import com.circaso.identity.domain.models.RegisteredDevice
 import com.circaso.identity.domain.models.ReleaseCommand
 import com.circaso.identity.domain.models.StartPhoneCommand
+import com.circaso.identity.domain.models.SupportRecovery
 import com.circaso.identity.domain.models.VerifyCarrierCommand
 import com.circaso.identity.domain.models.VerifyCodeCommand
 import com.circaso.identity.domain.repositories.AccountRepository
@@ -23,13 +24,19 @@ import com.circaso.identity.domain.usecases.ApplyIdentityVerification
 import com.circaso.identity.domain.usecases.GetRecoveryCase
 import com.circaso.identity.domain.usecases.SuspendAccount
 import com.circaso.identity.domain.usecases.UnsuspendAccount
+import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import com.circaso.shared.Uuid7
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -269,6 +276,12 @@ class EndedSignInTest {
                 0,
                 count("SELECT count(*) FROM identity.security_log WHERE type = 'PHONE_RELEASE_REQUESTED'"),
             )
+
+            // The refusal gave back the one request per 7 days, so signing in again is enough to ask.
+            val fresh = onboarding("baraka", Phone())
+            val provenAgain = startCode(fresh, number)
+            h.verifyCode(VerifyCodeCommand(fresh, provenAgain, h.sms.lastCode()))
+            assertTrue(h.release(ReleaseCommand(fresh, provenAgain, confirmAbandon = true)) is Resource.Success)
         }
 
     @Test
@@ -360,6 +373,59 @@ class EndedSignInTest {
             assertEquals(0, sweep())
         }
 
+    /**
+     * The gap between what the clean-up's pick sees and the rows it locks. A row policy holds the pick, its snapshot
+     * taken, until the case is committed (written without the requester's lock, which I15 takes just before). The pick
+     * then still chooses the requester, and only the delete's own look at the cases saves them.
+     */
+    @Test
+    fun `a case committed after the clean-up picked its rows and before it locked them spares the requester`() =
+        TestPostgres.superuser { gate ->
+            runBlocking<Unit> {
+                val target = verifiedAccount("amina", number)
+                val requester = onboarding("baraka", Phone())
+                gate.run("SELECT pg_advisory_lock($GATE)")
+                try {
+                    gate.run(HOLD_ACCOUNT_READS)
+                    val swept = async(Dispatchers.Default) { sweep() }
+                    withTimeout(20_000) { while (!gate.hasWaiter()) delay(20) }
+                    pg.store.commit(Changes(recoveries = listOf(caseFor(target, "baraka"))))
+                    gate.run("SELECT pg_advisory_unlock($GATE)")
+
+                    assertEquals(0, swept.await())
+                } finally {
+                    gate.run("SELECT pg_advisory_unlock_all()")
+                    gate.run(RELEASE_ACCOUNT_READS)
+                }
+                assertNotNull(pg.accounts.find(requester.userId))
+            }
+        }
+
+    private fun Connection.run(sql: String) = createStatement().use { it.execute(sql) }
+
+    private fun Connection.hasWaiter(): Boolean =
+        createStatement().use { statement ->
+            statement
+                .executeQuery("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                .use { it.next() }
+        }
+
+    private fun caseFor(target: UserId, newSubject: String) =
+        SupportRecovery(
+            userId = target,
+            requestId = Uuid7.generate(),
+            status = RecoveryStatus.RECEIVED,
+            contactEmail = "new@example.com",
+            note = null,
+            idCheck = null,
+            selfieMatch = null,
+            agentId = null,
+            noticeSentAt = null,
+            relinkAfter = null,
+            newProvider = SocialProvider.GOOGLE,
+            newSubject = newSubject,
+        )
+
     @Test
     fun `no case is opened for a requester a clean-up deleted first`() =
         runBlocking<Unit> {
@@ -375,5 +441,28 @@ class EndedSignInTest {
     private suspend fun move(requestId: UUID, status: RecoveryStatus) {
         val case = pg.recoveries.find(requestId)!!
         pg.store.commit(Changes(recoveries = listOf(case.copy(status = status))))
+    }
+
+    private companion object {
+        /** The advisory lock the test holds to keep reads of `accounts` waiting. */
+        const val GATE = 4_207
+
+        /** Forced, since identity's role owns the table and would otherwise skip the policy. */
+        val HOLD_ACCOUNT_READS =
+            """
+            CREATE FUNCTION identity.test_gate() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+            BEGIN PERFORM pg_advisory_xact_lock_shared($GATE); RETURN true; END $$;
+            CREATE POLICY test_gate ON identity.accounts USING (identity.test_gate());
+            ALTER TABLE identity.accounts ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE identity.accounts FORCE ROW LEVEL SECURITY;
+            """.trimIndent()
+
+        val RELEASE_ACCOUNT_READS =
+            """
+            ALTER TABLE identity.accounts NO FORCE ROW LEVEL SECURITY;
+            ALTER TABLE identity.accounts DISABLE ROW LEVEL SECURITY;
+            DROP POLICY IF EXISTS test_gate ON identity.accounts;
+            DROP FUNCTION IF EXISTS identity.test_gate();
+            """.trimIndent()
     }
 }

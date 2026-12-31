@@ -311,6 +311,7 @@ class MemoryCache : IdentityCache {
     val hints = ConcurrentHashMap<UserId, Hints>()
     val locked = ConcurrentHashMap.newKeySet<UserId>()
     val releases = ConcurrentHashMap<String, PhoneRelease>()
+    private val releaseTurns = ConcurrentHashMap<String, String>()
     private val counters = ConcurrentHashMap<String, Long>()
 
     private fun count(key: String) = counters.merge(key, 1L, Long::plus)!!
@@ -400,17 +401,44 @@ class MemoryCache : IdentityCache {
 
     override suspend fun countRecoveryRequest(phoneHmac: String) = count("recovery:$phoneHmac")
 
+    /** Stands in for the next save, once: it fails, before or after running the save it is given. */
+    var nextReleaseSave: (suspend (save: () -> Unit) -> Unit)? = null
+
+    /** The next read of a release, or the next answer to a claim of the 7-day limit, fails, once. */
+    var nextReleaseReadFails = false
+    var nextReleaseClaimAnswerLost = false
+
     override suspend fun savePhoneRelease(phoneHmac: String, release: PhoneRelease) {
-        releases[phoneHmac] = release
+        val save = { releases[phoneHmac] = release }
+        val instead = nextReleaseSave ?: return save()
+        nextReleaseSave = null
+        instead(save)
     }
 
-    override suspend fun phoneRelease(phoneHmac: String) = releases[phoneHmac]
+    override suspend fun phoneRelease(phoneHmac: String): PhoneRelease? {
+        if (nextReleaseReadFails) {
+            nextReleaseReadFails = false
+            error("Redis is down")
+        }
+        return releases[phoneHmac]
+    }
 
     override suspend fun cancelPhoneRelease(phoneHmac: String) {
         releases.remove(phoneHmac)
     }
 
-    override suspend fun countPhoneRelease(phoneHmac: String) = counters.putIfAbsent("release:$phoneHmac", 1L) == null
+    override suspend fun takeReleaseTurn(phoneHmac: String, turn: String): Boolean {
+        val claimed = releaseTurns.putIfAbsent(phoneHmac, turn) == null
+        if (nextReleaseClaimAnswerLost) {
+            nextReleaseClaimAnswerLost = false
+            error("Redis didn't answer")
+        }
+        return claimed
+    }
+
+    override suspend fun giveBackReleaseTurn(phoneHmac: String, turn: String) {
+        releaseTurns.remove(phoneHmac, turn)
+    }
 
     override suspend fun countVaultOpening(userId: UserId) = count("vault-open:$userId")
 

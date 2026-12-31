@@ -263,6 +263,8 @@ At that moment `PhoneOwnership` asks again whether the account is still abandone
 - **Before the transaction:** every `DeletionGuard`, as for I14. The wallet refuses while the holder's wallets, or a group wallet they sign for, hold money, and when Circle can't answer. The release is then read again and must be the same one, because asking Circle can take seconds in which the owner may sign in. After a refusal by the wallet the release stays, so the requester can verify again later within its 14 days.
 - **Under the holder's lock:** the account still holds the number; it is a person's; it is `ACTIVE`, `PENDING_PHONE` or `DELETED` (never `SUSPENDED`, `BLOCKED` or `RECOVERY_PENDING`); it isn't `VERIFIED` and ramp reported no change of its verification since the notice began; staff didn't give it back from a suspension since then (`UNSUSPENDED` in `security_log`); and none of its sessions, ended or not, was opened or refreshed since then (`sessions.rotated_at`; the notice began 7 days before `releaseAt`).
 
+**A request that fails doesn't use up the 7 days** (2026-12-31). I16 takes the number's one request per 7 days, writes the log line, then saves the release in Redis. If it ends without a release (refused under the lock, PostgreSQL or Redis failing, cancelled), it gives its own request back, so the person can ask again at once. A save that failed may still have reached Redis: the release is looked for and removed first, since its holder was never told. When Redis can't answer that either, the request stays used. The log line of a failed attempt can stay.
+
 **The holder keeps the account by using it.** A refresh or a completed sign-in is a session row, checked as above. A sign-in with the holder's Google or Apple login also deletes the release from Redis as it starts, because on a new phone it stops at "verify your number" and opens no session; it does so for every status but `DELETED`, even when the sign-in is then refused. There is no route to cancel a release (open question in decisions.md).
 
 I16 doesn't refuse an account that is in use or holds money: that would tell whoever holds the SIM so. An account its owner had already deleted gives up the number and keeps its `delete_after`.
@@ -473,7 +475,7 @@ Refresh tokens have the form `rt_<sessionId>.<secret>`, so a refresh reads one r
 | `idn:otp-rate:phone:{phoneHmac}` / `idn:otp-rate:device:{deviceId}` | counter | 10 min / 24 h | 3 codes per number per 10 min, 10 per device per day |
 | `idn:revoked:{sessionId}` | `1` | 15 min | Gateway deny-list for access tokens of a revoked session |
 | `idn:phone-release:{phoneHmac}` | holder, requester, `releaseAt` | 14 days | Phone release: the 7-day notice, then 7 days to verify the number again; deleted when the holder signs in (I2) |
-| `idn:phone-release-rate:{phoneHmac}` | `1` | 7 days | One release request per number per 7 days |
+| `idn:phone-release-rate:{phoneHmac}` | a random value of the request that took it | 7 days | One release request per number per 7 days; the request deletes it again, and only its own, when it ends without a saved release |
 | `idn:vault-open:{userId}` | counter | 1 h from the first opening | V2: at most 5 PIN Vault openings per account per hour |
 
 ## Events published

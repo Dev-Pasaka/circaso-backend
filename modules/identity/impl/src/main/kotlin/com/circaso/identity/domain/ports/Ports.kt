@@ -129,7 +129,14 @@ interface IdentityCache {
     /** Calls off the release of a number, if one was asked for; the limit of one request per 7 days stays counted. */
     suspend fun cancelPhoneRelease(phoneHmac: String)
 
-    suspend fun countPhoneRelease(phoneHmac: String): Boolean
+    /**
+     * Takes the number's one release request per 7 days for [turn], a value only this request knows; false when
+     * another request has it.
+     */
+    suspend fun takeReleaseTurn(phoneHmac: String, turn: String): Boolean
+
+    /** Gives the request back if it is still [turn]'s; another request's stays taken. */
+    suspend fun giveBackReleaseTurn(phoneHmac: String, turn: String)
 
     /** Counts one PIN Vault opening in the account's hour-long window; how many it holds, this one included. */
     suspend fun countVaultOpening(userId: UserId): Long

@@ -16,11 +16,14 @@ import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.identity.domain.support.IdentityConfig
 import com.circaso.identity.domain.support.isCurrentFor
+import com.circaso.identity.domain.support.randomToken
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
 import com.circaso.shared.UserId
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.time.Clock
 import java.time.Instant
 
@@ -63,17 +66,10 @@ class RequestPhoneRelease(
         ) {
             return Resource.error(IdentityError.ReleaseNotAllowed)
         }
-        if (!cache.countPhoneRelease(
-                otp.phoneHmac,
-            )
-        ) {
-            return Resource.error(SharedError.RateLimited(config.phoneReleaseNotice.seconds))
-        }
-
-        val logged = logRequest(command.principal, owner.userId)
-        if (logged is Resource.Error) return logged
         val releaseAt = clock.instant().plus(config.phoneReleaseNotice)
-        cache.savePhoneRelease(otp.phoneHmac, PhoneRelease(owner.userId, userId, releaseAt.toEpochMilli()))
+        val release = PhoneRelease(owner.userId, userId, releaseAt.toEpochMilli())
+        val opened = open(otp.phoneHmac, release, command.principal)
+        if (opened is Resource.Error) return opened
         cache.deleteOtp(command.verificationId)
         providers
             .links(
@@ -81,6 +77,50 @@ class RequestPhoneRelease(
             ).firstNotNullOfOrNull { it.email }
             ?.let { email.send(it, Email.RecoveryStarted) }
         return Resource.success(releaseAt)
+    }
+
+    /**
+     * Takes the number's one request per 7 days, then logs and saves the [release]. A request that ends without a
+     * release, refused, failed or cancelled, gives its turn back, or the person would wait 7 days for nothing.
+     */
+    private suspend fun open(
+        phoneHmac: String,
+        release: PhoneRelease,
+        principal: Principal,
+    ): Resource<Unit> {
+        val turn = randomToken(16)
+        var saved = false
+        try {
+            if (!cache.takeReleaseTurn(phoneHmac, turn)) {
+                return Resource.error(SharedError.RateLimited(config.phoneReleaseNotice.seconds))
+            }
+            val logged = logRequest(principal, release.ownerUserId)
+            if (logged is Resource.Error) return logged
+            cache.savePhoneRelease(phoneHmac, release)
+            saved = true
+            return logged
+        } finally {
+            if (!saved) undo(phoneHmac, release, turn)
+        }
+    }
+
+    /**
+     * On the way out of a refusal or a failure: never throws over it, and runs even when cancelled. A save that failed
+     * may still have reached Redis, so the release is looked for, and taken back if it is this request's: its holder
+     * was never told. Redis runs our commands in the order they were sent, so the answer counts for that save. The
+     * turn goes last: when Redis can't answer, whether there is a release is unknown and the turn stays taken.
+     */
+    private suspend fun undo(
+        phoneHmac: String,
+        release: PhoneRelease,
+        turn: String,
+    ) {
+        withContext(NonCancellable) {
+            runCatching {
+                if (cache.phoneRelease(phoneHmac) == release) cache.cancelPhoneRelease(phoneHmac)
+                cache.giveBackReleaseTurn(phoneHmac, turn)
+            }
+        }
     }
 
     /**

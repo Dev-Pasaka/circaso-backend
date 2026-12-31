@@ -390,7 +390,7 @@ On failure `status` is `false`, `data` is `null`, and `code` is a stable string 
 | Answer | Do |
 | --- | --- |
 | `401` `auth.token_invalid` / `auth.token_missing` | Refresh once (section 5), retry the call once. If refresh fails, sign out locally. |
-| `401` `identity.session_revoked` | The session ended (signed out elsewhere, replaced by a new phone, suspended). Also possible during sign-up or on a new phone, with an `onboarding` token. Clear tokens, show sign-in. |
+| `401` `identity.session_revoked` | The session ended (signed out elsewhere, replaced by a new phone, suspended). Also possible during sign-up or on a new phone, with an `onboarding` token. Clear tokens, show sign-in. After signing in, send the request again with a **new** `Idempotency-Key`: the old key replays this `401` for 24 hours. |
 | `403` `auth.scope_insufficient` | A bug in the app: the wrong token for this route. |
 | `426` `request.client_outdated` | Force-update screen. |
 | `429` `request.rate_limited` | Wait `Retry-After` seconds; show the wait, do not loop. |
