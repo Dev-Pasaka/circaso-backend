@@ -82,6 +82,10 @@ internal data class PayoutLookupReply(
     @SerialName("ResultCode") val resultCode: String? = null,
     @SerialName("ResultDesc") val resultDesc: String? = null,
     @SerialName("TransactionReceipt") val transactionReceipt: String? = null,
+    /** M-Pesa layout (FinoQ's status lookup): what the query itself answered; logged, never read as the payout's. */
+    @SerialName("ResponseCode") val responseCode: String? = null,
+    @SerialName("ErrorCode") val mpesaErrorCode: String? = null,
+    @SerialName("ErrorMessage") val mpesaErrorMessage: String? = null,
     val data: PayoutLookupReply? = null,
     val response: PayoutLookupReply? = null,
     val transaction: PayoutLookupReply? = null,
