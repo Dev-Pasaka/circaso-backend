@@ -80,18 +80,23 @@ interface ProviderRepository {
     suspend fun claim(link: ProviderLink): Boolean
 
     /**
-     * After a sign-in with a login that is already linked: records whether the provider verified [email], but only if
-     * it is the email stored for that login (whatever its case). A sign-in with another email says nothing about the
-     * stored one, so nothing changes. Best effort, outside any transaction: a failure is logged and never thrown,
-     * because this flag must not stop anyone from signing in, and the next sign-in records it again.
+     * After a sign-in with a login that is already linked, found by its [subject] and never by its email: what the
+     * provider says of [email] now. The stored email again (whatever its case) refreshes only whether it is
+     * [verified]. Another one replaces the stored email if it is [verified] and changes nothing if it isn't. The
+     * account, the login and when it was linked stay as they are.
+     *
+     * Best effort: a failure is logged and never thrown, because it must not stop anyone from signing in, and the next
+     * sign-in records it again. Call it outside `Transactor.run`, so that it is a transaction of its own: inside
+     * another one, a refused statement would abort that one too, although nothing was thrown.
      */
-    suspend fun recordEmailVerified(
+    suspend fun recordSignInEmail(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
     )
 
+    /** The earliest linked first, so that whoever takes the first one keeps getting the same login. */
     suspend fun links(userId: UserId): List<ProviderLink>
 }
 

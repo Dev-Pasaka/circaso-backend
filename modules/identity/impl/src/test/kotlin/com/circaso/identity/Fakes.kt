@@ -183,7 +183,7 @@ class MemoryStore :
         val owner = ownerOf(link.provider, link.subject)
         if (owner != null && owner != link.userId) return false
         if (owner != null) {
-            link.email?.let { recordEmailVerified(link.provider, link.subject, it, link.emailVerified) }
+            link.email?.let { recordSignInEmail(link.provider, link.subject, it, link.emailVerified) }
             return true
         }
         links.removeAll { it.userId == link.userId && it.provider == link.provider }
@@ -191,14 +191,18 @@ class MemoryStore :
         return true
     }
 
-    override suspend fun recordEmailVerified(
+    override suspend fun recordSignInEmail(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
     ) = links.replaceAll {
-        val same = it.provider == provider && it.subject == subject && it.email.equals(email, ignoreCase = true)
-        if (same) it.copy(emailVerified = verified) else it
+        when {
+            it.provider != provider || it.subject != subject -> it
+            it.email.equals(email, ignoreCase = true) -> it.copy(emailVerified = verified)
+            verified -> it.copy(email = email, emailVerified = true)
+            else -> it
+        }
     }
 
     override suspend fun links(userId: UserId) = links.filter { it.userId == userId }

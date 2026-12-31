@@ -7,14 +7,18 @@ import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.UserId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
 import org.jetbrains.exposed.v1.r2dbc.insertIgnore
 import org.jetbrains.exposed.v1.r2dbc.select
@@ -54,18 +58,17 @@ class ProviderRepositoryImpl(private val database: Database) : ProviderRepositor
         }
 
     /**
-     * Why the insert wrote nothing: the login is already this account's (only whether its
-     * email is verified may have changed), another account's (lost),
-     * or this account already has another login of the same provider, which the new one replaces. A replacement is
-     * true only when it wrote the row; it is false when another account's claim for the login won the unique index
-     * (which leaves the transaction unusable: the caller answers from `Transactor.attempt`) or when the row it was to
-     * replace is gone.
+     * Why the insert wrote nothing: the login is already this account's (only its email may have changed, as after a
+     * sign-in), another account's (lost), or this account already has another login of the same provider, which the new
+     * one replaces. A replacement is true only when it wrote the row; it is false when another account's claim for the
+     * login won the unique index (which leaves the transaction unusable: the caller answers from `Transactor.attempt`)
+     * or when the row it was to replace is gone.
      */
     internal suspend fun afterConflict(link: ProviderLink): Boolean {
         val owner = ownerOf(link.provider, link.subject)
         if (owner != null && owner != link.userId) return false
         if (owner != null) {
-            link.email?.let { updateEmailVerified(link.provider, link.subject, it, link.emailVerified) }
+            link.email?.let { updateEmail(link.provider, link.subject, it, link.emailVerified) }
             return true
         }
         // TODO(decision: whether I12 may replace an account's other Google or Apple login, or must refuse it)
@@ -90,32 +93,45 @@ class ProviderRepositoryImpl(private val database: Database) : ProviderRepositor
         return replaced == 1
     }
 
-    override suspend fun recordEmailVerified(
+    override suspend fun recordSignInEmail(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
     ) {
         try {
-            updateEmailVerified(provider, subject, email, verified)
-        } catch (e: DatabaseException) {
-            log.warn("Whether a sign-in email is verified was not recorded: SQLSTATE {}", e.sqlState)
+            updateEmail(provider, subject, email, verified)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Any failure, a pool with no free connection included; the class only, which can't carry an email.
+            log.warn("a sign-in's email was not recorded: error={}", e::class.simpleName)
         }
     }
 
-    /** One conditional update, so it can't mark an email that replaced the one the provider spoke of. */
-    private suspend fun updateEmailVerified(
+    /**
+     * Conditional updates, so nothing is decided on an email read earlier: a verified email that isn't the stored one
+     * replaces it, and then the flag is set only where the stored email is the one the provider spoke of.
+     */
+    private suspend fun updateEmail(
         provider: SocialProvider,
         subject: String,
-        email: String,
+        newEmail: String,
         verified: Boolean,
     ) {
-        database.tx("providers.email-verified") {
+        val isLogin = (ProviderLinksTable.provider eq provider.name) and (ProviderLinksTable.subject eq subject)
+        val storedEmail = ProviderLinksTable.email.lowerCase()
+        database.tx("providers.sign-in-email") {
+            if (verified) {
+                ProviderLinksTable.update({
+                    isLogin and (ProviderLinksTable.email.isNull() or (storedEmail neq newEmail.lowercase()))
+                }) {
+                    it[email] = newEmail
+                    it[emailVerified] = true
+                }
+            }
             ProviderLinksTable.update({
-                (ProviderLinksTable.provider eq provider.name) and
-                    (ProviderLinksTable.subject eq subject) and
-                    (ProviderLinksTable.email.lowerCase() eq email.lowercase()) and
-                    (ProviderLinksTable.emailVerified neq verified)
+                isLogin and (storedEmail eq newEmail.lowercase()) and (ProviderLinksTable.emailVerified neq verified)
             }) {
                 it[emailVerified] = verified
             }
@@ -127,6 +143,7 @@ class ProviderRepositoryImpl(private val database: Database) : ProviderRepositor
             ProviderLinksTable
                 .selectAll()
                 .where { ProviderLinksTable.userId eq userId.value }
+                .orderBy(ProviderLinksTable.linkedAt to SortOrder.ASC, ProviderLinksTable.provider to SortOrder.ASC)
                 .map { it.toProviderLink() }
                 .toList()
         }

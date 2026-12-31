@@ -84,7 +84,7 @@ class SignInWithProvider(
     private suspend fun findOrCreate(command: SignInCommand, identity: SocialIdentity): Account {
         providers.ownerOf(command.provider, identity.subject)?.let { known ->
             identity.email?.let { email ->
-                providers.recordEmailVerified(command.provider, identity.subject, email, identity.emailVerified)
+                providers.recordSignInEmail(command.provider, identity.subject, email, identity.emailVerified)
             }
             return checkNotNull(accounts.find(known)) { "A login is linked to an account that doesn't exist" }
         }

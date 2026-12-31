@@ -1,33 +1,44 @@
 package com.circaso.identity.data
 
 import com.circaso.identity.Harness
+import com.circaso.identity.IdentityPorts
 import com.circaso.identity.Phone
 import com.circaso.identity.api.SignInEmail
+import com.circaso.identity.data.PostgresIdentity.Companion.count
+import com.circaso.identity.data.repositories.AccountAdminRepositoryImpl
+import com.circaso.identity.data.repositories.ProviderRepositoryImpl
 import com.circaso.identity.di.identityDatabaseSpec
 import com.circaso.identity.domain.models.LinkProviderCommand
 import com.circaso.identity.domain.models.NextStep
+import com.circaso.identity.domain.usecases.FindAccountsByEmail
 import com.circaso.identity.domain.usecases.GetSignInEmail
 import com.circaso.infrastructure.testing.TestPostgres
 import com.circaso.integrations.api.SocialProvider
+import com.circaso.shared.DomainException
 import com.circaso.shared.Resource
+import com.circaso.shared.SharedError
 import com.circaso.shared.UserId
 import kotlinx.coroutines.runBlocking
 import java.sql.Connection
+import java.sql.SQLException
 import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * `provider_links.email_verified` (V12) through the real sign-in on PostgreSQL: it always describes the email stored in
- * its row, and it never changes how a sign-in ends.
+ * The email of a login and `provider_links.email_verified` (V12) through the real sign-in on PostgreSQL: the flag always
+ * describes the stored email, only a verified email replaces it, and neither changes how a sign-in ends.
  */
 class EmailVerifiedTest {
     private val pg = PostgresIdentity()
     private val h = Harness(ports = pg.ports())
     private val phone = Phone()
+    private val admin = AccountAdminRepositoryImpl(pg.database)
     private val getSignInEmail = GetSignInEmail(pg.accounts, pg.providers)
 
     @BeforeTest
@@ -47,6 +58,8 @@ class EmailVerifiedTest {
 
     private suspend fun emailOf(userId: UserId): String? =
         (getSignInEmail(userId) as Resource.Success<SignInEmail?>).data?.value
+
+    private fun <T> Resource<T>.data(): T = (this as Resource.Success).data
 
     private fun execute(sql: String) =
         TestPostgres.superuser { connection -> connection.createStatement().use { it.execute(sql) } }
@@ -84,41 +97,110 @@ class EmailVerifiedTest {
         }
 
     @Test
-    fun `a sign-in with another email, or none, says nothing about the stored one`() =
+    fun `a different verified email replaces the stored one, and only the email`() =
         runBlocking<Unit> {
             val amina = signUp(verified = false)
-            signInAgain(verified = true, email = "other@example.com")
-            signInAgain(verified = true, email = null)
-            assertNull(emailOf(amina), "still unverified")
+            val before = pg.providers.links(amina).single()
 
-            signInAgain(verified = true)
-            signInAgain(verified = false, email = "other@example.com")
-            signInAgain(verified = false, email = null)
-            assertEquals(STORED, emailOf(amina), "still verified")
-            assertEquals(
-                STORED,
-                pg.providers
-                    .links(amina)
-                    .single()
-                    .email,
-                "a sign-in never changes the stored email",
-            )
+            signInAgain(verified = true, email = CHANGED)
+
+            assertEquals(CHANGED, emailOf(amina))
+            val after = pg.providers.links(amina).single()
+            assertEquals(before.copy(email = CHANGED, emailVerified = true), after)
+            assertEquals(listOf(amina), FindAccountsByEmail(admin)(CHANGED).data(), "staff find the new address")
+            assertEquals(emptyList(), FindAccountsByEmail(admin)(STORED).data(), "and no longer the old one")
+            assertEquals(0, count("SELECT count(*) FROM identity.outbox WHERE payload LIKE '%@example.com%'"))
+            assertEquals(0, count("SELECT count(*) FROM identity.security_log WHERE detail LIKE '%@example.com%'"))
         }
 
     @Test
-    fun `a login without an email is never marked verified`() =
+    fun `a different unverified email, or none, changes nothing`() =
+        runBlocking<Unit> {
+            for (verified in listOf(false, true)) {
+                PostgresIdentity.reset()
+                val amina = signUp(verified = verified)
+                val before = pg.providers.links(amina)
+
+                signInAgain(verified = false, email = CHANGED)
+                signInAgain(verified = false, email = null)
+                signInAgain(verified = true, email = null)
+
+                assertEquals(before, pg.providers.links(amina), "stored as verified = $verified")
+            }
+        }
+
+    @Test
+    fun `an email that differs only in case is the stored one, kept as it is written`() =
+        runBlocking<Unit> {
+            val amina = signUp(verified = true)
+
+            signInAgain(verified = true, email = STORED.uppercase())
+            assertEquals(STORED, emailOf(amina))
+
+            signInAgain(verified = false, email = STORED.uppercase())
+            assertNull(emailOf(amina), "the same address, no longer verified")
+        }
+
+    @Test
+    fun `a login stored without an email takes the first verified one`() =
         runBlocking<Unit> {
             val amina = signUp(verified = true, email = null)
-            signInAgain(verified = true)
-
-            assertNull(emailOf(amina))
-            assertEquals(
-                false,
+            assertFalse(
                 pg.providers
                     .links(amina)
                     .single()
                     .emailVerified,
+                "there is no email to be verified",
             )
+
+            signInAgain(verified = false)
+            assertNull(
+                pg.providers
+                    .links(amina)
+                    .single()
+                    .email,
+            )
+
+            signInAgain(verified = true)
+            assertEquals(STORED, emailOf(amina))
+        }
+
+    @Test
+    fun `an Apple relay address replaces a real one, and the logins keep their order`() =
+        runBlocking<Unit> {
+            val amina = signUp(verified = false)
+            val principal = h.principalOf(h.signIn("amina", phone, proofFor = phone).session.accessToken)
+            h.social.emailVerified = true
+            h.link(LinkProviderCommand(principal, SocialProvider.APPLE, "dev:apple-1:real@example.com", h.nonce()))
+            assertEquals("real@example.com", emailOf(amina))
+
+            h.signIn("apple-1", phone, proofFor = phone, email = RELAY, provider = SocialProvider.APPLE)
+            assertEquals(RELAY, emailOf(amina))
+
+            signInAgain(verified = true, email = CHANGED)
+            assertEquals(CHANGED, emailOf(amina), "Google was linked first, so its email wins once it is verified")
+            val inOrder = listOf(SocialProvider.GOOGLE, SocialProvider.APPLE)
+            assertEquals(inOrder, pg.providers.links(amina).map { it.provider })
+            assertEquals(inOrder, admin.links(setOf(amina)).getValue(amina).map { it.provider })
+        }
+
+    @Test
+    fun `an email another account already has moves no login to another account`() =
+        runBlocking<Unit> {
+            val amina = signUp()
+            val otherPhone = Phone()
+            h.signUp("baraka", otherPhone, "+254712345679", CHANGED)
+            val baraka = pg.providers.ownerOf(SocialProvider.GOOGLE, "baraka")!!
+
+            val again = h.signIn("amina", phone, proofFor = phone, email = CHANGED)
+
+            assertEquals(amina, h.principalOf(again.session.accessToken).userId)
+            val other = h.signIn("baraka", otherPhone, proofFor = otherPhone, email = CHANGED)
+            assertEquals(baraka, h.principalOf(other.session.accessToken).userId)
+            assertEquals(CHANGED, emailOf(amina))
+            assertEquals(CHANGED, emailOf(baraka))
+            assertEquals(setOf(amina, baraka), FindAccountsByEmail(admin)(CHANGED).data().toSet())
+            assertEquals(2, count("SELECT count(*) FROM identity.accounts"))
         }
 
     @Test
@@ -141,10 +223,12 @@ class EmailVerifiedTest {
             assertNull(emailOf(amina), "the old login's flag doesn't stay with the new email")
             link("dev:apple-3:three@example.com", verified = true)
             assertEquals("three@example.com", emailOf(amina))
+            link("dev:apple-3:four@example.com", verified = true)
+            assertEquals("four@example.com", emailOf(amina), "the same login with a new email, as after a sign-in")
         }
 
     @Test
-    fun `a sign-in succeeds even when the flag can't be written`() =
+    fun `a sign-in succeeds even when its email can't be written`() =
         runBlocking<Unit> {
             val amina = signUp(verified = false)
             execute(
@@ -157,14 +241,76 @@ class EmailVerifiedTest {
             )
             try {
                 signInAgain(verified = true)
+                signInAgain(verified = true, email = CHANGED)
             } finally {
                 execute("DROP FUNCTION public.refuse_flag() CASCADE")
             }
 
             assertNull(emailOf(amina), "not recorded")
-            signInAgain(verified = true)
-            assertEquals(STORED, emailOf(amina), "the next sign-in records it")
+            assertEquals(
+                STORED,
+                pg.providers
+                    .links(amina)
+                    .single()
+                    .email,
+            )
+            signInAgain(verified = true, email = CHANGED)
+            assertEquals(CHANGED, emailOf(amina), "the next sign-in records it")
         }
+
+    @Test
+    fun `a sign-in succeeds even when no connection comes free to write its email`() =
+        runBlocking<Unit> {
+            val amina = signUp(verified = false)
+            val fullPool = FullPoolAt("providers.sign-in-email", pg.database)
+            val ports = pg.ports()
+            val starved =
+                Harness(
+                    ports =
+                        IdentityPorts(
+                            ports.transactor,
+                            ports.accounts,
+                            ProviderRepositoryImpl(fullPool),
+                            ports.devices,
+                            ports.sessions,
+                            ports.store,
+                            ports.vaults,
+                            ports.keyBackups,
+                        ),
+                )
+
+            assertEquals(NextStep.DONE, starved.signIn("amina", phone, proofFor = phone, email = CHANGED).next)
+
+            assertEquals(SharedError.ServiceUnavailable, (fullPool.failure as DomainException).error)
+            assertNull(emailOf(amina), "not recorded")
+            signInAgain(verified = true, email = CHANGED)
+            assertEquals(CHANGED, emailOf(amina), "the next sign-in records it")
+        }
+
+    @Test
+    fun `V12 gives up instead of queueing sign-ins behind a long transaction`() {
+        TestPostgres.database(identityDatabaseSpec())
+        TestPostgres.superuser { db ->
+            db.run("DROP SCHEMA IF EXISTS $SCRATCH CASCADE; CREATE SCHEMA $SCRATCH")
+            db.run(script("V1__identity.sql"))
+            db.autoCommit = false
+            db.run("LOCK TABLE $SCRATCH.provider_links IN ACCESS SHARE MODE")
+
+            val refused =
+                assertFailsWith<SQLException> {
+                    TestPostgres.superuser { migrator ->
+                        migrator.autoCommit = false // as Flyway runs each script: in one transaction
+                        migrator.run("SET statement_timeout = '20s'")
+                        migrator.run(script("V12__provider_email_verified.sql"))
+                    }
+                }
+            assertEquals("55P03", refused.sqlState, "lock_not_available")
+
+            db.rollback()
+            db.autoCommit = true
+            db.run("DROP SCHEMA $SCRATCH CASCADE")
+        }
+    }
 
     @Test
     fun `V12 keeps existing rows as they are and counts them as unverified`() {
@@ -205,6 +351,8 @@ class EmailVerifiedTest {
 
     private companion object {
         const val STORED = "amina@example.com"
+        const val CHANGED = "amina.new@example.com"
+        const val RELAY = "x7k2@privaterelay.appleid.com"
         const val SCRATCH = "identity_before_email_verified"
     }
 }

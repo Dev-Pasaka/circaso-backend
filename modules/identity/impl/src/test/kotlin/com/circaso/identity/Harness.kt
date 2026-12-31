@@ -331,6 +331,7 @@ class Harness(
         phone: Phone,
         proofFor: Phone? = null,
         email: String? = "$sub@example.com",
+        provider: SocialProvider = SocialProvider.GOOGLE,
     ): SignInResult {
         val nonce = nonce()
         val proof =
@@ -340,7 +341,7 @@ class Harness(
             }
         val command =
             SignInCommand(
-                SocialProvider.GOOGLE,
+                provider,
                 "dev:$sub:${email.orEmpty()}:Test $sub",
                 nonce,
                 null,
