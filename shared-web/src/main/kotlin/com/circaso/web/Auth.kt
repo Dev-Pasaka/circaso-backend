@@ -22,6 +22,8 @@ data class CallPrincipal(
     val deviceId: DeviceId,
     val sessionId: UUID,
     val scope: Scope,
+    /** The account's session version the token was issued at; identity's onboarding routes compare it. */
+    val sessionVersion: Int = 1,
 )
 
 val CallPrincipalKey = AttributeKey<CallPrincipal>("circaso.principal")

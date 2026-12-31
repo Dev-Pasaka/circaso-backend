@@ -4,6 +4,7 @@ import com.circaso.identity.api.Principal
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.ports.AccessTokenVerifier
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.support.toPrincipal
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
 import kotlinx.coroutines.CoroutineStart
@@ -22,7 +23,7 @@ class VerifyAccessTokenAlongside(private val tokens: AccessTokenVerifier, privat
         work: suspend (Principal) -> T,
     ): Pair<Resource<Principal>, T?> {
         val claims = tokens.verify(accessToken) ?: return Resource.error(SharedError.TokenInvalid) to null
-        val principal = Principal(claims.userId, claims.deviceId, claims.sessionId, claims.scope)
+        val principal = claims.toPrincipal()
         return coroutineScope {
             // UNDISPATCHED: the EXISTS is written to the connection before [work] sends its own commands.
             val revoked = async(start = CoroutineStart.UNDISPATCHED) { cache.isRevoked(claims.sessionId) }

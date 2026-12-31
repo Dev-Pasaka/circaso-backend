@@ -51,7 +51,7 @@ Every token is a JWT that lives 15 minutes. What a token can reach depends on it
 | `agent` | Issued together with the `app` token, shares its session, rotates with it | Only `GET` routes under `/v1/agent/`, for your own data. It is how Asha reads without ever being able to change anything. |
 | `ops` | Never issued to the app | Internal support tools (support accounts, `/v1/ops/…`), and this documentation outside local runs. |
 
-A route that needs a scope your token does not have answers `403` with `auth.scope_insufficient`. A missing or bad token answers `401` with `auth.token_missing` or `auth.token_invalid`. An ended session answers `401` with `identity.session_revoked`: sign in again.
+A route that needs a scope your token does not have answers `403` with `auth.scope_insufficient`. A missing or bad token answers `401` with `auth.token_missing` or `auth.token_invalid`. An ended session, or an `onboarding` token from before the account's sign-ins were ended, answers `401` with `identity.session_revoked`: sign in again.
 
 ## The response envelope
 
@@ -85,7 +85,7 @@ Key the app's text on `code`, never on `message`. `details` carries `retryAfterS
 
 ## Idempotency
 
-Every state-changing request needs an `Idempotency-Key` header holding a fresh UUID. **Use the generator in the bar at the top of this page**: click *Copy* (or the key itself) and paste it into the header; it makes a new one straight away, so you never reuse a key by accident. In code, any UUID v4 will do (`UUID.randomUUID()`, `crypto.randomUUID()`). The first response is kept for 24 hours. If the network drops and the app sends the same request with the same key, it gets the first response again, marked `Idempotent-Replayed: true`, and nothing runs twice. If the first request is still running, the repeat answers `409` with `request.in_progress`. A request without the header answers `400`. Server errors (`5xx`) are not kept, so a retry runs again.
+Every state-changing request needs an `Idempotency-Key` header holding a fresh UUID. **Use the generator in the bar at the top of this page**: click *Copy* (or the key itself) and paste it into the header; it makes a new one straight away, so you never reuse a key by accident. In code, any UUID v4 will do (`UUID.randomUUID()`, `crypto.randomUUID()`). The first response is kept for 24 hours. If the network drops and the app sends the same request with the same key, it gets the first response again, marked `Idempotent-Replayed: true`, and nothing runs twice. If the first request is still running, the repeat answers `409` with `request.in_progress`. A request without the header answers `400`. Server errors (`5xx`) are not kept, so a retry runs again. Other errors are: after `identity.session_revoked` and a new sign-in, send the request with a new key, because the old one replays the `401` for 24 hours.
 
 ## Rate limits
 

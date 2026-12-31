@@ -34,7 +34,10 @@ interface AccountAdminRepository {
         verifiedOnly: Boolean = false,
     ): List<Account>
 
-    /** Unfinished sign-ups (`PENDING_PHONE`) started before [createdBefore] (`accounts_pending_idx`). */
+    /**
+     * Unfinished sign-ups (`PENDING_PHONE`) started before [createdBefore] that a clean-up would delete, so without
+     * those that have an open recovery case (`accounts_pending_idx`).
+     */
     suspend fun pendingCount(createdBefore: Instant): Long
 
     /** Every phone the account registered, newest first. */

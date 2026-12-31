@@ -3,6 +3,7 @@ package com.circaso.identity.data
 import com.circaso.identity.MemoryCache
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.AccountStatusChanged
+import com.circaso.identity.api.Principal
 import com.circaso.identity.api.SessionId
 import com.circaso.identity.data.PostgresIdentity.Companion.count
 import com.circaso.identity.data.security.KeyedPhoneProtection
@@ -79,6 +80,10 @@ class PhoneTakeOverTest {
             clock,
         )
 
+    /** The requester's own onboarding token, which proved the SIM. */
+    private fun tokenOf(account: Account) =
+        Principal(account.userId, DeviceId.new(), SessionId.new(), Scope.ONBOARDING, account.sessionVersion)
+
     /**
      * An active, unverified account holding the number, with a session last refreshed at [lastUsed] (before the notice
      * began, unless a test says otherwise), and a pending one that asked for it.
@@ -118,13 +123,14 @@ class PhoneTakeOverTest {
         runBlocking<Unit> {
             val (holderId, requester, sessionId) = abandonedAndRequester()
 
-            val result = ownership().confirm(requester, number, DeviceId.new())
+            val result = ownership().confirm(requester, number, tokenOf(requester))
 
             assertTrue(result is Resource.Success)
             assertEquals(requester.userId, pg.accounts.findByPhone(number)!!.userId)
             val holder = pg.accounts.find(holderId)!!
             assertEquals(AccountStatus.DELETED, holder.status)
             assertNull(holder.phone)
+            assertEquals(2, holder.sessionVersion, "its onboarding tokens are over too")
             val deleteAfter = assertNotNull(holder.deleteAfter)
             assertTrue(Duration.between(now.plus(config.deletionGrace), deleteAfter).abs() < Duration.ofMinutes(1))
             assertEquals(SessionStatus.REVOKED, pg.sessions.find(sessionId)!!.status)
@@ -148,7 +154,7 @@ class PhoneTakeOverTest {
                     override suspend fun claimPhone(account: Account, phone: PhoneNumber) = false
                 }
 
-            val result = ownership(losing).confirm(requester, number, DeviceId.new())
+            val result = ownership(losing).confirm(requester, number, tokenOf(requester))
 
             assertEquals("identity.phone_taken", (result as Resource.Error).error.code)
             val holder = pg.accounts.find(holderId)!!
@@ -183,7 +189,7 @@ class PhoneTakeOverTest {
         runBlocking<Unit> {
             val (holderId, requester, sessionId) = abandonedAndRequester(lastUsed = now.minus(Duration.ofDays(6)))
 
-            val result = ownership().confirm(requester, number, DeviceId.new())
+            val result = ownership().confirm(requester, number, tokenOf(requester))
 
             assertHolderKeepsAccount(result, holderId, sessionId)
         }
@@ -194,7 +200,7 @@ class PhoneTakeOverTest {
             val (holderId, requester, sessionId) = abandonedAndRequester(lastUsed = now.minus(Duration.ofDays(6)))
             assertNotNull(pg.sessions.revoke(sessionId))
 
-            val result = ownership().confirm(requester, number, DeviceId.new())
+            val result = ownership().confirm(requester, number, tokenOf(requester))
 
             assertHolderKeepsAccount(result, holderId, sessionId, session = SessionStatus.REVOKED)
         }
@@ -211,7 +217,7 @@ class PhoneTakeOverTest {
             val (holderId, requester, sessionId) = abandonedAndRequester()
             suspendedThenGivenBack(holderId, now.minus(Duration.ofDays(6)))
 
-            val result = ownership().confirm(requester, number, DeviceId.new())
+            val result = ownership().confirm(requester, number, tokenOf(requester))
 
             assertHolderKeepsAccount(result, holderId, sessionId)
         }
@@ -222,7 +228,7 @@ class PhoneTakeOverTest {
             val (holderId, requester, _) = abandonedAndRequester()
             suspendedThenGivenBack(holderId, now.minus(Duration.ofDays(8)))
 
-            assertTrue(ownership().confirm(requester, number, DeviceId.new()) is Resource.Success)
+            assertTrue(ownership().confirm(requester, number, tokenOf(requester)) is Resource.Success)
 
             assertEquals(AccountStatus.DELETED, pg.accounts.find(holderId)!!.status)
         }
@@ -255,7 +261,7 @@ class PhoneTakeOverTest {
             val verification = async(Dispatchers.Default) { apply(holderId, true, now, now) }
             verificationHoldsLock.await()
             val takeOver =
-                async(Dispatchers.Default) { ownership(takingOver).confirm(requester, number, DeviceId.new()) }
+                async(Dispatchers.Default) { ownership(takingOver).confirm(requester, number, tokenOf(requester)) }
 
             assertTrue(verification.await() is Resource.Success)
             assertHolderKeepsAccount(takeOver.await(), holderId, sessionId)

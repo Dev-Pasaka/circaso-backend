@@ -3,6 +3,7 @@ package com.circaso.identity
 import com.circaso.identity.api.DeletionGuard
 import com.circaso.identity.api.Principal
 import com.circaso.identity.data.logging.LoggedRefreshLog
+import com.circaso.identity.data.logging.LoggedReleaseLog
 import com.circaso.identity.data.security.EcdsaDeviceKeyVerifier
 import com.circaso.identity.data.security.Ed25519Tokens
 import com.circaso.identity.data.security.KeyedPhoneProtection
@@ -139,12 +140,14 @@ class RecordingSms : SmsGateway {
 class RecordingEmail : EmailGateway {
     val sent = CopyOnWriteArrayList<EmailTemplate>()
     val keys = CopyOnWriteArrayList<String?>()
+    var down = false
 
     override suspend fun send(
         to: String,
         email: Email,
         idempotencyKey: String?,
     ): Resource<EmailReceipt> {
+        if (down) return Resource.error(IntegrationError.Unavailable("email"))
         sent += email.template
         keys += idempotencyKey
         return Resource.success(EmailReceipt("e", "test"))
@@ -326,8 +329,20 @@ class Harness(
         DeletionScheduler(p.transactor, p.accounts, p.sessions, guards, p.store, cache, bus, config, clock)
     val delete = RequestAccountDeletion(p.accounts, deletions)
     val webDelete = RequestWebAccountDeletion(cache, FakeSocial(), p.providers, p.accounts, deletions, clock)
-    val recovery = RequestSupportRecovery(p.accounts, p.providers, p.store, cache, phones, email)
-    val release = RequestPhoneRelease(cache, p.accounts, p.providers, phones, p.store, email, config, clock)
+    val recovery = RequestSupportRecovery(p.transactor, p.accounts, p.providers, p.store, cache, phones, email)
+    val release =
+        RequestPhoneRelease(
+            p.transactor,
+            cache,
+            p.accounts,
+            p.providers,
+            phones,
+            p.store,
+            email,
+            config,
+            clock,
+            LoggedReleaseLog(),
+        )
     val vaultService =
         VaultService(
             GetVaultStatus(p.vaults),

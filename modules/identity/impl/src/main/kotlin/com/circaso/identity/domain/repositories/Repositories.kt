@@ -53,7 +53,8 @@ interface AccountRepository {
     /**
      * Deletes up to [limit] accounts still `PENDING_PHONE` that were created before [createdBefore], with their
      * logins, devices, sessions and security log, in one transaction. Rows another transaction holds are skipped
-     * this time. Returns how many accounts went; their numbers are free again.
+     * this time, and an account whose login an open support case (I15) is waiting to move is spared while the case is
+     * open. Returns how many accounts went; their numbers are free again.
      */
     suspend fun deleteAbandoned(createdBefore: Instant, limit: Int): Int
 

@@ -9,6 +9,7 @@ import com.circaso.identity.domain.ports.VENDOR_CHECKED_CODE
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.support.IdentityConfig
 import com.circaso.identity.domain.support.PhoneOwnership
+import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.identity.domain.support.sha256Hex
 import com.circaso.integrations.api.CodeCheck
 import com.circaso.integrations.api.NoVendorVerification
@@ -32,6 +33,9 @@ class VerifyPhoneCode(
 ) {
     suspend operator fun invoke(command: VerifyCodeCommand): Resource<PhoneVerifiedResult> {
         val userId = command.principal.userId
+        val account = accounts.find(userId) ?: return Resource.error(SharedError.TokenInvalid)
+        if (!command.principal.isCurrentFor(account)) return Resource.error(IdentityError.SessionRevoked)
+        if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
         cache
             .codeLockRemaining(
                 userId,
@@ -83,11 +87,7 @@ class VerifyPhoneCode(
             return Resource.error(IdentityError.CodeInvalid((config.maxCodeAttempts - attempts).toInt()))
         }
 
-        val phone = sealedPhone
-        val account = accounts.find(userId) ?: return Resource.error(SharedError.TokenInvalid)
-        if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
-
-        val result = ownership.confirm(account, phone, command.principal.deviceId)
+        val result = ownership.confirm(account, sealedPhone, command.principal)
         if (result is Resource.Error && result.error == IdentityError.PhoneTaken) {
             cache.markOtpProven(command.verificationId) // the SIM is proven; the number is still another account's
         } else {
