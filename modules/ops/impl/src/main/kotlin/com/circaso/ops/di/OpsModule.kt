@@ -31,6 +31,7 @@ import com.circaso.ops.domain.usecases.BlockRampUser
 import com.circaso.ops.domain.usecases.ChangeFeeRule
 import com.circaso.ops.domain.usecases.ChangeLimitRule
 import com.circaso.ops.domain.usecases.ChangeTicketStatus
+import com.circaso.ops.domain.usecases.CheckPaymentPartner
 import com.circaso.ops.domain.usecases.CountPendingSignUps
 import com.circaso.ops.domain.usecases.CreateFeeRule
 import com.circaso.ops.domain.usecases.CreateLimitRule
@@ -47,6 +48,8 @@ import com.circaso.ops.domain.usecases.GetEmailTemplateId
 import com.circaso.ops.domain.usecases.GetFeeWallets
 import com.circaso.ops.domain.usecases.GetFinanceReport
 import com.circaso.ops.domain.usecases.GetGroup
+import com.circaso.ops.domain.usecases.GetPaymentPreviewAccess
+import com.circaso.ops.domain.usecases.GetPaymentSettings
 import com.circaso.ops.domain.usecases.GetRampBlocks
 import com.circaso.ops.domain.usecases.GetRampEngineSettings
 import com.circaso.ops.domain.usecases.GetRampMerchantOrders
@@ -98,6 +101,7 @@ import com.circaso.ops.domain.usecases.ResetRampUserVerification
 import com.circaso.ops.domain.usecases.ResolveRampOrder
 import com.circaso.ops.domain.usecases.SearchUsers
 import com.circaso.ops.domain.usecases.SetEmailTemplate
+import com.circaso.ops.domain.usecases.SetPaymentPreviewAccess
 import com.circaso.ops.domain.usecases.SetRampMerchantTier
 import com.circaso.ops.domain.usecases.SetRampPreviewAccess
 import com.circaso.ops.domain.usecases.SetUserNetworkAccess
@@ -108,6 +112,7 @@ import com.circaso.ops.domain.usecases.UnblockRampUser
 import com.circaso.ops.domain.usecases.UnlockRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.UnsuspendUser
 import com.circaso.ops.domain.usecases.UpdateFeeBounds
+import com.circaso.ops.domain.usecases.UpdatePaymentSettings
 import com.circaso.ops.domain.usecases.UpdateRampEngineSettings
 import com.circaso.ops.domain.usecases.UpdateRampPricing
 import com.circaso.ops.domain.usecases.UpdateRampSecuritySettings
@@ -128,6 +133,7 @@ import com.circaso.ops.presentation.controllers.groupController
 import com.circaso.ops.presentation.controllers.meController
 import com.circaso.ops.presentation.controllers.moneyController
 import com.circaso.ops.presentation.controllers.networkController
+import com.circaso.ops.presentation.controllers.paymentsController
 import com.circaso.ops.presentation.controllers.rampController
 import com.circaso.ops.presentation.controllers.rampEngineController
 import com.circaso.ops.presentation.controllers.rampRatesController
@@ -147,6 +153,7 @@ import com.circaso.ops.presentation.services.GroupService
 import com.circaso.ops.presentation.services.MeService
 import com.circaso.ops.presentation.services.MoneyService
 import com.circaso.ops.presentation.services.NetworkService
+import com.circaso.ops.presentation.services.PaymentsService
 import com.circaso.ops.presentation.services.RampEngineService
 import com.circaso.ops.presentation.services.RampRatesService
 import com.circaso.ops.presentation.services.RampSecurityService
@@ -380,6 +387,13 @@ fun opsModule(config: Config): Module =
         single { GetRampSecuritySettings(get()) }
         single { UpdateRampSecuritySettings(get(), get()) }
         single { RampSecurityService(get(), get(), get(), get()) }
+        // Payments for staff (decision 2026-12-31), through payments:api's PaymentsAdmin
+        single { GetPaymentSettings(get()) }
+        single { UpdatePaymentSettings(get(), get()) }
+        single { GetPaymentPreviewAccess(get()) }
+        single { SetPaymentPreviewAccess(get(), get(), get()) }
+        single { CheckPaymentPartner(get()) }
+        single { PaymentsService(get(), get(), get(), get(), get()) }
         single<StaffDirectory> { StaffDirectoryImpl(get()) }
         single<OpsRouteContributor>(named("ops.routes")) {
             val me = get<MeService>()
@@ -401,6 +415,7 @@ fun opsModule(config: Config): Module =
             val rampEngine = get<RampEngineService>()
             val rampRates = get<RampRatesService>()
             val rampSecurity = get<RampSecurityService>()
+            val payments = get<PaymentsService>()
             val emailTemplates = get<EmailTemplateService>()
             OpsRouteContributor { root ->
                 // `?network=MAINNET|TESTNET` narrows any money read to one network; without it, both (2026-11-18).
@@ -423,6 +438,7 @@ fun opsModule(config: Config): Module =
                     route.rampEngineController(rampEngine, settings, clock)
                     route.rampRatesController(rampRates)
                     route.rampSecurityController(rampSecurity)
+                    route.paymentsController(payments)
                     route.emailTemplateController(emailTemplates)
                 }
             }

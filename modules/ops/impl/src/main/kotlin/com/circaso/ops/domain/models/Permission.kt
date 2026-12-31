@@ -68,6 +68,12 @@ enum class Permission(val wire: String, val roles: Set<StaffRole>) {
      */
     RAMP_MANAGE("ramp.manage", setOf(ADMIN)),
 
+    /** Payments' settings and preview list, and what a payment partner offers right now (2026-12-31). */
+    PAYMENTS_READ("payments.read", setOf(ADMIN, FINANCE)),
+
+    /** Switching payments on or off, choosing their partners, and changing the preview list (2026-12-31). */
+    PAYMENTS_MANAGE("payments.manage", setOf(ADMIN)),
+
     /** Reading which provider template each email is sent with (2026-11-22). */
     EMAIL_TEMPLATES_READ("email_templates.read", setOf(ADMIN, FINANCE)),
 

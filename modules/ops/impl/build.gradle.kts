@@ -14,6 +14,7 @@ dependencies {
     implementation(project(":modules:assistant:api"))
     implementation(project(":modules:calls:api"))
     implementation(project(":modules:ramp:api"))
+    implementation(project(":modules:payments:api"))
     implementation(project(":integrations:api"))
     implementation(libs.ktor.server.core)
     implementation(libs.koin.core)
