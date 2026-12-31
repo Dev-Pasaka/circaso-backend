@@ -5,8 +5,10 @@ import com.circaso.infrastructure.impl.logging.kv
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.client.request.HttpRequestBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import org.slf4j.LoggerFactory
 import java.time.Clock
@@ -20,6 +22,9 @@ private val log = LoggerFactory.getLogger("com.circaso.infrastructure.impl.http.
  * doesn't pile up waiting requests. When the time is up one probe call goes through: success closes the
  * circuit, failure opens it again. A failure is an exception, a timeout or a 5xx answer; a caller that goes away
  * before the answer says nothing about the vendor, and leaves the next call to be the probe.
+ *
+ * Each call holds the [Pass] it was let through with until it settles it, once, however it ends. Only the probe's own
+ * pass ends the probe by failing: a slow call from before the circuit opened can't, so a second probe never starts.
  */
 class CircuitBreaker(
     val vendor: String,
@@ -29,26 +34,29 @@ class CircuitBreaker(
 ) {
     private var failures = 0
     private var openedAt: Instant? = null
-    private var probing = false
+    private var probe: Pass? = null
+
+    /** One call let through; compared by identity. */
+    class Pass internal constructor()
 
     @get:Synchronized
     val isOpen: Boolean get() = openedAt != null
 
-    /** Lets a call through or throws. True when the call is the probe, for [onAbandoned]. */
+    /** Lets a call through or throws. */
     @Synchronized
-    fun beforeCall(): Boolean {
-        val opened = openedAt ?: return false
-        if (clock.instant().isBefore(opened.plus(openFor)) || probing) throw CircuitOpenException(vendor)
-        probing = true
-        return true
+    fun beforeCall(): Pass {
+        val opened = openedAt ?: return Pass()
+        if (clock.instant().isBefore(opened.plus(openFor)) || probe != null) throw CircuitOpenException(vendor)
+        return Pass().also { probe = it }
     }
 
     /** The call ended without an answer or a failure: a probe gives its turn back, or the circuit would never close. */
     @Synchronized
-    fun onAbandoned(isProbe: Boolean) {
-        if (isProbe) probing = false
+    fun onAbandoned(pass: Pass) {
+        if (pass === probe) probe = null
     }
 
+    /** Any answer closes the circuit, a slow one from before it opened too: the vendor is there. */
     @Synchronized
     fun onSuccess() {
         if (openedAt !=
@@ -58,15 +66,15 @@ class CircuitBreaker(
         }
         failures = 0
         openedAt = null
-        probing = false
+        probe = null
     }
 
     @Synchronized
-    fun onFailure() {
+    fun onFailure(pass: Pass) {
         failures++
-        if (probing || (openedAt == null && failures >= threshold)) {
+        if (pass === probe || (openedAt == null && failures >= threshold)) {
             openedAt = clock.instant()
-            probing = false
+            probe = null
             log.error(
                 "circuit opened",
                 kv("kind", "http"),
@@ -86,25 +94,44 @@ class CircuitBreakerConfig {
 /**
  * Wraps each attempt, so when retries are installed around it every failed attempt counts. A WebSocket upgrade is left
  * out: a live socket is opened once per conversation, and its failures say little about the vendor's HTTP API.
+ *
+ * An attempt whose request has already ended is neither sent nor counted. `HttpTimeout` is around the retries and
+ * limits them all together, so its time can run out while the next attempt waits its turn.
  */
 val CircuitBreakerPlugin =
     createClientPlugin("CircuitBreaker", ::CircuitBreakerConfig) {
         val breaker = pluginConfig.breaker
         on(Send) { request ->
             if (request.isWebSocketUpgrade()) return@on proceed(request)
-            val isProbe = breaker.beforeCall()
+            request.executionContext.ensureActive()
+            val pass = breaker.beforeCall()
             try {
                 val call = proceed(request)
-                if (call.response.status.value >= 500) breaker.onFailure() else breaker.onSuccess()
+                if (call.response.status.value >= 500) breaker.onFailure(pass) else breaker.onSuccess()
                 call
-            } catch (e: CancellationException) {
-                if (isRequestTimeout(e)) breaker.onFailure() else breaker.onAbandoned(isProbe)
-                throw e
             } catch (e: Exception) {
-                breaker.onFailure()
+                val cancellation = e as? CancellationException ?: request.cancellation()
+                val isFailure = cancellation == null || isRequestTimeout(cancellation)
+                if (isFailure) breaker.onFailure(pass) else breaker.onAbandoned(pass)
+                throw cancellation ?: e
+            } catch (e: Throwable) {
+                breaker.onAbandoned(pass) // an Error is ours, and says nothing about the vendor
                 throw e
             }
         }
+    }
+
+/**
+ * Why this request was given up, or null while it is wanted. Giving it up closes the connection, so an answer that was
+ * half read fails as a plain [java.io.IOException], which hides the timeout or the caller's leaving behind it.
+ */
+private suspend fun HttpRequestBuilder.cancellation(): CancellationException? =
+    try {
+        currentCoroutineContext().ensureActive() // a caller that leaves is seen here first
+        executionContext.ensureActive()
+        null
+    } catch (e: CancellationException) {
+        e
     }
 
 /**

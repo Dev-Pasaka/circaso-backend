@@ -152,6 +152,23 @@ class FonbnkOrdersTest {
         }
 
     @Test
+    fun `an order created without a usable deposit address is accepted, with a warning that has no figures`() =
+        runTest {
+            suspend fun logsOfCreate(order: String) =
+                samples.logsOf {
+                    val reply = samples.partner { json(samples.created(order)) }.createOrder(main, samples.newOrder())
+                    assertIs<PartnerReply.Accepted<PartnerOrder>>(reply)
+                }
+            val warning = "created without a usable deposit address: order=${samples.ORDER_ID}"
+            for (order in listOf(samples.order(address = "0x12dd"), samples.order(transferType = "redirect"))) {
+                val logs = logsOfCreate(order)
+                assertTrue(warning in logs, logs)
+                for (hidden in listOf("0x12dd", "4.012345", "500")) assertFalse(hidden in logs, logs)
+            }
+            assertFalse(warning in logsOfCreate(samples.order()))
+        }
+
+    @Test
     fun `confirm and cancel name the order, and answer what it has become`() =
         runTest {
             val clients = FakeHttpClients { json(samples.order(status = "deposit_validating")) }
