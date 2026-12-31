@@ -83,10 +83,12 @@ internal object Rail {
         )
 }
 
-/** A USDC figure, or null when it doesn't fit six decimals exactly: a rounded one would be a wrong deposit. */
-internal fun usdcOrNull(value: BigDecimal): Money? =
-    runCatching { Money(value.setScale(Asset.USDC.decimals, RoundingMode.UNNECESSARY).unscaledValue(), Asset.USDC) }
-        .getOrNull()
+/**
+ * A USDC figure, or null when it doesn't fit six decimals exactly: a rounded one would be a wrong deposit. Only a limit,
+ * which is never paid, gives a [rounding].
+ */
+internal fun usdcOrNull(value: BigDecimal, rounding: RoundingMode = RoundingMode.UNNECESSARY): Money? =
+    runCatching { Money(value.setScale(Asset.USDC.decimals, rounding).unscaledValue(), Asset.USDC) }.getOrNull()
 
 /** Shillings to the cent. What a person receives is rounded [RoundingMode.DOWN], so it is never promised too high. */
 internal fun shillingsOrNull(value: BigDecimal, rounding: RoundingMode = RoundingMode.DOWN): FiatAmount? =
@@ -199,16 +201,16 @@ private fun <C> carriersOf(text: String, carrier: KSerializer<C>): List<C>? =
 // ---- Limits --------------------------------------------------------------------------------------------------------
 
 /**
- * The limits of a supported route. The shilling bounds are rounded inwards to the cent, so an amount inside ours is
- * inside Fonbnk's too.
+ * The limits of a supported route. The bounds of both sides are rounded inwards, so an amount inside ours is inside
+ * Fonbnk's too. That can leave a minimum above its maximum: see [isCrossed].
  */
 internal fun limitsOf(reply: LimitsReply): PartnerLimits? {
     val pay = reply.deposit ?: return null
     val receive = reply.payout ?: return null
     val limits =
         PartnerLimits(
-            payMin = pay.min?.let(::usdcOrNull) ?: return null,
-            payMax = pay.max?.let(::usdcOrNull) ?: return null,
+            payMin = pay.min?.let { usdcOrNull(it, RoundingMode.UP) } ?: return null,
+            payMax = pay.max?.let { usdcOrNull(it, RoundingMode.DOWN) } ?: return null,
             receiveMin = receive.min?.let { shillingsOrNull(it, RoundingMode.UP) } ?: return null,
             receiveMax = receive.max?.let { shillingsOrNull(it) } ?: return null,
             receiveStep =
@@ -217,12 +219,15 @@ internal fun limitsOf(reply: LimitsReply): PartnerLimits? {
                     else -> shillingsOrNull(step, RoundingMode.UNNECESSARY) ?: return null
                 },
         )
-    val isPayRange = !limits.payMin.isNegative && !limits.payMax.isZero && limits.payMin <= limits.payMax
-    val isReceiveRange =
-        limits.receiveMin.amountMinor >= 0 && limits.receiveMax.amountMinor > 0 &&
-            limits.receiveMin.amountMinor <= limits.receiveMax.amountMinor
+    val isPayRange = pay.min.signum() >= 0 && pay.max.signum() > 0
+    val isReceiveRange = receive.min.signum() >= 0 && receive.max.signum() > 0
     return limits.takeIf { isPayRange && isReceiveRange }
 }
+
+/** Whether no amount at all fits on one of the sides, so there is nothing to offer. */
+internal fun isCrossed(limits: PartnerLimits): Boolean =
+    limits.payMin > limits.payMax || limits.payMax.isZero ||
+        limits.receiveMin.amountMinor > limits.receiveMax.amountMinor || limits.receiveMax.amountMinor == 0L
 
 /** What received amounts must be a multiple of: Fonbnk's step, or whole shillings where it takes no decimals. */
 private fun stepOf(leg: LegLimits): BigDecimal? {

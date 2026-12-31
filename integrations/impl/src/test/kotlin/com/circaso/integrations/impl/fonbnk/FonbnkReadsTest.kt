@@ -152,6 +152,38 @@ class FonbnkReadsTest {
         }
 
     @Test
+    fun `USDC bounds with more than six decimals round inwards, and exact ones stay as they are`() =
+        runTest {
+            suspend fun of(deposit: String) =
+                answering(samples.limits(deposit = deposit)).limits(main, samples.route).value()
+
+            val rounded = of("""{"min":0.8412340001,"max":480.1234569999}""")
+            assertEquals(Money(841_235, Asset.USDC), rounded.payMin, "up")
+            assertEquals(Money(480_123_456, Asset.USDC), rounded.payMax, "down")
+            val exact = of("""{"min":0.841234,"max":480.123456000}""")
+            assertEquals(Money(841_234, Asset.USDC), exact.payMin)
+            assertEquals(Money(480_123_456, Asset.USDC), exact.payMax)
+            val one = of("""{"min":0.9999991,"max":1.0000009}""")
+            assertEquals(one.payMin, one.payMax, "a single amount is still a range")
+        }
+
+    @Test
+    fun `limits that no amount fits, once rounded or as sent, close the route`() =
+        runTest {
+            val bodies =
+                listOf(
+                    samples.limits(deposit = """{"min":1.0000001,"max":1.0000009}"""),
+                    samples.limits(deposit = """{"min":0,"max":0.0000009}"""),
+                    samples.limits(deposit = """{"min":10,"max":1}"""),
+                    samples.limits(payout = """{"min":100.001,"max":100.009}"""),
+                )
+            for (body in bodies) {
+                val reason = answering(body).limits(main, samples.route).reason()
+                assertEquals(PartnerRefusal.ROUTE_UNAVAILABLE, reason, body)
+            }
+        }
+
+    @Test
     fun `an unsupported route is a refusal whatever its figures say`() =
         runTest {
             val template = """{"deposit":{"min":0,"max":0},"payout":{"min":0,"max":0},"supported":false%s}"""
@@ -173,8 +205,7 @@ class FonbnkReadsTest {
             val bodies =
                 listOf(
                     """{"supported":true}""",
-                    samples.limits(deposit = """{"min":0.1234567,"max":10}"""),
-                    samples.limits(deposit = """{"min":10,"max":1}"""),
+                    samples.limits(deposit = """{"min":-1,"max":10}"""),
                     samples.limits(deposit = """{"min":0,"max":0}"""),
                     samples.limits(payout = """{"min":100}"""),
                     samples.limits(payout = """{"min":100,"max":1e999999999}"""),

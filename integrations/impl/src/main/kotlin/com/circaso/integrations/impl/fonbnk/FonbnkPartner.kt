@@ -62,9 +62,16 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
             when {
                 reply == null -> null
                 !reply.supported -> unsupported(reply.unsupportedReason?.errorCode)
-                else -> limitsOf(reply)?.let { Resource.success(it) }
+                else -> limitsOf(reply)?.let(::offered)
             }
         }
+    }
+
+    /** Limits that no amount fits are a closed route, not limits. */
+    private fun offered(limits: PartnerLimits): Resource<PartnerLimits> {
+        if (!isCrossed(limits)) return Resource.success(limits)
+        log.warn("fonbnk route closed: limits=crossed")
+        return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
     }
 
     override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> {
