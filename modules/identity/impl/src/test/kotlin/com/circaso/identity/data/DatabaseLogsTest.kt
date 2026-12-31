@@ -11,6 +11,7 @@ import com.circaso.identity.domain.models.Account
 import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.usecases.GetSignInEmail
@@ -119,19 +120,21 @@ class DatabaseLogsTest {
         }
 
     /** A refused row: PostgreSQL's own error quotes it, email included, so this is the likeliest leak. */
-    private suspend fun refusedReplacement(pg: PostgresIdentity) {
+    private suspend fun refusedReplacement(pg: PostgresIdentity, userId: UserId) {
         val constraint = "provider_links_test_check"
         execute(
             "ALTER TABLE identity.provider_links ADD CONSTRAINT $constraint " +
                 "CHECK (email <> 'log-marker-7391-refused@example.com')",
         )
         try {
-            pg.providers.recordSignInEmail(SocialProvider.GOOGLE, "g-log", "log-marker-7391-refused@example.com", true)
+            pg.providers.replaceEmail(userId, change("log-marker-7391-refused@example.com"))
         } finally {
             execute("ALTER TABLE identity.provider_links DROP CONSTRAINT $constraint")
         }
         assertTrue(captured.list.toList().any { "email was not recorded" in it.text() }, "the write was refused")
     }
+
+    private fun change(email: String) = SignInEmailChange(SocialProvider.GOOGLE, "g-log", email)
 
     private fun execute(sql: String) =
         TestPostgres.superuser { connection -> connection.createStatement().use { it.execute(sql) } }
@@ -156,10 +159,12 @@ class DatabaseLogsTest {
                 )
             }
 
-            pg.providers.recordSignInEmail(SocialProvider.GOOGLE, "g-log", email, false)
-            pg.providers.recordSignInEmail(SocialProvider.GOOGLE, "g-log", "log-marker-7391-new@example.com", true)
-            pg.providers.recordSignInEmail(SocialProvider.GOOGLE, "g-log", email, true)
-            refusedReplacement(pg)
+            pg.providers.refreshEmailVerified(SocialProvider.GOOGLE, "g-log", email, false)
+            pg.providers.refreshEmailVerified(SocialProvider.GOOGLE, "g-log", "log-marker-7391-new@example.com", true)
+            pg.providers.replaceEmail(account.userId, change("log-marker-7391-new@example.com"))
+            pg.providers.replaceEmail(account.userId, change(email))
+            refusedReplacement(pg, account.userId)
+            root().info("changing to {}", change(email))
 
             val answer = GetSignInEmail(pg.accounts, pg.providers)(account.userId)
             root().info("handed out {}", answer)

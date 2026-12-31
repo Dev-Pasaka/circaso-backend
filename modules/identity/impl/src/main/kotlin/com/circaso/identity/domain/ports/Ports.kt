@@ -1,6 +1,7 @@
 package com.circaso.identity.domain.ports
 
 import com.circaso.identity.api.SessionId
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.shared.DeviceId
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Scope
@@ -118,6 +119,16 @@ interface IdentityCache {
     )
 
     suspend fun hints(userId: UserId): Hints?
+
+    /**
+     * A new email a sign-in brought (I2), kept for the I6 that completes that very sign-in: [onboarding] is the session
+     * id of the `onboarding` token it was given, and the email expires with that token. Best effort, like
+     * [takeEmailChange]: a failure is logged, never thrown.
+     */
+    suspend fun saveEmailChange(onboarding: SessionId, change: SignInEmailChange)
+
+    /** Reads and deletes it; null when the sign-in brought none, it expired, or it couldn't be read. */
+    suspend fun takeEmailChange(onboarding: SessionId): SignInEmailChange?
 
     // I15 rate limit and I16 release notice
     suspend fun countRecoveryRequest(phoneHmac: String): Long

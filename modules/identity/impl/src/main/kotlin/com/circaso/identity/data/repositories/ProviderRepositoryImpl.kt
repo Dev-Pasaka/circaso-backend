@@ -2,6 +2,7 @@ package com.circaso.identity.data.repositories
 
 import com.circaso.identity.data.tables.ProviderLinksTable
 import com.circaso.identity.domain.models.ProviderLink
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.DatabaseException
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -58,17 +60,17 @@ class ProviderRepositoryImpl(private val database: Database) : ProviderRepositor
         }
 
     /**
-     * Why the insert wrote nothing: the login is already this account's (only its email may have changed, as after a
-     * sign-in), another account's (lost), or this account already has another login of the same provider, which the new
-     * one replaces. A replacement is true only when it wrote the row; it is false when another account's claim for the
-     * login won the unique index (which leaves the transaction unusable: the caller answers from `Transactor.attempt`)
-     * or when the row it was to replace is gone.
+     * Why the insert wrote nothing: the login is already this account's (only its email may have changed), another
+     * account's (lost), or this account already has another login of the same provider, which the new one replaces. A
+     * replacement is true only when it wrote the row; it is false when another account's claim for the login won the
+     * unique index (which leaves the transaction unusable: the caller answers from `Transactor.attempt`) or when the
+     * row it was to replace is gone.
      */
     internal suspend fun afterConflict(link: ProviderLink): Boolean {
         val owner = ownerOf(link.provider, link.subject)
         if (owner != null && owner != link.userId) return false
         if (owner != null) {
-            link.email?.let { updateEmail(link.provider, link.subject, it, link.emailVerified) }
+            link.email?.let { relinked(link, it) }
             return true
         }
         // TODO(decision: whether I12 may replace an account's other Google or Apple login, or must refuse it)
@@ -93,48 +95,84 @@ class ProviderRepositoryImpl(private val database: Database) : ProviderRepositor
         return replaced == 1
     }
 
-    override suspend fun recordSignInEmail(
+    /** I12 linked a login the account already has. That needs an app session, so its email is stored at once. */
+    private suspend fun relinked(link: ProviderLink, email: String) {
+        database.tx("providers.relink") {
+            updateFlag(link.provider, link.subject, email, link.emailVerified)
+            if (link.emailVerified) updateEmail(link.userId, SignInEmailChange(link.provider, link.subject, email))
+        }
+    }
+
+    override suspend fun refreshEmailVerified(
+        provider: SocialProvider,
+        subject: String,
+        email: String,
+        verified: Boolean,
+    ): Boolean =
+        bestEffort(otherwise = false) {
+            database.tx("providers.refresh-email") {
+                updateFlag(provider, subject, email, verified)
+                verified && isAnotherEmail(provider, subject, email)
+            }
+        }
+
+    override suspend fun replaceEmail(userId: UserId, change: SignInEmailChange) =
+        bestEffort(otherwise = Unit) {
+            database.tx("providers.replace-email") { updateEmail(userId, change) }
+        }
+
+    /** Any failure, a pool with no free connection included, is logged by its class, which can't carry an email. */
+    private suspend fun <T> bestEffort(otherwise: T, write: suspend () -> T): T =
+        try {
+            write()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("a sign-in's email was not recorded: error={}", e::class.simpleName)
+            otherwise
+        }
+
+    private fun isLogin(provider: SocialProvider, subject: String): Op<Boolean> =
+        (ProviderLinksTable.provider eq provider.name) and (ProviderLinksTable.subject eq subject)
+
+    private fun isAnother(email: String): Op<Boolean> =
+        ProviderLinksTable.email.isNull() or (ProviderLinksTable.email.lowerCase() neq email.lowercase())
+
+    private suspend fun isAnotherEmail(
+        provider: SocialProvider,
+        subject: String,
+        email: String,
+    ): Boolean =
+        ProviderLinksTable
+            .select(ProviderLinksTable.userId)
+            .where { isLogin(provider, subject) and isAnother(email) }
+            .toList()
+            .isNotEmpty()
+
+    /** Conditional on the email, so the flag never says something of an email the provider didn't speak of. */
+    private suspend fun updateFlag(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
     ) {
-        try {
-            updateEmail(provider, subject, email, verified)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Any failure, a pool with no free connection included; the class only, which can't carry an email.
-            log.warn("a sign-in's email was not recorded: error={}", e::class.simpleName)
+        ProviderLinksTable.update({
+            isLogin(provider, subject) and
+                (ProviderLinksTable.email.lowerCase() eq email.lowercase()) and
+                (ProviderLinksTable.emailVerified neq verified)
+        }) {
+            it[emailVerified] = verified
         }
     }
 
-    /**
-     * Conditional updates, so nothing is decided on an email read earlier: a verified email that isn't the stored one
-     * replaces it, and then the flag is set only where the stored email is the one the provider spoke of.
-     */
-    private suspend fun updateEmail(
-        provider: SocialProvider,
-        subject: String,
-        newEmail: String,
-        verified: Boolean,
-    ) {
-        val isLogin = (ProviderLinksTable.provider eq provider.name) and (ProviderLinksTable.subject eq subject)
-        val storedEmail = ProviderLinksTable.email.lowerCase()
-        database.tx("providers.sign-in-email") {
-            if (verified) {
-                ProviderLinksTable.update({
-                    isLogin and (ProviderLinksTable.email.isNull() or (storedEmail neq newEmail.lowercase()))
-                }) {
-                    it[email] = newEmail
-                    it[emailVerified] = true
-                }
-            }
-            ProviderLinksTable.update({
-                isLogin and (storedEmail eq newEmail.lowercase()) and (ProviderLinksTable.emailVerified neq verified)
-            }) {
-                it[emailVerified] = verified
-            }
+    private suspend fun updateEmail(userId: UserId, change: SignInEmailChange) {
+        ProviderLinksTable.update({
+            isLogin(change.provider, change.subject) and
+                (ProviderLinksTable.userId eq userId.value) and
+                isAnother(change.email)
+        }) {
+            it[email] = change.email
+            it[emailVerified] = true
         }
     }
 

@@ -1,13 +1,18 @@
 package com.circaso.identity.data.cache
 
 import com.circaso.identity.api.SessionId
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.ports.Hints
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PendingOtp
 import com.circaso.identity.domain.ports.PhoneRelease
 import com.circaso.infrastructure.api.RedisScope
+import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.DeviceId
 import com.circaso.shared.UserId
+import kotlinx.coroutines.CancellationException
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import java.time.Duration
 
 /** Identity's Redis keys (`idn:` prefix, set by the scope); every key has an expiry. */
@@ -119,6 +124,39 @@ class RedisIdentityCache(private val redis: RedisScope) : IdentityCache {
         return Hints(h["displayName"]?.takeIf { it.isNotEmpty() }, h["avatarUrl"]?.takeIf { it.isNotEmpty() })
     }
 
+    override suspend fun saveEmailChange(onboarding: SessionId, change: SignInEmailChange) =
+        bestEffort(otherwise = Unit) {
+            redis.hashSet(
+                "sign-in-email:$onboarding",
+                mapOf("provider" to change.provider.name, "subject" to change.subject, "email" to change.email),
+                ONBOARDING_TTL,
+            )
+        }
+
+    override suspend fun takeEmailChange(onboarding: SessionId): SignInEmailChange? =
+        bestEffort(otherwise = null) {
+            val h = redis.hashTake("sign-in-email:$onboarding")
+            val provider = SocialProvider.entries.firstOrNull { it.name == h["provider"] }
+            val subject = h["subject"]
+            val email = h["email"]
+            if (provider == null || subject == null || email == null) {
+                null
+            } else {
+                SignInEmailChange(provider, subject, email)
+            }
+        }
+
+    /** For what a sign-in can do without: a failure is logged by its class, which can't carry a value. */
+    private suspend fun <T> bestEffort(otherwise: T, call: suspend () -> T): T =
+        try {
+            call()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("a sign-in's new email was not kept: error={}", e::class.simpleName)
+            otherwise
+        }
+
     override suspend fun countRecoveryRequest(phoneHmac: String): Long =
         redis.increment(
             "recovery-rate:$phoneHmac",
@@ -162,6 +200,10 @@ class RedisIdentityCache(private val redis: RedisScope) : IdentityCache {
         )
 
     private companion object {
+        val log: Logger = LoggerFactory.getLogger(RedisIdentityCache::class.java)
+
+        /** The life of the `onboarding` token, without which the sign-in can't complete. */
+        val ONBOARDING_TTL: Duration = Duration.ofMinutes(15)
         val NONCE_TTL: Duration = Duration.ofMinutes(5)
         val OTP_TTL: Duration = Duration.ofMinutes(5)
         val PHONE_RATE_TTL: Duration = Duration.ofMinutes(10)

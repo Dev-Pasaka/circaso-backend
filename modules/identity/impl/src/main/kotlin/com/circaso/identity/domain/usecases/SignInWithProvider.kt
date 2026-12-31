@@ -11,6 +11,7 @@ import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.SessionTokens
 import com.circaso.identity.domain.models.SignInCommand
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SignInResult
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
@@ -69,24 +70,28 @@ class SignInWithProvider(
                 }
             }
 
-        val account = findOrCreate(command, identity)
+        val (account, newEmail) = findOrCreate(command, identity)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
         return when (account.status) {
             AccountStatus.RECOVERY_PENDING -> Resource.error(IdentityError.RecoveryPending)
             AccountStatus.SUSPENDED -> Resource.error(IdentityError.AccountSuspended)
             AccountStatus.BLOCKED -> Resource.error(IdentityError.AccountBlocked)
             AccountStatus.DELETED -> Resource.error(IdentityError.AccountDeleted)
-            AccountStatus.PENDING_PHONE -> pendingPhone(account, command)
-            AccountStatus.ACTIVE -> active(account, command)
+            AccountStatus.PENDING_PHONE -> pendingPhone(account, command, newEmail)
+            AccountStatus.ACTIVE -> active(account, command, newEmail)
         }
     }
 
-    private suspend fun findOrCreate(command: SignInCommand, identity: SocialIdentity): Account {
+    /** The login's account, and the email to store for the login once this sign-in has given an app session. */
+    private suspend fun findOrCreate(
+        command: SignInCommand,
+        identity: SocialIdentity,
+    ): Pair<Account, SignInEmailChange?> {
         providers.ownerOf(command.provider, identity.subject)?.let { known ->
-            identity.email?.let { email ->
-                providers.recordSignInEmail(command.provider, identity.subject, email, identity.emailVerified)
-            }
-            return checkNotNull(accounts.find(known)) { "A login is linked to an account that doesn't exist" }
+            val newEmail = newEmail(command, identity)
+            val account =
+                checkNotNull(accounts.find(known)) { "A login is linked to an account that doesn't exist" }
+            return account to newEmail
         }
 
         val now = clock.instant()
@@ -100,9 +105,16 @@ class SignInWithProvider(
                 store.write(Changes(securityEvents = listOf(linked(account, command))))
                 true
             }
-        if (!created) return winnerOf(command, identity)
+        if (!created) return winnerOf(command, identity) to null
         cache.saveHints(account.userId, command.appleName ?: identity.displayName, identity.pictureUrl)
-        return account
+        return account to null
+    }
+
+    private suspend fun newEmail(command: SignInCommand, identity: SocialIdentity): SignInEmailChange? {
+        val email = identity.email ?: return null
+        val isNew =
+            providers.refreshEmailVerified(command.provider, identity.subject, email, identity.emailVerified)
+        return if (isNew) SignInEmailChange(command.provider, identity.subject, email) else null
     }
 
     private suspend fun winnerOf(command: SignInCommand, identity: SocialIdentity): Account {
@@ -119,17 +131,25 @@ class SignInWithProvider(
             command.provider.name,
         )
 
-    private suspend fun pendingPhone(account: Account, command: SignInCommand): Resource<SignInResult> {
+    private suspend fun pendingPhone(
+        account: Account,
+        command: SignInCommand,
+        newEmail: SignInEmailChange?,
+    ): Resource<SignInResult> {
         val next =
             if (account.phone != null && cache.isPhoneVerified(account.userId, command.device.deviceId)) {
                 NextStep.REGISTER_DEVICE
             } else {
                 NextStep.VERIFY_PHONE
             }
-        return Resource.success(onboarding(account, command, next))
+        return Resource.success(onboarding(account, command, next, newEmail))
     }
 
-    private suspend fun active(account: Account, command: SignInCommand): Resource<SignInResult> {
+    private suspend fun active(
+        account: Account,
+        command: SignInCommand,
+        newEmail: SignInEmailChange?,
+    ): Resource<SignInResult> {
         val registered =
             account.activeDeviceId
                 ?.takeIf {
@@ -137,7 +157,7 @@ class SignInWithProvider(
                 }?.let { devices.find(account.userId, it) }
         val proof = command.proof
         if (proof == null || !proofs.valid(registered, DeviceProofs.signInPayload(command.nonce, proof), proof)) {
-            return reverify(account, command)
+            return reverify(account, command, newEmail)
         }
 
         val previous = sessions.previous(account, command.device.deviceId)
@@ -160,8 +180,9 @@ class SignInWithProvider(
                     ),
                 )
                 opened
-            } ?: return reverify(account, command)
+            } ?: return reverify(account, command, newEmail)
         sessions.afterCommit(account, opened)
+        newEmail?.let { providers.replaceEmail(account.userId, it) }
         return Resource.success(
             SignInResult(
                 NextStep.DONE,
@@ -172,19 +193,26 @@ class SignInWithProvider(
         )
     }
 
-    private suspend fun reverify(account: Account, command: SignInCommand): Resource<SignInResult> =
-        Resource.success(onboarding(account, command, NextStep.REVERIFY_PHONE))
+    private suspend fun reverify(
+        account: Account,
+        command: SignInCommand,
+        newEmail: SignInEmailChange?,
+    ): Resource<SignInResult> = Resource.success(onboarding(account, command, NextStep.REVERIFY_PHONE, newEmail))
 
-    private fun onboarding(
+    /** The sign-in isn't complete: [newEmail] waits for the I6 made with this very token. */
+    private suspend fun onboarding(
         account: Account,
         command: SignInCommand,
         next: NextStep,
+        newEmail: SignInEmailChange?,
     ): SignInResult {
+        val sessionId = SessionId.new()
+        newEmail?.let { cache.saveEmailChange(sessionId, it) }
         val token =
             tokens.issue(
                 account.userId,
                 command.device.deviceId,
-                SessionId.new(),
+                sessionId,
                 Scope.ONBOARDING,
                 account.sessionVersion,
             )

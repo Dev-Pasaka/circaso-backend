@@ -12,6 +12,7 @@ import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.Session
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SupportRecovery
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.DeviceId
@@ -80,21 +81,26 @@ interface ProviderRepository {
     suspend fun claim(link: ProviderLink): Boolean
 
     /**
-     * After a sign-in with a login that is already linked, found by its [subject] and never by its email: what the
-     * provider says of [email] now. The stored email again (whatever its case) refreshes only whether it is
-     * [verified]. Another one replaces the stored email if it is [verified] and changes nothing if it isn't. The
-     * account, the login and when it was linked stay as they are.
+     * After the token of a login that is already linked was checked: refreshes whether [email] is [verified], if it is
+     * the email stored for that login (whatever its case). True when it is another one and [verified], so it should
+     * replace the stored email ([replaceEmail]) once the sign-in completes; nothing is changed for it here.
      *
-     * Best effort: a failure is logged and never thrown, because it must not stop anyone from signing in, and the next
-     * sign-in records it again. Call it outside `Transactor.run`, so that it is a transaction of its own: inside
-     * another one, a refused statement would abort that one too, although nothing was thrown.
+     * Best effort, like [replaceEmail]: a failure is logged and answers false, because it must not stop anyone from
+     * signing in. Call both outside `Transactor.run`, so that each is a transaction of its own: inside another one, a
+     * refused statement would abort that one too, although nothing was thrown.
      */
-    suspend fun recordSignInEmail(
+    suspend fun refreshEmailVerified(
         provider: SocialProvider,
         subject: String,
         email: String,
         verified: Boolean,
-    )
+    ): Boolean
+
+    /**
+     * After the sign-in that brought [change] gave an app session: stores its email, marked verified, if the login is
+     * still [userId]'s. When it was linked doesn't move. Best effort: a failure is logged, never thrown.
+     */
+    suspend fun replaceEmail(userId: UserId, change: SignInEmailChange)
 
     /** The earliest linked first, so that whoever takes the first one keeps getting the same login. */
     suspend fun links(userId: UserId): List<ProviderLink>

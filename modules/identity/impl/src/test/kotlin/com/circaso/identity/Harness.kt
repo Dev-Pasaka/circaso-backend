@@ -140,6 +140,7 @@ class RecordingSms : SmsGateway {
 class RecordingEmail : EmailGateway {
     val sent = CopyOnWriteArrayList<EmailTemplate>()
     val keys = CopyOnWriteArrayList<String?>()
+    val recipients = CopyOnWriteArrayList<String>()
 
     override suspend fun send(
         to: String,
@@ -147,6 +148,7 @@ class RecordingEmail : EmailGateway {
         idempotencyKey: String?,
     ): Resource<EmailReceipt> {
         sent += email.template
+        recipients += to
         keys += idempotencyKey
         return Resource.success(EmailReceipt("e", "test"))
     }
