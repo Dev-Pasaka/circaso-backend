@@ -50,6 +50,8 @@ interface VerificationRepository {
      * moment the loser gets `IdentityClaimLost`, which ends its transaction. Clears the session's link and stamps
      * `verified_at`. Keys the subject already holds are replaced only by the same person's
      * ([Verification.mayBecome]); anything else is [VerifiedOutcome.IdentityChanged] and nothing is written.
+     * [linkedSessions] are the subject's own checks the provider tied this one's face to: they decide whether it
+     * becomes the approved session ([Verification.approvedAgain]).
      */
     suspend fun verify(
         subject: Subject,
@@ -58,6 +60,7 @@ interface VerificationRepository {
         identityKey: String?,
         personKey: String?,
         at: Instant,
+        linkedSessions: Set<String> = emptySet(),
     ): VerifiedOutcome
 
     /**

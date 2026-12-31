@@ -4,6 +4,7 @@ import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
@@ -244,7 +245,7 @@ class Verifications(
      * here, and another document than the one kept goes to staff.
      */
     private suspend fun keepPerson(row: Verification): Boolean {
-        val isOlder = row.identityKey != null && row.personKey == null && row.approvedSessionId != null
+        val isOlder = row.identityKey != null && row.personKey == null && row.keyedSessionId != null
         if (row.environment != KycEnvironment.LIVE || !isOlder) return true
         val document =
             when (val read = documents.of(row)) {
@@ -427,7 +428,7 @@ class Verifications(
                     // The person's rows are the lock: `BlockUser` takes them too, so a block and an approval never
                     // miss each other.
                     rows.lock(row.subject)
-                    settle(row, sessionId, identityKey, personKey, now)
+                    settle(row, sessionId, identityKey, personKey, linkedSessions(row, decision.proofs), now)
                 }
             } catch (_: IdentityClaimLost) {
                 Settled.InUse
@@ -455,6 +456,20 @@ class Verifications(
         }
     }
 
+    /**
+     * The subject's own checks the provider ties this one's face to, when the face itself was proven: only a match
+     * that names its session, and is said not to be blocklisted, counts. One that is there counts however full the
+     * list; one the list left out is no link.
+     */
+    private fun linkedSessions(row: Verification, proofs: KycProofs?): Set<String> {
+        val isFaceProven = proofs != null && proofs.isLivenessApproved && proofs.isFaceMatchApproved
+        if (!isFaceProven) return emptySet()
+        return proofs.faceMatches
+            .filter { it.subject == row.subject.reference && it.isBlocklisted == false }
+            .mapNotNull { it.sessionId?.ifBlank { null } }
+            .toSet()
+    }
+
     /** How a live approval ended. [Moved.event] was written with the move; a verified row's is written after it. */
     private sealed interface Settled {
         class Moved(val row: Verification, val event: EventEnvelope?) : Settled
@@ -476,6 +491,7 @@ class Verifications(
         sessionId: String,
         identityKey: String,
         personKey: String?,
+        linkedSessions: Set<String>,
         now: Instant,
     ): Settled {
         val keys = listOfNotNull(identityKey, personKey)
@@ -484,7 +500,7 @@ class Verifications(
             if (personKey == null) {
                 rows.hold(row.subject, row.environment, sessionId, identityKey, now)
             } else {
-                rows.verify(row.subject, row.environment, sessionId, identityKey, personKey, now)
+                rows.verify(row.subject, row.environment, sessionId, identityKey, personKey, now, linkedSessions)
             }
         if (outcome != VerifiedOutcome.IdentityInUse) {
             row.subject.userId

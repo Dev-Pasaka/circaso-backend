@@ -21,10 +21,9 @@ import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
 import com.circaso.shared.UserId
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
-import org.jetbrains.exposed.v1.core.Case
-import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -37,10 +36,8 @@ import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
-import org.jetbrains.exposed.v1.core.not
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
-import org.jetbrains.exposed.v1.core.stringParam
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.deleteReturning
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
@@ -78,7 +75,16 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
 
     override suspend fun save(verification: Verification) {
         database.tx("verifications.save") {
-            keepApproval(verification)
+            // The approval is decided on the row as it is, so one that landed a moment ago isn't lost.
+            val before = locked(row(verification.subject, verification.environment))
+            val approved =
+                if (before ==
+                    null
+                ) {
+                    verification.approvedIn
+                } else {
+                    before.approvedBefore(verification.sessionId)
+                }
             VerificationsTable.upsert(
                 keys =
                     arrayOf(
@@ -91,7 +97,6 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                     listOf(
                         VerificationsTable.identityKey,
                         VerificationsTable.personKey,
-                        VerificationsTable.approvedSessionId,
                         VerificationsTable.createdAt,
                     ),
             ) {
@@ -108,7 +113,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[sessionExpiresAt] = verification.sessionExpiresAt
                 it[identityKey] = verification.identityKey
                 it[personKey] = verification.personKey
-                it[approvedSessionId] = verification.approvedIn
+                it[approvedSessionId] = approved
                 it[attempts] = verification.attempts
                 it[attemptDay] = verification.attemptDay
                 it[attemptsOnDay] = verification.attemptsOnDay
@@ -118,28 +123,6 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[createdAt] = verification.createdAt
                 it[updatedAt] = verification.updatedAt
             }
-        }
-    }
-
-    /**
-     * Before another session replaces the row's: the approval that stands stays known by its session, also one an
-     * older server wrote without naming it, and one that was taken back is known only to have happened. Decided on
-     * the row as it is, so an approval that landed a moment ago isn't lost.
-     */
-    private suspend fun keepApproval(next: Verification) {
-        val approved = VerificationsTable.approvedSessionId
-        val current = VerificationsTable.sessionId
-        val hasExpired =
-            (VerificationsTable.status eq VerificationStatus.EXPIRED.name) and
-                (VerificationsTable.reason eq VerificationReason.DOCUMENT_EXPIRED.code)
-        val stands = (VerificationsTable.status eq VerificationStatus.VERIFIED.name) or hasExpired
-        val isReplaced =
-            row(next.subject, next.environment) and
-                (VerificationsTable.environment eq KycEnvironment.LIVE.name) and
-                (current neq next.sessionId)
-        VerificationsTable.update({ isReplaced and stands }) { it[approved] = current }
-        VerificationsTable.update({ isReplaced and not(stands) and (approved eq current) }) {
-            it[approved] = Verification.UNKNOWN_SESSION
         }
     }
 
@@ -169,13 +152,17 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         identityKey: String?,
         personKey: String?,
         at: Instant,
+        linkedSessions: Set<String>,
     ): VerifiedOutcome {
         val verified = VerificationChange(VerificationStatus.VERIFIED)
-        val mayBecome = mayBecome(identityKey, personKey)
-        return claim(subject, environment, sessionId, identityKey, personKey, verified, at, mayBecome) {
-            if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
-            if (personKey != null) it[VerificationsTable.personKey] = personKey
-            if (environment == KycEnvironment.LIVE) it[VerificationsTable.approvedSessionId] = sessionId
+        return claim(onSession(subject, environment, sessionId), identityKey, personKey, verified, at) { row, update ->
+            if (identityKey != null) update[VerificationsTable.identityKey] = identityKey
+            if (personKey != null) update[VerificationsTable.personKey] = personKey
+            update[VerificationsTable.approvedSessionId] = row.approvedAgain(linkedSessions)
+            update[VerificationsTable.sessionToken] = null
+            update[VerificationsTable.sessionUrl] = null
+            update[VerificationsTable.sessionExpiresAt] = null
+            update[VerificationsTable.verifiedAt] = at
         }
     }
 
@@ -187,90 +174,73 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         at: Instant,
     ): VerifiedOutcome {
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
-        return claim(subject, environment, sessionId, identityKey, null, held, at, Op.TRUE) {
-            val shown = stringParam(identityKey)
-            it[VerificationsTable.identityKey] =
-                Case().When(wasVerified(), Coalesce(VerificationsTable.identityKey, shown)).Else(shown)
+        return claim(onSession(subject, environment, sessionId), identityKey, null, held, at) { row, update ->
+            update[VerificationsTable.identityKey] = row.identityKey?.takeIf { row.wasVerified } ?: identityKey
         }
     }
 
     /**
-     * Moves the row to [change] and claims its keys with [write], where [mayBecome] lets it: that is part of the
-     * update itself, so no approval that runs beside this one can slip another person's keys in between. A key
-     * another subject of the kind holds is looked for first, because a unique violation would end the transaction
-     * this may be part of; the indexes stay the guarantee when two claims race (`verifications_identity_key`,
-     * `verifications_person_key`).
+     * Moves the row [current] names to [change] and claims its keys with [write]. The row is locked first, so what
+     * [Verification] says about it (whose keys it may take, which approval stands) is decided there alone and still
+     * holds when it is written, whatever approval runs beside this one. A key another subject of the kind holds is
+     * looked for before, because a unique violation would end the transaction this may be part of; the indexes stay
+     * the guarantee when two claims race (`verifications_identity_key`, `verifications_person_key`).
      */
     private suspend fun claim(
-        subject: Subject,
-        environment: KycEnvironment,
-        sessionId: String,
+        current: Op<Boolean>,
         identityKey: String?,
         personKey: String?,
         change: VerificationChange,
         at: Instant,
-        mayBecome: Op<Boolean>,
-        write: (UpdateBuilder<*>) -> Unit,
+        write: (Verification, UpdateBuilder<*>) -> Unit,
     ): VerifiedOutcome =
         try {
             database.tx("verifications.claim") {
-                if (isTaken(subject, environment, identityKey, personKey)) {
-                    VerifiedOutcome.IdentityInUse
-                } else {
-                    val current = onSession(subject, environment, sessionId)
-                    VerificationsTable
-                        .updateReturning(where = { current and isNot(change) and mayBecome }) {
-                            it[status] = change.status.name
-                            it[reason] = change.reason?.code
-                            it[submitted] = false
-                            write(it)
-                            it[checkedAt] = at
-                            it[updatedAt] = at
-                            if (change.status == VerificationStatus.VERIFIED) {
-                                it[sessionToken] = null
-                                it[sessionUrl] = null
-                                it[sessionExpiresAt] = null
-                                it[verifiedAt] = at
-                            }
-                        }.map { it.toVerification() }
-                        .singleOrNull()
-                        ?.let { VerifiedOutcome.Moved(it) }
-                        ?: refusedBy(one { current }, identityKey, personKey, change)
+                val row = locked(current)
+                val isVerifying = change.status == VerificationStatus.VERIFIED
+                when {
+                    row == null || row.isAt(change) -> {
+                        VerifiedOutcome.AlreadyThere
+                    }
+
+                    isTaken(row.subject, row.environment, identityKey, personKey) -> {
+                        VerifiedOutcome.IdentityInUse
+                    }
+
+                    isVerifying && !row.mayBecome(identityKey, personKey) -> {
+                        VerifiedOutcome.IdentityChanged
+                    }
+
+                    else -> {
+                        VerificationsTable
+                            .updateReturning(where = { current }) {
+                                it[status] = change.status.name
+                                it[reason] = change.reason?.code
+                                it[submitted] = false
+                                it[checkedAt] = at
+                                it[updatedAt] = at
+                                write(row, it)
+                            }.map { it.toVerification() }
+                            .single()
+                            .let { VerifiedOutcome.Moved(it) }
+                    }
                 }
             }
         } catch (e: DatabaseException) {
             throw if (e.isUniqueViolation) IdentityClaimLost(e) else e
         }
 
-    /** Why a claim moved nothing: the row (null: another session's now) is there already, or is somebody else's. */
-    private fun refusedBy(
-        row: Verification?,
-        identityKey: String?,
-        personKey: String?,
-        change: VerificationChange,
-    ): VerifiedOutcome {
-        val isVerifying = change.status == VerificationStatus.VERIFIED && row?.status != VerificationStatus.VERIFIED
-        val isAnother = isVerifying && row != null && !row.mayBecome(identityKey, personKey)
-        return if (isAnother) VerifiedOutcome.IdentityChanged else VerifiedOutcome.AlreadyThere
-    }
+    private fun Verification.isAt(change: VerificationChange): Boolean =
+        status == change.status && reason == change.reason && isSubmitted == change.isSubmitted
 
-    /** [Verification.mayBecome], decided by the database on the row as it is when it is written. */
-    private fun mayBecome(identityKey: String?, personKey: String?): Op<Boolean> {
-        val heldDocument = VerificationsTable.identityKey
-        val heldPerson = VerificationsTable.personKey
-        val sameDocument = heldDocument.isNull() or (heldDocument eq identityKey)
-        return when {
-            identityKey == null && personKey == null -> Op.TRUE
-            personKey == null -> not(wasVerified()) or sameDocument
-            else -> not(wasVerified()) or (heldPerson eq personKey) or (heldPerson.isNull() and sameDocument)
-        }
-    }
-
-    /** [Verification.wasVerified], on the row as it is when it is written. */
-    private fun wasVerified(): Op<Boolean> =
-        VerificationsTable.approvedSessionId.isNotNull() or
-            VerificationsTable.personKey.isNotNull() or
-            VerificationsTable.verifiedAt.isNotNull()
+    /** The row, locked to the end of the transaction. */
+    private suspend fun locked(where: Op<Boolean>): Verification? =
+        VerificationsTable
+            .selectAll()
+            .where { where }
+            .forUpdate(ForUpdateOption.ForUpdate)
+            .map { it.toVerification() }
+            .singleOrNull()
 
     private suspend fun isTaken(
         subject: Subject,

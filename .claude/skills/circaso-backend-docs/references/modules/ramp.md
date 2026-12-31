@@ -629,7 +629,7 @@ CREATE TABLE ramp.verifications (                        -- V4: who passed KYC f
     session_expires_at timestamptz,
     identity_key       text,                             -- HMAC of the approved document (live only); set with VERIFIED, or when held
     person_key         text,                             -- V21: HMAC of the country and national ID number: the same on every document
-    approved_session_id text,                            -- V22: the last live approval's session, kept while later checks run; '' when it can't be named; null: nobody was verified here
+    approved_session_id text,                            -- V22: the approval the account's face is known from; a later one moves it only when its face is linked; '' when it can't be named; null: nobody was verified here
     attempts           integer     NOT NULL DEFAULT 0,   -- sessions ever started
     attempt_day        date,                             -- the Nairobi day the count below is for
     attempts_on_day    integer     NOT NULL DEFAULT 0,   -- the daily cap
@@ -791,7 +791,7 @@ CREATE TABLE ramp.outbox (…);                                -- the shared DDL
 | --- | --- | --- |
 | `settings` | — | RO5 writes with `version = version + 1 WHERE version = ?`; 0 rows is a concurrent edit. Read through a 10-second cache per process; on a database error the last read stays in force |
 | `merchants` | — | The row is the lock for everything about a merchant's float: reservations and withdrawals take it `FOR UPDATE` first. Edits use `version` |
-| `verifications` | — (a staff reset deletes a row) | Every outcome moves a row by `updateReturning` guarded on its `session_id` and on not already being there, so a webhook, the sweep and a status read apply it once; `verifications_identity_key` and `verifications_person_key` refuse a second account of one document or one person. A block and an approval lock the subject's rows first (`FOR UPDATE`), so neither misses the other. An approval's update also says whose keys it may replace (`Verification.mayBecome`), so another person's can never slip in |
+| `verifications` | — (a staff reset deletes a row) | Every outcome moves a row by `updateReturning` guarded on its `session_id` and on not already being there, so a webhook, the sweep and a status read apply it once; `verifications_identity_key` and `verifications_person_key` refuse a second account of one document or one person. A block and an approval lock the subject's rows first (`FOR UPDATE`), so neither misses the other. An approval locks its row and decides on it as it is whose keys it may replace and which session stands (`Verification`, the only place that rule is written), so another person's can never slip in |
 | `recovery_checks` | — | An attempt is taken by `insertIgnore`, or by an update guarded on `FAILED` and `attempts < 3`, before the provider is asked, and given back if it started nothing; the table refuses a fourth. Every answer is guarded on the `session_id` |
 | `merchant_credentials` | — | One row per merchant, replaced whole by RM5 and RM9 |
 | `quotes` | `expires_at`, purged by `ramp.purge-expired` | — |
@@ -998,9 +998,19 @@ What the code does where it differs from, or settles, what is written above. Dec
 
 **One person, one key** (2026-12-31). The identity key above is made from the document's own number, which on an ID card is the serial: a passport or a replaced card gave another key. `person_key` is made the same way from `COUNTRY|NATIONAL ID NUMBER` (digits and letters only, leading zeros dropped) under the label `ramp:person-key:v1`, so every document a person holds gives the same one. Both are computed on a live approval, both are claimed (`verifications_person_key` is unique like `verifications_identity_key`), and a block on either refuses. A barred person seen again has every key of theirs barred under the same source, so lifting the block lifts them all. No ID number (`KycDocument.nationalIdNumber` null) → `IN_REVIEW` `identity_unconfirmed`, never a fallback: staff reset it so another document can be tried. Verifications from before have no `person_key`, and until they do the same person on a different document is caught only by their old key.
 
-**An account keeps its person** (2026-12-31). An approval replaces the keys an account holds only when it is the same person's: an equal `person_key`, or, while the account has none, an equal `identity_key` (`Verification.mayBecome`, enforced in the update). Otherwise nothing is written and the row goes to `IN_REVIEW` `identity_changed`, with an alert, for users and merchants alike. Starting a new check on an account that has only the older key first reads its person key from the old approval. While Didit can't be asked the start answers `ramp.kyc_unavailable` and opens nothing; if Didit answers and no longer shows the document, only the same document passes.
+**An account keeps its person** (2026-12-31). An approval replaces the keys an account holds only when it is the same person's: an equal `person_key`, or, while the account has none, an equal `identity_key` (`Verification.mayBecome`, decided with the row locked). Otherwise nothing is written and the row goes to `IN_REVIEW` `identity_changed`, with an alert, for users and merchants alike. Starting a new check on an account that has only the older key first reads its person key from the old approval. While Didit can't be asked the start answers `ramp.kyc_unavailable` and opens nothing; if Didit answers and no longer shows the document, only the same document passes.
 
-*Only somebody who was really verified is kept.* `approved_session_id` (V22) names the session of the last live approval, and a new check doesn't clear it. An account counts as verified with it, a `person_key` or a `verified_at` (`Verification.wasVerified`); the last two cover rows an older server writes during a deploy, which never fills the column. A first-timer held for `identity_unconfirmed` has a document key and none of those: barring them bars the document, but their next document may be another one, and there is nobody to recover. The migration fills the column from `session_id` for live rows that are `VERIFIED` or expired with their document, and with `''` ("verified, the session unknown") for every other live row with a key, except the `identity_unconfirmed` ones. An approval Didit takes back is no session to compare a face with; the account still keeps its person.
+*Only somebody who was really verified is kept.* `approved_session_id` (V22) names the live approval the account's face is known from, and a new check doesn't clear it. An account counts as verified with it, a `person_key` or a `verified_at` (`Verification.wasVerified`); the last two cover rows an older server writes during a deploy, which never fills the column. A first-timer held for `identity_unconfirmed` has a document key and none of those: barring them bars the document, but their next document may be another one, and there is nobody to recover. The migration fills the column from `session_id` for live rows with a `verified_at` that are `VERIFIED` or expired with their document, and with `''` ("verified, the session unknown") for every other live row with a key, except the `identity_unconfirmed` ones. An approval Didit takes back is no session to compare a face with; the account still keeps its person.
+
+*The face stays the owner's.* The guard goes by the ID number, which a good forgery can carry. So when an account that was verified before is approved again, `approved_session_id` moves to the new session only if Didit ties the new face to the session it names (`Verification.approvedAgain`): a face match with the account's own reference and that `session_id`, said not to be blocklisted, with liveness and face match passed. Otherwise the person is verified all the same and nobody is refused; only the session a later recovery compares with stays the old one. What that costs an honest owner:
+
+| Case | The approved session | What the owner loses at a later recovery |
+| --- | --- | --- |
+| Unknown (`''`, or null on an account an older server verified) | becomes or stays `''`, whatever Didit links | `SAME`, for good: every case is `UNSURE` and an admin decides |
+| No match list, or one that doesn't name the session (left out, or crowded out of a full list) | stays the older one | nothing while Didit still links their face to the older one; otherwise `UNSURE` |
+| The older session can't be read at Didit any more | stays the older one, and can't be renewed | `SAME`, for good |
+| A chain of linked approvals | moves along, each linked to the one before | nothing |
+| Linked only to a session that was itself never linked, or to one before the current | stays the current one | as the second row |
 
 *Staff and `identity_changed`.* **Don't use the reset when a takeover is possible**: it erases the owner's keys and the approved session, and the account is then whoever verifies next. Leave the row held; the owner can still pass a recovery check. To come with the staff slice, not built: a "keep the owner" action that drops the new approval, keeps the keys and restores the approved session.
 
@@ -1011,15 +1021,16 @@ What the code does where it differs from, or settles, what is written above. Dec
 ```sql
 SELECT subject_kind, status, count(*)
 FROM ramp.verifications
-WHERE environment = 'LIVE' AND identity_key IS NOT NULL AND status <> 'VERIFIED'
-  AND NOT (status = 'EXPIRED' AND reason IS NOT DISTINCT FROM 'document_expired')
+WHERE environment = 'LIVE' AND identity_key IS NOT NULL
+  AND NOT (status = 'VERIFIED' AND verified_at IS NOT NULL)
+  AND NOT (status = 'EXPIRED' AND reason IS NOT DISTINCT FROM 'document_expired' AND verified_at IS NOT NULL)
   AND reason IS DISTINCT FROM 'identity_unconfirmed'
 GROUP BY subject_kind, status;
 ```
 
 *Before the release*, read one real live approval through the new code: every KYC read, not only recovery's, now also parses `matches`, `warnings` and `session_id` in Didit's answer, and one of an unexpected shape would make the whole answer unreadable. Only pretend answers have been tried.
 
-**Recovery checks** (`RecoveryChecks` in identity:api, 2026-12-31). Identity asks whether the person who wants an account back is its owner: `canBeChecked` (somebody was verified live and a key is held), `start`, `result`, `stillMatches`. The session runs live under `kyc_workflow_recovery` with the reference `recovery:<caseId>`. `start` asks Didit for the link afresh each time (its answer for an unfinished session is the same one) and stores none; another session in its place counts as an attempt. Every reading ends in one of:
+**Recovery checks** (`RecoveryChecks` in identity:api, 2026-12-31). Identity asks whether the person who wants an account back is its owner: `canBeChecked` (somebody was verified live and a key is held), `start`, `result`, `stillMatches`. The session runs live under `kyc_workflow_recovery` with the reference `recovery:<caseId>`. `start` asks Didit for the link afresh each time (its answer for an unfinished session is the same one) and stores none; another session in its place counts as an attempt. **Don't connect `start` before I15 asks for proof of the SIM**: until then anyone who types a number could spend a paid check on its holder's account, and learn whether they were ever verified. Every reading ends in one of:
 
 | What came back | Answer |
 | --- | --- |

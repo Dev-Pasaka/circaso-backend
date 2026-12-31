@@ -5,6 +5,9 @@ import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.infrastructure.testing.TestPostgres
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycMatch
+import com.circaso.integrations.api.KycProofs
+import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.data.repositories.BlockRepositoryImpl
 import com.circaso.ramp.data.repositories.DatabaseTransactor
@@ -431,13 +434,164 @@ class KycDataTest {
             started(row.subject)
             assertEquals(row.sessionId, live(row.subject).approvedSessionId)
 
-            val third = live(row.subject)
-            rows.verify(third.subject, third.environment, third.sessionId!!, "card-2", "person-1", now)
-            rows.move(third.subject, third.environment, third.sessionId!!, declined, now)
-            assertNull(live(row.subject).approvedSessionId, "a reviewer took it back")
-            started(row.subject)
-            assertNull(live(row.subject).approvedSessionId)
-            assertTrue(live(row.subject).wasVerified, "and the account still keeps its person")
+            val other = started(user())
+            rows.verify(other.subject, other.environment, other.sessionId!!, "card-2", "person-2", now)
+            rows.move(other.subject, other.environment, other.sessionId!!, declined, now)
+            assertNull(live(other.subject).approvedSessionId, "a reviewer took it back")
+            started(other.subject)
+            assertNull(live(other.subject).approvedSessionId)
+            assertTrue(live(other.subject).wasVerified, "and the account still keeps its person")
+        }
+
+    private val documentExpired =
+        VerificationChange(VerificationStatus.EXPIRED, VerificationReason.DOCUMENT_EXPIRED)
+
+    private fun named(subject: Subject): String? =
+        text("SELECT approved_session_id FROM ramp.verifications WHERE subject_id = '${subject.id}'")
+
+    @Test
+    fun `a check held as somebody else never becomes the approved one, not even when its document expires`() =
+        runBlocking<Unit> {
+            val owner = started(user())
+            rows.verify(owner.subject, owner.environment, owner.sessionId!!, "card-1", "person-1", now)
+            rows.move(owner.subject, owner.environment, owner.sessionId!!, documentExpired, now)
+
+            val thief = started(owner.subject)
+            val refused = rows.verify(thief.subject, thief.environment, thief.sessionId!!, "card-2", "person-2", now)
+            assertEquals(VerifiedOutcome.IdentityChanged, refused)
+            val review = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_CHANGED)
+            rows.move(thief.subject, thief.environment, thief.sessionId!!, review, now)
+            rows.move(thief.subject, thief.environment, thief.sessionId!!, documentExpired, now)
+            started(owner.subject)
+
+            assertEquals(owner.sessionId, named(owner.subject))
+            assertEquals(owner.sessionId, live(owner.subject).approvedSessionId)
+        }
+
+    @Test
+    fun `a first try held for staff names no approved session when its document expires`() =
+        runBlocking<Unit> {
+            val bob = started(user())
+            rows.hold(bob.subject, bob.environment, bob.sessionId!!, "passport", now)
+            rows.move(bob.subject, bob.environment, bob.sessionId!!, documentExpired, now)
+            started(bob.subject)
+
+            assertNull(named(bob.subject))
+            assertFalse(live(bob.subject).wasVerified)
+        }
+
+    private val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+    private val newCard = KycDocument("KEN", "Identity Card", "200000025", "10000008")
+
+    private suspend fun liveSettings(): RampSettings {
+        val current = book.of(TESTNET)
+        val live = current.copy(kycRequired = true, kycEnvironment = KycEnvironment.LIVE, kycWorkflowUser = "wf-user")
+        settingsRows.update(live, null, "staff", now)
+        book.invalidate()
+        return book.of(TESTNET)
+    }
+
+    /** Passed checks, the face linked to the account's checks in [sessions]; [hasEvery] false: the list is full. */
+    private fun facesOf(
+        subject: Subject,
+        sessions: List<String?>,
+        hasEvery: Boolean = true,
+        isBlocklisted: Boolean? = false,
+        isFaceMatched: Boolean = true,
+    ): KycProofs {
+        val faces = sessions.map { KycMatch(subject.reference, it, isBlocklisted) }
+        return KycProofs(true, true, isFaceMatched, false, hasEvery, emptyList(), faces)
+    }
+
+    /** One whole check of [subject] over the real table: its approved document has expired, and [document] passes. */
+    private suspend fun approvedAgain(
+        subject: Subject,
+        proofs: KycProofs?,
+        document: KycDocument = newCard,
+    ): String {
+        rows.find(subject, KycEnvironment.LIVE)?.let { row ->
+            rows.move(subject, KycEnvironment.LIVE, row.sessionId!!, documentExpired, now)
+        }
+        clock.advance(86_400)
+        verifications.start(subject, liveSettings())
+        val session = didit.sessionOf(subject)
+        didit.set(session, KycStatus.APPROVED, document, proofs = proofs)
+        verifications.refresh(rows.bySession(session)!!)
+        assertTrue(verifications.isVerified(subject, KycEnvironment.LIVE), "nobody is refused for it")
+        return session
+    }
+
+    @Test
+    fun `a new approval becomes the approved session only when the face is linked to the one before`() =
+        runBlocking<Unit> {
+            val amina = user()
+            val first = approvedAgain(amina, proofs = null, document = card)
+            assertEquals(first, named(amina), "the first approval has nothing before it")
+
+            val second = approvedAgain(amina, facesOf(amina, listOf(first)))
+            assertEquals(second, named(amina))
+            val third = approvedAgain(amina, facesOf(amina, listOf(first, second), hasEvery = false))
+            assertEquals(third, named(amina), "a link that is there counts, however full the list")
+
+            val forged = approvedAgain(amina, facesOf(amina, emptyList()))
+            assertEquals(third, named(amina))
+            assertEquals(third, live(amina).approvedSessionId, "though the row's own session was approved")
+            approvedAgain(amina, facesOf(amina, listOf(forged)))
+            assertEquals(third, named(amina), "linked to one that was never linked itself")
+            val back = approvedAgain(amina, facesOf(amina, listOf(third)))
+            assertEquals(back, named(amina), "the owner again")
+        }
+
+    @Test
+    fun `whatever doesn't clearly link the face leaves the approved session as it was`() =
+        runBlocking<Unit> {
+            val amina = user()
+            val first = approvedAgain(amina, proofs = null, document = card)
+            val unlinked =
+                listOf(
+                    null,
+                    facesOf(amina, emptyList(), hasEvery = false),
+                    facesOf(amina, listOf(null)),
+                    facesOf(amina, listOf(""), isBlocklisted = false),
+                    facesOf(user(), listOf(first)),
+                    facesOf(amina, listOf(first), isBlocklisted = null),
+                    facesOf(amina, listOf(first), isBlocklisted = true),
+                    facesOf(amina, listOf(first), isFaceMatched = false),
+                )
+            for (proofs in unlinked) {
+                approvedAgain(amina, proofs)
+                assertEquals(first, named(amina))
+            }
+        }
+
+    @Test
+    fun `an account whose approved session isn't known never gets one from a later approval`() =
+        runBlocking<Unit> {
+            for (unknown in listOf("''", "NULL")) {
+                val amina = user()
+                val first = approvedAgain(amina, proofs = null, document = card)
+                rows.move(amina, KycEnvironment.LIVE, first, documentExpired, now)
+                started(amina)
+                sql("UPDATE ramp.verifications SET approved_session_id = $unknown WHERE subject_id = '${amina.id}'")
+
+                approvedAgain(amina, facesOf(amina, listOf(first)))
+
+                assertEquals("", named(amina))
+                assertNull(live(amina).approvedSessionId)
+                sql("DELETE FROM ramp.verifications")
+            }
+        }
+
+    @Test
+    fun `a session put back by the same reviewer who took it away is the approved one again`() =
+        runBlocking<Unit> {
+            val amina = user()
+            val first = approvedAgain(amina, proofs = null, document = card)
+            val declined = VerificationChange(VerificationStatus.DECLINED, VerificationReason.DOCUMENT)
+            rows.move(amina, KycEnvironment.LIVE, first, declined, now)
+            assertNull(live(amina).approvedSessionId)
+            verifications.refresh(live(amina))
+            assertEquals(first, live(amina).approvedSessionId)
         }
 
     @Test
@@ -469,19 +623,26 @@ class KycDataTest {
                 state: Pair<VerificationStatus, String?>,
                 key: String?,
                 environment: KycEnvironment = KycEnvironment.LIVE,
+                wasApproved: Boolean = state == verified || state == expired,
             ): Pair<Verification, () -> String?> {
                 val row = started(user(), environment)
                 val reason = state.second?.let { "'$it'" } ?: "NULL"
                 val identity = key?.let { "'$it'" } ?: "NULL"
+                val at = if (wasApproved) "now()" else "NULL"
                 sql(
                     "UPDATE ramp.verifications SET status = '${state.first}', reason = $reason, " +
-                        "identity_key = $identity WHERE session_id = '${row.sessionId}'",
+                        "identity_key = $identity, verified_at = $at WHERE session_id = '${row.sessionId}'",
                 )
                 val query = "SELECT approved_session_id FROM ramp.verifications WHERE session_id = '${row.sessionId}'"
                 return row to { text(query) }
             }
             val named = listOf(older(verified, "k1"), older(expired, "k2"))
-            val guarded = listOf(older(rechecking, "k3"), older(lapsed, "k4"))
+            val guarded =
+                listOf(
+                    older(rechecking, "k3"),
+                    older(lapsed, "k4"),
+                    older(expired, "k6", wasApproved = false),
+                )
             val neither =
                 listOf(older(rechecking, null), older(held, "k5"), older(verified, null, KycEnvironment.SANDBOX))
 
@@ -495,6 +656,31 @@ class KycDataTest {
             }
             neither.forEach { (_, approved) -> assertNull(approved()) }
         }
+
+    @Test
+    fun `the migration and the code agree on which approvals stand, in every state`() =
+        runBlocking<Unit> {
+            val reasons = listOf("NULL", "'document_expired'", "'session_expired'", "'identity_changed'")
+            for (status in VerificationStatus.entries) {
+                for (reason in reasons) {
+                    for (at in listOf("NULL", "now()")) {
+                        val row = started(user())
+                        sql(
+                            "UPDATE ramp.verifications SET status = '$status', reason = $reason, verified_at = $at, " +
+                                "identity_key = '${row.sessionId}' WHERE session_id = '${row.sessionId}'",
+                        )
+                    }
+                }
+            }
+            val expected = allRows().associate { it.subject to it.approvedSessionId.orEmpty() }
+
+            backfill().forEach { sql(it) }
+
+            assertEquals(expected, expected.mapValues { named(it.key) })
+            assertTrue(expected.values.any { it.isEmpty() } && expected.values.any { it.isNotEmpty() })
+        }
+
+    private suspend fun allRows(): List<Verification> = rows.withoutPersonKey(KycEnvironment.LIVE, null, 1_000)
 
     /** The migration's own updates, run again over rows as an older server left them. */
     private fun backfill(): List<String> =

@@ -121,8 +121,9 @@ data class Verification(
     /** The key of the person, whatever document they showed; null on a live approval from before it existed. */
     val personKey: String? = null,
     /**
-     * The session of the last live approval, kept while later checks run (V22): read it as [approvedSessionId].
-     * [UNKNOWN_SESSION] when the account was verified and nobody can say in which session, or that one was taken back.
+     * The live approval the account's face is known from, kept while later checks run (V22): read it as
+     * [approvedSessionId]. [UNKNOWN_SESSION] when the account was verified and nobody can say in which session, or
+     * that one was taken back.
      */
     val approvedIn: String? = null,
     /** Sessions ever started. */
@@ -141,15 +142,55 @@ data class Verification(
     val identityKeys: List<String> get() = listOfNotNull(identityKey, personKey)
 
     /**
-     * The session this account was last approved in, unless it was taken back: the one a face or a document may be
-     * compared with, whatever checks were started since. An approval whose document has expired still counts. The
-     * row's own session is looked at first, because an older server doesn't write [approvedIn].
+     * The row's own session is an approval nobody has taken back; one whose document has expired since still counts.
+     * [verifiedAt] is what tells it from a check held for staff whose document then expired.
      */
-    val approvedSessionId: String?
+    private val stands: Boolean
         get() {
             val hasExpired = status == VerificationStatus.EXPIRED && reason == VerificationReason.DOCUMENT_EXPIRED
-            val stands = verifiedAt != null && (status == VerificationStatus.VERIFIED || hasExpired)
-            return if (stands) sessionId else approvedIn?.takeUnless { it == UNKNOWN_SESSION || it == sessionId }
+            return verifiedAt != null && (status == VerificationStatus.VERIFIED || hasExpired)
+        }
+
+    /**
+     * The approved session a recovery check's face is compared with, unless it was taken back or isn't known. Not
+     * always the last approval: a later one replaces it only when its face was linked to this one ([approvedAgain]).
+     * An older server doesn't write [approvedIn]; then the row's own session is it, while that one stands.
+     */
+    val approvedSessionId: String?
+        get() =
+            when (approvedIn) {
+                null, sessionId -> sessionId.takeIf { stands }
+                UNKNOWN_SESSION -> null
+                else -> approvedIn
+            }
+
+    /** The approval the keys came from, for reading its document again: the row's own while it stands. */
+    val keyedSessionId: String? get() = if (stands) sessionId else approvedSessionId
+
+    /**
+     * [approvedIn] once another session replaces the row's: an approval that stands gets its name, and one that was
+     * taken back is known only to have happened.
+     */
+    fun approvedBefore(nextSessionId: String?): String? =
+        when {
+            environment != KycEnvironment.LIVE || nextSessionId == sessionId -> approvedIn
+            approvedSessionId != null -> approvedSessionId
+            approvedIn != null -> UNKNOWN_SESSION
+            else -> null
+        }
+
+    /**
+     * [approvedIn] once the row's own session is approved, its face linked to the account's checks in
+     * [linkedSessions]. The first approval names itself. A later one does only when the provider ties its face to
+     * the session named before: the right ID number on a good forgery passes the check, and must not make the
+     * forger's face the owner's. When that session isn't known, no approval can ever show it is the owner's.
+     */
+    fun approvedAgain(linkedSessions: Set<String>): String? =
+        when {
+            environment != KycEnvironment.LIVE -> approvedIn
+            !wasVerified || approvedIn == sessionId -> sessionId
+            approvedSessionId == sessionId || approvedSessionId in linkedSessions -> sessionId
+            else -> approvedSessionId ?: UNKNOWN_SESSION
         }
 
     /**

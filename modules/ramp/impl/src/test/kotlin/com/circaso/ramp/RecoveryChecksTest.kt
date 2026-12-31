@@ -14,6 +14,7 @@ import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.BlockReason
 import com.circaso.ramp.domain.models.RecoveryCheck
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.shared.Network
@@ -483,6 +484,65 @@ class RecoveryChecksTest {
             approve(proofs = proofs(faces = listOf(match(sessionId = theirs))))
             read()
             assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answer(), "the thief's own check links nobody")
+        }
+
+    @Test
+    fun `a forgery with the owner's number never makes the forger the owner`() =
+        runTest {
+            verified()
+            val owners = account().sessionId!!
+            ramp.didit.set(owners, KycStatus.DOCUMENT_EXPIRED)
+            ramp.webhook(owners, KycEnvironment.LIVE)
+            ramp.startKyc(amina, TESTNET)
+            val forged = ramp.sessionOf(Subject.user(amina))
+            val faces = listOf(match(sessionId = "another"))
+            ramp.didit.set(forged, KycStatus.APPROVED, passport, proofs = proofs(faces = faces))
+            ramp.webhook(forged, KycEnvironment.LIVE)
+            assertEquals(VerificationStatus.VERIFIED, account().status, "nobody is refused for it")
+
+            val byForger = proofs(faces = listOf(match(sessionId = forged)))
+            assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answerOf(passport, byForger))
+            approve(proofs = proofs(faces = listOf(match(sessionId = owners))))
+            read()
+            assertEquals(same, answer(), "and the owner still is")
+        }
+
+    /** The account is approved again after its document expired, with nothing linking the face to the first check. */
+    private suspend fun approvedAgain(): String {
+        val before = account().sessionId!!
+        ramp.didit.set(before, KycStatus.DOCUMENT_EXPIRED)
+        ramp.webhook(before, KycEnvironment.LIVE)
+        ramp.verified(amina, passport)
+        assertEquals(VerificationStatus.VERIFIED, account().status)
+        return before
+    }
+
+    @Test
+    fun `an owner whose approved session is gone at the provider is unclear, by whichever check they are linked`() =
+        runTest {
+            verified()
+            val gone = approvedAgain()
+            ramp.didit.forget(gone)
+            start()
+            for (linked in listOf(gone, account().sessionId!!)) {
+                approve(passport, proofs(faces = listOf(match(sessionId = linked))))
+                read()
+                assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answer())
+            }
+        }
+
+    @Test
+    fun `an owner whose approved session was never known is unclear, though verified again since`() =
+        runTest {
+            verified()
+            ramp.verificationRows.rows.replaceAll { _, row -> row.copy(approvedIn = Verification.UNKNOWN_SESSION) }
+            val first = approvedAgain()
+            start()
+            for (linked in listOf(first, account().sessionId!!)) {
+                approve(passport, proofs(faces = listOf(match(sessionId = linked))))
+                read()
+                assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answer())
+            }
         }
 
     @Test

@@ -1372,18 +1372,17 @@ class MemoryVerifications : VerificationRepository {
             verification.copy(
                 identityKey = before?.identityKey ?: verification.identityKey,
                 personKey = before?.personKey ?: verification.personKey,
-                approvedIn = if (before == null) verification.approvedIn else approvalKept(before, verification),
+                approvedIn =
+                    if (before ==
+                        null
+                    ) {
+                        verification.approvedIn
+                    } else {
+                        before.approvedBefore(verification.sessionId)
+                    },
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
     }
-
-    private fun approvalKept(before: Verification, next: Verification): String? =
-        when {
-            before.environment != KycEnvironment.LIVE || before.sessionId == next.sessionId -> before.approvedIn
-            before.approvedSessionId != null -> before.approvedSessionId
-            before.approvedIn != null -> Verification.UNKNOWN_SESSION
-            else -> null
-        }
 
     override suspend fun move(
         subject: Subject,
@@ -1415,6 +1414,7 @@ class MemoryVerifications : VerificationRepository {
         identityKey: String?,
         personKey: String?,
         at: Instant,
+        linkedSessions: Set<String>,
     ): VerifiedOutcome {
         val row =
             rows[subject to environment]?.takeIf { it.sessionId == sessionId } ?: return VerifiedOutcome.AlreadyThere
@@ -1438,7 +1438,7 @@ class MemoryVerifications : VerificationRepository {
                 isSubmitted = false,
                 identityKey = identityKey ?: row.identityKey,
                 personKey = personKey ?: row.personKey,
-                approvedIn = if (environment == KycEnvironment.LIVE) sessionId else row.approvedIn,
+                approvedIn = row.approvedAgain(linkedSessions),
                 sessionToken = null,
                 sessionUrl = null,
                 sessionExpiresAt = null,

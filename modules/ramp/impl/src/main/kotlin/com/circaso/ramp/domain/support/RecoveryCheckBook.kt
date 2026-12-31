@@ -201,7 +201,7 @@ class RecoveryCheckBook(
      * was, while the provider shows it. [ApprovedDocuments.Read.Gone] too where there is nothing to read.
      */
     private suspend fun olderPersonOf(account: Verification, isNeeded: Boolean): ApprovedDocuments.Read {
-        val isOlder = account.personKey == null && account.approvedSessionId != null
+        val isOlder = account.personKey == null && account.keyedSessionId != null
         return if (isOlder && isNeeded) documents.of(account) else ApprovedDocuments.Read.Gone
     }
 
@@ -210,7 +210,7 @@ class RecoveryCheckBook(
         val id = reference.removePrefix(MERCHANT).takeIf { it != reference } ?: return false
         val merchantId = runCatching { UUID.fromString(id) }.getOrNull() ?: return false
         val merchant = verifications.find(Subject.merchant(MerchantId(merchantId)), LIVE) ?: return false
-        return merchant.approvedSessionId != null && merchant.identityKeys.any { it in keys }
+        return merchant.keyedSessionId != null && merchant.identityKeys.any { it in keys }
     }
 
     /**

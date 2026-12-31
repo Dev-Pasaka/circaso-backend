@@ -26,9 +26,9 @@ class ApprovedDocuments(private val providers: KycProviders, private val identit
         data object Down : Read
     }
 
-    /** From the session the account was approved in, whatever was started since. */
+    /** From the approval the account's keys came from, whatever was started since. */
     suspend fun of(row: Verification): Read {
-        val sessionId = row.approvedSessionId ?: row.sessionId ?: return Read.Gone
+        val sessionId = row.keyedSessionId ?: row.sessionId ?: return Read.Gone
         val provider = providers.named(row.provider) ?: return Read.Gone
         return when (val asked = provider.decision(row.environment, sessionId)) {
             is Resource.Success -> documentIn(asked.data, row)?.let { Read.Found(it) } ?: Read.Gone

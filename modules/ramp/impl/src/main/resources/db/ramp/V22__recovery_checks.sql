@@ -24,12 +24,15 @@ CREATE UNIQUE INDEX recovery_checks_session_key ON ramp.recovery_checks (session
 CREATE INDEX recovery_checks_open_idx ON ramp.recovery_checks (checked_at) WHERE answer = 'PENDING';
 CREATE INDEX recovery_checks_matched_idx ON ramp.recovery_checks (decided_at) WHERE matched_key IS NOT NULL;
 
--- Who was really verified, and in which session: kept while later checks run, so a new one can't hide whose the
--- account is. '' says "verified, in a session nobody can name any more". An older server never writes it; the code
+-- Who was really verified, and in which session their face is known from: kept while later checks run, and moved by a
+-- later approval only when its face is linked to it, so a new check can't hide whose the account is. '' says
+-- "verified, in a session nobody can name any more". An older server never writes it; the code
 -- reads the row's own session first and takes a person_key as proof too.
 ALTER TABLE ramp.verifications ADD COLUMN approved_session_id text;
 UPDATE ramp.verifications SET approved_session_id = session_id
     WHERE environment = 'LIVE'
+      -- without it, a check held for staff whose document then expired would pass for an approval
+      AND verified_at IS NOT NULL
       AND (status = 'VERIFIED' OR (status = 'EXPIRED' AND reason = 'document_expired'));
 -- Being checked again, or ended since: a key was only ever kept with an approval, but for the ones held for staff.
 UPDATE ramp.verifications SET approved_session_id = ''
