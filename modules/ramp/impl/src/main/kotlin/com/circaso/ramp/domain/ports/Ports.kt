@@ -95,6 +95,13 @@ interface IdentityKeys {
 
     /** The key for [document], or null when the server has no master key. */
     fun of(document: KycDocument): String?
+
+    /**
+     * The key for the person [document] belongs to: made from its country and their national ID number, so every
+     * document of theirs gives the same one. Null when the document gives no ID number (never the document's own
+     * number instead), or the server has no master key.
+     */
+    fun ofPerson(document: KycDocument): String?
 }
 
 /**

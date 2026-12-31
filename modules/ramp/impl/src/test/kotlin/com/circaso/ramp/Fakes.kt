@@ -318,8 +318,10 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
     fun sessionOf(subject: Subject): String =
         sessions.last { it.request.subject == subject.reference }.session.sessionId
 
-    fun approve(sessionId: String, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) =
-        set(sessionId, KycStatus.APPROVED, document = document)
+    fun approve(
+        sessionId: String,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678", "12345678"),
+    ) = set(sessionId, KycStatus.APPROVED, document = document)
 
     fun decline(sessionId: String, reason: KycDeclineReason = KycDeclineReason.DOCUMENT) =
         set(sessionId, KycStatus.DECLINED, reason = reason)
@@ -401,7 +403,13 @@ class InstantKycProvider : KycProvider {
         Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> =
-        Resource.success(KycDecision(KycStatus.APPROVED, null, KycDocument("KEN", "Local", sessionId)))
+        Resource.success(
+            KycDecision(
+                KycStatus.APPROVED,
+                null,
+                KycDocument("KEN", "Local", sessionId, "1${sessionId.hashCode().toUInt()}"),
+            ),
+        )
 }
 
 class FakeKycProviders(private val offered: Map<String, KycProvider>) : KycProviders {

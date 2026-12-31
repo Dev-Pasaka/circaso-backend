@@ -136,7 +136,16 @@ enum class KycDeclineReason {
  * The document a person was approved with: what the ramp computes its identity key from, once, and never stores or
  * logs. The string form hides all of it.
  */
-class KycDocument(val issuingCountry: String, val type: String, val number: String) {
+class KycDocument(
+    val issuingCountry: String,
+    val type: String,
+    val number: String,
+    /**
+     * The person's national ID number, the same on every document they hold. [number] is the document's own (an ID
+     * card's serial, a passport's number) and changes with it. Null when the provider didn't give one beyond doubt.
+     */
+    val nationalIdNumber: String? = null,
+) {
     override fun toString(): String = "KycDocument(***)"
 }
 

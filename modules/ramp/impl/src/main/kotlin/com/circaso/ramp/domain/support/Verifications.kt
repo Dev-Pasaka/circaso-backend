@@ -12,6 +12,7 @@ import com.circaso.ramp.api.UserVerificationChanged
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.BlockReason
+import com.circaso.ramp.domain.models.IdentityClaimLost
 import com.circaso.ramp.domain.models.KycLink
 import com.circaso.ramp.domain.models.KycState
 import com.circaso.ramp.domain.models.KycView
@@ -59,7 +60,9 @@ import java.time.Instant
  * a capture they completed. It is learnt, and unlearnt, only in [refresh].
  *
  * **Identity.** On a live approval the document's country, type and number are turned into the identity key and
- * dropped. A key that is barred refuses the account and bars it too; a key that already verified another account of
+ * dropped, and so are its country and the person's national ID number into the person key, which is the same on every
+ * document they hold. Without an ID number the person is held for staff. A key that is barred refuses the account and
+ * bars it too; a key that already verified another account of
  * the same kind refuses this one (`identity_in_use`). In the sandbox no key is kept at all: its checks read the same
  * sample document for everybody, so a key there would make every tester the same person.
  *
@@ -100,7 +103,7 @@ class Verifications(
         rows.find(subject, environment)?.status == VerificationStatus.VERIFIED
 
     override suspend fun isBlocked(userId: UserId, environment: KycEnvironment): Boolean =
-        blocks.isBlocked(userId, rows.find(Subject.user(userId), environment)?.identityKey)
+        blocks.isBlocked(userId, rows.find(Subject.user(userId), environment)?.identityKeys.orEmpty())
 
     /** The subject's verification as [current] network's settings see it. */
     suspend fun view(subject: Subject, current: RampSettings): KycView =
@@ -278,6 +281,7 @@ class Verifications(
             sessionUrl = session.url,
             sessionExpiresAt = session.expiresAt ?: now.plus(current.kycPendingFor),
             identityKey = row?.identityKey,
+            personKey = row?.personKey,
             attempts = (row?.attempts ?: 0) + count,
             attemptDay = today,
             attemptsOnDay = (row?.attemptsOn(today) ?: 0) + count,
@@ -377,49 +381,132 @@ class Verifications(
             rows.touch(row.subject, row.environment, now)
             return row
         }
+        if (row.environment != KycEnvironment.LIVE) return verifiedWithoutKeys(row, sessionId, now)
+        val document =
+            decision.document ?: return moved(row, sessionId, declined(VerificationReason.DOCUMENT_UNREADABLE), now)
         val identityKey =
-            if (row.environment == KycEnvironment.LIVE) {
-                val document =
-                    decision.document
-                        ?: return moved(row, sessionId, declined(VerificationReason.DOCUMENT_UNREADABLE), now)
-                identities.of(document) ?: return row.also { alerts.stuck("kyc.identity_key", "no_master_key") }
-            } else {
-                null
+            identities.of(document) ?: return row.also { alerts.stuck("kyc.identity_key", "no_master_key") }
+        val personKey = identities.ofPerson(document)
+        val settled =
+            try {
+                transactor.run("kyc.approve") {
+                    // The person's rows are the lock: `BlockUser` takes them too, so a block and an approval never
+                    // miss each other.
+                    rows.lock(row.subject)
+                    settle(row, sessionId, identityKey, personKey, now)
+                }
+            } catch (_: IdentityClaimLost) {
+                Settled.InUse
             }
-        if (identityKey != null && blocks.hasIdentity(identityKey)) return refuseBarred(row, sessionId, now)
-        return when (val outcome = rows.verify(row.subject, row.environment, sessionId, identityKey, now)) {
-            is VerifiedOutcome.Moved -> outcome.verification.also { announceAfter(it) }.also { tell(it) }
-            VerifiedOutcome.AlreadyThere -> current(row)
-            VerifiedOutcome.IdentityInUse -> moved(row, sessionId, declined(VerificationReason.IDENTITY_IN_USE), now)
+        return when (settled) {
+            is Settled.Moved -> {
+                val isVerified = settled.row.status == VerificationStatus.VERIFIED
+                if (isVerified) announceAfter(settled.row) else settled.event?.let { bus.publish(it) }
+                if (settled.row.reason == VerificationReason.IDENTITY_UNCONFIRMED) {
+                    alerts.stuck("kyc.identity", "no_id_number")
+                }
+                settled.row.also { tell(it) }
+            }
+
+            Settled.Unchanged -> {
+                rows.touch(row.subject, row.environment, now)
+                current(row)
+            }
+
+            Settled.InUse -> {
+                moved(row, sessionId, declined(VerificationReason.IDENTITY_IN_USE), now)
+            }
         }
     }
 
-    /** A barred identity came back on another account: that account is refused, and a user is barred too. */
-    private suspend fun refuseBarred(
+    /** How a live approval ended. [Moved.event] was written with the move; a verified row's is written after it. */
+    private sealed interface Settled {
+        class Moved(val row: Verification, val event: EventEnvelope?) : Settled
+
+        data object Unchanged : Settled
+
+        data object InUse : Settled
+    }
+
+    /**
+     * A live approval, inside its transaction. A barred identity is refused. Without a [personKey] nothing says who
+     * the person is across documents, so a barred one couldn't be told from anybody else: they wait for staff, their
+     * document's key kept so that barring them bars it. Somebody barred while their check was open is verified as
+     * they would have been, and every key they turn out to have is barred with them.
+     */
+    private suspend fun settle(
+        row: Verification,
+        sessionId: String,
+        identityKey: String,
+        personKey: String?,
+        now: Instant,
+    ): Settled {
+        val keys = listOfNotNull(identityKey, personKey)
+        blocks.ofIdentity(keys)?.let { return refuse(row, sessionId, it, keys, now) }
+        val outcome =
+            if (personKey == null) {
+                rows.hold(row.subject, row.environment, sessionId, identityKey, now)
+            } else {
+                rows.verify(row.subject, row.environment, sessionId, identityKey, personKey, now)
+            }
+        return when (outcome) {
+            VerifiedOutcome.AlreadyThere -> {
+                Settled.Unchanged
+            }
+
+            VerifiedOutcome.IdentityInUse -> {
+                Settled.InUse
+            }
+
+            is VerifiedOutcome.Moved -> {
+                row.subject.userId
+                    ?.let { blocks.ofUser(it) }
+                    ?.let { bar(keys, it, now) }
+                val isHeld = outcome.verification.status != VerificationStatus.VERIFIED
+                val event = if (isHeld) announcement(outcome.verification)?.also { outbox.write(it) } else null
+                Settled.Moved(outcome.verification, event)
+            }
+        }
+    }
+
+    /**
+     * A barred identity came back on another account: that account is refused, and a user is barred too. Whichever of
+     * their [keys] wasn't barred yet is now, under the same [block], so lifting that one lifts them all.
+     */
+    private suspend fun refuse(
+        row: Verification,
+        sessionId: String,
+        block: Block,
+        keys: List<String>,
+        now: Instant,
+    ): Settled {
+        val refused = declined(VerificationReason.BLOCKED)
+        val moved = rows.move(row.subject, row.environment, sessionId, refused, now) ?: return Settled.Unchanged
+        row.subject.userId?.let {
+            blocks.add(Block(Uuid7.generate(), it, null, BlockReason.IDENTITY, "", null, SYSTEM, now))
+        }
+        bar(keys, block, now)
+        return Settled.Moved(moved, announcement(moved)?.also { outbox.write(it) })
+    }
+
+    private suspend fun bar(
+        keys: List<String>,
+        block: Block,
+        now: Instant,
+    ) {
+        keys.forEach { blocks.add(block.onKey(it, now)) }
+    }
+
+    /** An approval where no identity is kept (the sandbox). */
+    private suspend fun verifiedWithoutKeys(
         row: Verification,
         sessionId: String,
         now: Instant,
-    ): Verification {
-        val refused =
-            transactor.run("kyc.refuse-barred") {
-                val moved =
-                    rows.move(
-                        row.subject,
-                        row.environment,
-                        sessionId,
-                        declined(VerificationReason.BLOCKED),
-                        now,
-                    )
-                val userId = row.subject.userId
-                if (moved != null && userId != null) {
-                    blocks.add(Block(Uuid7.generate(), userId, null, BlockReason.IDENTITY, "", null, SYSTEM, now))
-                }
-                moved?.let { it to announcement(it)?.also { event -> outbox.write(event) } }
-            } ?: return current(row)
-        refused.second?.let { bus.publish(it) }
-        tell(refused.first)
-        return refused.first
-    }
+    ): Verification =
+        when (val outcome = rows.verify(row.subject, row.environment, sessionId, null, null, now)) {
+            is VerifiedOutcome.Moved -> outcome.verification.also { announceAfter(it) }.also { tell(it) }
+            else -> current(row)
+        }
 
     private suspend fun moved(
         row: Verification,

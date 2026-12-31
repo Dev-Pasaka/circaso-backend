@@ -16,7 +16,8 @@ data class OpsMerchantWallet(val network: Network, val blockchain: String, val a
 /**
  * A subject's identity verification in one provider environment ([environment]: `SANDBOX` or `LIVE`; a network's
  * settings name the one it trusts). [status]: `PENDING`, `IN_REVIEW`, `VERIFIED`, `DECLINED` or `EXPIRED`; someone who
- * never started has none. [reason] is the ramp's own code (`document`, `identity_in_use`, `blocked`, …).
+ * never started has none. [reason] is the ramp's own code (`document`, `identity_in_use`, `blocked`,
+ * `identity_unconfirmed`, …).
  * [hasIdentity] says an identity key is held (a live approval); the key itself, like the document, never leaves the ramp.
  */
 data class OpsRampVerification(

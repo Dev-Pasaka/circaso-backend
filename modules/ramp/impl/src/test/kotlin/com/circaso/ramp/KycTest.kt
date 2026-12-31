@@ -15,10 +15,12 @@ import com.circaso.ramp.domain.models.KycState
 import com.circaso.ramp.domain.models.KycView
 import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.RampState
+import com.circaso.ramp.domain.models.RekeyReport
 import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.support.SettingsBook
+import com.circaso.ramp.domain.usecases.RekeyIdentities
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
@@ -62,7 +64,7 @@ class KycTest {
     /** The testnet verifies real people: identity keys are kept, as they are on mainnet. */
     private fun live() = ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE) }
 
-    private val id = KycDocument("KEN", "Identity Card", "12345678")
+    private val id = KycDocument("KEN", "Identity Card", "12345678", "12345678")
 
     // Starting and resuming
 
@@ -605,7 +607,7 @@ class KycTest {
 
             start(bob)
             // The same document, as another scan reads it: spacing, case and punctuation don't make a new person.
-            ramp.didit.approve(session(bob), KycDocument(" ken ", "identity  card", "12-345 678"))
+            ramp.didit.approve(session(bob), KycDocument(" ken ", "identity  card", "12-345 678", "12345678"))
             ramp.webhook(session(bob), KycEnvironment.LIVE)
 
             val refused = status(bob).verification
@@ -627,7 +629,7 @@ class KycTest {
             // Another document is another identity.
             val carol = ramp.user("+254700000003")
             start(carol)
-            ramp.didit.approve(session(carol), KycDocument("KEN", "Identity Card", "87654321"))
+            ramp.didit.approve(session(carol), KycDocument("KEN", "Identity Card", "87654321", "87654321"))
             ramp.webhook(session(carol), KycEnvironment.LIVE)
             assertEquals(KycState.VERIFIED, status(carol).verification.state)
         }
@@ -675,7 +677,7 @@ class KycTest {
             val block = ramp.blockUser(amina, BlockReason.OPS, "reversed a payment", "staff-1").value()
 
             assertEquals(amina, block.userId)
-            assertEquals(2, ramp.blocks.rows.size, "the user, and the identity they verified with")
+            assertEquals(3, ramp.blocks.rows.size, "the user, the document they verified with, and the person")
             assertTrue(status().blocked)
             assertFalse(status().verification.canStart)
             assertFalse(status().canTradeNow())
@@ -696,6 +698,272 @@ class KycTest {
             assertEquals(BlockReason.IDENTITY to "system", systems.reason to systems.createdBy)
             assertEquals(RampError.Blocked, ramp.quote(again).error())
         }
+
+    // One person, one key, whatever document they show (2026-12-31)
+
+    /** The same made-up person's ID card, a replacement of it with another serial, and their passport. */
+    private val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+    private val newCard = KycDocument("KEN", "Identity Card", "200000025", "10000008")
+    private val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+
+    private suspend fun approve(userId: UserId, document: KycDocument) {
+        start(userId)
+        ramp.didit.approve(session(userId), document)
+        ramp.webhook(session(userId), KycEnvironment.LIVE)
+    }
+
+    /** As every live verification was before the person key: only the key of the document. */
+    private fun forgetPersonKeys() {
+        ramp.verificationRows.rows.replaceAll { _, row -> row.copy(personKey = null) }
+    }
+
+    private val rekey =
+        RekeyIdentities(
+            ramp.verificationRows,
+            ramp.blocks,
+            ramp.kycProviders,
+            ramp.identities,
+            DirectTransactor(),
+            ramp.clock,
+        )
+
+    @Test
+    fun `a barred person is refused on a passport and on a replaced card`() =
+        runTest {
+            live()
+            approve(amina, card)
+            ramp.blockUser(amina, BlockReason.REVERSAL, "why", "staff-1")
+
+            for ((phone, document) in listOf("+254700000021" to passport, "+254700000022" to newCard)) {
+                val again = ramp.user(phone)
+                approve(again, document)
+                assertEquals("blocked", status(again).verification.reason?.code)
+                assertTrue(status(again).blocked)
+            }
+
+            ramp.unblockUser(amina)
+            assertTrue(ramp.blocks.rows.none { it.identityKey != null }, "lifting it lifts every key it spread to")
+        }
+
+    @Test
+    fun `one person can't verify two accounts with two documents`() =
+        runTest {
+            live()
+            val bob = ramp.user("+254700000002")
+            approve(amina, card)
+            approve(bob, passport)
+
+            assertEquals("identity_in_use", status(bob).verification.reason?.code)
+        }
+
+    @Test
+    fun `without an ID number the person is held for staff, and no key is made from the document's own number`() =
+        runTest {
+            live()
+            approve(amina, KycDocument("KEN", "Identity Card", "200000017", null))
+
+            val held = status().verification
+            assertEquals(KycState.IN_REVIEW, held.state)
+            assertEquals("identity_unconfirmed", held.reason?.code)
+            assertFalse(held.canStart || held.isVerified)
+            val kept = row(environment = KycEnvironment.LIVE)!!
+            assertEquals(ramp.identities.of(card), kept.identityKey, "so that barring them bars the document")
+            assertNull(kept.personKey)
+            assertEquals(RampError.KycRequired, ramp.quote().error())
+
+            ramp.webhook(session(), KycEnvironment.LIVE)
+            assertEquals(KycState.IN_REVIEW, status().verification.state, "said again, still held")
+        }
+
+    @Test
+    fun `a block from before the person key still holds, ID number or not`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            assertEquals(1, ramp.blocks.rows.count { it.identityKey != null }, "only the document's key, as before")
+
+            val unread = ramp.user("+254700000021")
+            approve(unread, KycDocument("KEN", "Identity Card", "200000017", null))
+            assertEquals("blocked", status(unread).verification.reason?.code)
+
+            // Seen with an ID number once, the person is barred on every document from then on.
+            approve(ramp.user("+254700000022"), card)
+            val onPassport = ramp.user("+254700000023")
+            approve(onPassport, passport)
+            assertEquals("blocked", status(onPassport).verification.reason?.code)
+        }
+
+    @Test
+    fun `re-keying gives older verifications and blocks the person key, and a dry run changes nothing`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            val before = ramp.blocks.rows.toList()
+
+            val dry = rekey(apply = false)
+            assertEquals(RekeyReport(keyed = 1), dry, "she is barred already: nobody new is")
+            assertNull(row(environment = KycEnvironment.LIVE)!!.personKey)
+            assertEquals(before, ramp.blocks.rows)
+
+            assertEquals(dry, rekey(apply = true))
+            assertNotNull(row(environment = KycEnvironment.LIVE)!!.personKey)
+            assertTrue(ramp.blocks.rows.containsAll(before), "nothing barred before is let go")
+            assertTrue(status().blocked)
+            val again = ramp.user("+254700000021")
+            approve(again, passport)
+            assertEquals("blocked", status(again).verification.reason?.code)
+            assertEquals(RekeyReport(), rekey(apply = true), "nothing left to do")
+        }
+
+    @Test
+    fun `barring someone who is held bars their document, so a better scan of it on a new account is refused`() =
+        runTest {
+            live()
+            approve(amina, KycDocument("KEN", "Identity Card", "200000017", null))
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+
+            val again = ramp.user("+254700000021")
+            approve(again, card)
+            assertEquals("blocked", status(again).verification.reason?.code)
+            val onPassport = ramp.user("+254700000022")
+            approve(onPassport, passport)
+            assertEquals("blocked", status(onPassport).verification.reason?.code)
+        }
+
+    @Test
+    fun `someone barred while their check was open has every key they turn out to have barred`() =
+        runTest {
+            live()
+            start()
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            ramp.didit.approve(session(), card)
+            ramp.webhook(session(), KycEnvironment.LIVE)
+
+            assertTrue(status().blocked)
+            assertEquals(listOf(amina, amina), ramp.blocks.rows.mapNotNull { it.sourceUserId })
+            ramp.resetVerification(aminaSubject, KycEnvironment.LIVE)
+            val again = ramp.user("+254700000021")
+            approve(again, passport)
+            assertEquals("blocked", status(again).verification.reason?.code)
+        }
+
+    @Test
+    fun `re-keying bars a barred person's other account, whichever of the two is read first`() {
+        for (isOlderBarred in listOf(true, false)) {
+            runTest {
+                val ramp = KycTest()
+                ramp.secondAccount(isOlderBarred)
+            }
+        }
+    }
+
+    private suspend fun secondAccount(isOlderBarred: Boolean) {
+        live()
+        val accounts = listOf(amina, ramp.user("+254700000002")).sortedBy { it.value }
+        approve(accounts[0], card)
+        forgetPersonKeys()
+        approve(accounts[1], passport)
+        forgetPersonKeys()
+        val (barred, other) = if (isOlderBarred) accounts else accounts.reversed()
+        ramp.blockUser(barred, BlockReason.OPS, "why", "staff-1")
+        assertFalse(status(other).blocked, "the gap: they trade on")
+
+        val dry = rekey(apply = false)
+        assertFalse(status(other).blocked, "a dry run changes nothing")
+        assertEquals(dry, rekey(apply = true))
+
+        assertEquals(listOf(other), dry.newlyBarred)
+        assertEquals(listOf(Subject.user(other)), dry.sharing)
+        assertTrue(status(other).blocked && status(barred).blocked)
+        ramp.unblockUser(barred)
+        assertFalse(status(other).blocked || status(barred).blocked, "lifted together")
+    }
+
+    @Test
+    fun `re-keying names an account verified since the person key that it is about to bar`() =
+        runTest {
+            live()
+            val since = ramp.user("+254700000002")
+            approve(amina, card)
+            forgetPersonKeys()
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            approve(since, passport)
+            assertFalse(status(since).blocked, "her old block knows only the card")
+
+            val dry = rekey(apply = false)
+
+            assertEquals(listOf(since), dry.newlyBarred)
+            assertEquals(dry, rekey(apply = true))
+            assertTrue(status(since).blocked)
+        }
+
+    @Test
+    fun `re-keying names the barred it can't settle`() =
+        runTest {
+            live()
+            val reset = ramp.user("+254700000002")
+            approve(amina, card)
+            approve(reset, KycDocument("KEN", "Identity Card", "200000033", "10000016"))
+            forgetPersonKeys()
+            listOf(amina, reset).forEach { ramp.blockUser(it, BlockReason.OPS, "why", "staff-1") }
+            ramp.resetVerification(Subject.user(reset), KycEnvironment.LIVE)
+            ramp.didit.approve(session(), KycDocument("KEN", "Identity Card", "200000017", null))
+
+            val report = rekey(apply = false)
+
+            assertEquals(listOf(amina), report.barredUnsettled)
+            assertEquals(listOf(reset), report.barredWithoutVerification)
+        }
+
+    @Test
+    fun `re-keying leaves alone, and reports, what it can't settle`() =
+        runTest {
+            live()
+            val twin = ramp.user("+254700000002")
+            val numberless = ramp.user("+254700000003")
+            val gone = ramp.user("+254700000004")
+            approve(amina, card)
+            forgetPersonKeys()
+            approve(twin, passport)
+            forgetPersonKeys()
+            approve(numberless, KycDocument("KEN", "Identity Card", "200000033", "10000016"))
+            approve(gone, KycDocument("KEN", "Identity Card", "200000041", "10000024"))
+            forgetPersonKeys()
+            ramp.didit.approve(session(numberless), KycDocument("KEN", "Identity Card", "200000033", null))
+            ramp.didit.approve(session(gone), KycDocument("KEN", "Identity Card", "200000058", "10000024"))
+
+            val dry = rekey(apply = false)
+            val done = rekey(apply = true)
+
+            assertEquals(dry, done)
+            assertEquals(1, done.keyed)
+            assertEquals(1, done.sharing.size, "two accounts, one person")
+            assertEquals(listOf(Subject.user(numberless)), done.withoutNumber)
+            assertEquals(listOf(Subject.user(gone)), done.unread, "not the document the key was made from")
+            for (user in listOf(amina, twin, numberless, gone)) {
+                assertEquals(VerificationStatus.VERIFIED, row(user, KycEnvironment.LIVE)!!.status)
+            }
+        }
+
+    @Test
+    fun `the person key is the same on every document and never falls back to the document's number`() {
+        val keys = HmacIdentityKeys { EnvelopeVault.masterKey(MASTER_KEY) }
+        val key = keys.ofPerson(card)!!
+
+        assertEquals("KEN|10000008", HmacIdentityKeys.personMessage(card))
+        assertEquals(listOf(key, key), listOf(newCard, passport).map { keys.ofPerson(it) })
+        assertEquals(key, keys.ofPerson(KycDocument(" ken", "Passport", "X", "010 000 008")), "spacing, leading zeros")
+        assertNotEquals(key, keys.ofPerson(KycDocument("UGA", "Passport", "X", "10000008")))
+        assertNotEquals(key, keys.of(KycDocument("KEN", "", "10000008")), "never the document key's namesake")
+        for (none in listOf(null, "", " - ", "000")) {
+            assertNull(keys.ofPerson(KycDocument("KEN", "Identity Card", "200000017", none)))
+        }
+        assertNull(HmacIdentityKeys { null }.ofPerson(card))
+    }
 
     @Test
     fun `lifting a block lifts the identity's with it, and staff list who is barred`() =
@@ -771,12 +1039,20 @@ class KycTest {
         val key = keys.of(id)!!
 
         assertEquals("KEN|IDENTITY CARD|12345678", HmacIdentityKeys.message(id))
-        val untidy = KycDocument(" ken", "Identity   card ", " a 123-456/78 ")
+        val untidy = KycDocument(" ken", "Identity   card ", " a 123-456/78 ", "12345678")
         assertEquals("KEN|IDENTITY CARD|A12345678", HmacIdentityKeys.message(untidy))
-        assertEquals(key, keys.of(KycDocument("ken ", "identity card", "1234 5678")), "the same document, the same key")
-        assertNotEquals(key, keys.of(KycDocument("UGA", "Identity Card", "12345678")), "another country")
-        assertNotEquals(key, keys.of(KycDocument("KEN", "Passport", "12345678")), "another kind of document")
-        assertNotEquals(key, keys.of(KycDocument("KEN", "Identity Card", "12345679")))
+        assertEquals(
+            key,
+            keys.of(KycDocument("ken ", "identity card", "1234 5678", "12345678")),
+            "the same document, the same key",
+        )
+        assertNotEquals(key, keys.of(KycDocument("UGA", "Identity Card", "12345678", "12345678")), "another country")
+        assertNotEquals(
+            key,
+            keys.of(KycDocument("KEN", "Passport", "12345678", "12345678")),
+            "another kind of document",
+        )
+        assertNotEquals(key, keys.of(KycDocument("KEN", "Identity Card", "12345679", "12345679")))
         assertEquals(key, HmacIdentityKeys { EnvelopeVault.masterKey(MASTER_KEY) }.of(id), "the same on every server")
         val other = HmacIdentityKeys { EnvelopeVault.masterKey(MASTER_KEY.reversed()) }
         assertNotEquals(key, other.of(id), "another master key gives other keys: it must never change")
@@ -1045,7 +1321,7 @@ class KycTest {
             val started = (ramp.startKyc(amina, TESTNET) as Resource.Success).data
             assertNotNull(started.link)
             val session = ramp.sessionOf(Subject.user(amina))
-            ramp.didit.approve(session, KycDocument("KEN", "Identity Card", "12345678"))
+            ramp.didit.approve(session, KycDocument("KEN", "Identity Card", "12345678", "12345678"))
             ramp.webhook(session)
 
             val after = (ramp.getKyc(amina, TESTNET) as Resource.Success).data

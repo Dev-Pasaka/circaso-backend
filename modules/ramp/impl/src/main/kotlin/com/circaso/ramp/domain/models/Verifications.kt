@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.models
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.ramp.api.MerchantId
 import com.circaso.shared.UserId
+import com.circaso.shared.Uuid7
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -79,6 +80,9 @@ enum class VerificationReason(val code: String, val canRetry: Boolean = true) {
     /** This identity is barred from the ramp. */
     BLOCKED("blocked", canRetry = false),
 
+    /** Approved, but the document gives no national ID number to know the person by: held for staff. */
+    IDENTITY_UNCONFIRMED("identity_unconfirmed", canRetry = false),
+
     /** The check wasn't finished in time. */
     SESSION_EXPIRED("session_expired"),
 
@@ -111,6 +115,8 @@ data class Verification(
     val sessionUrl: String?,
     val sessionExpiresAt: Instant?,
     val identityKey: String?,
+    /** The key of the person, whatever document they showed; null on a live approval from before it existed. */
+    val personKey: String? = null,
     /** Sessions ever started. */
     val attempts: Int,
     /** The Nairobi day [attemptsOnDay] counts, null before the first. */
@@ -123,6 +129,9 @@ data class Verification(
     val createdAt: Instant,
     val updatedAt: Instant,
 ) {
+    /** Every key this verification is known by: a block on any of them bars it. */
+    val identityKeys: List<String> get() = listOfNotNull(identityKey, personKey)
+
     /** How many sessions were started on [day]. */
     fun attemptsOn(day: LocalDate): Int = if (attemptDay == day) attemptsOnDay else 0
 
@@ -167,6 +176,12 @@ sealed interface VerifiedOutcome {
     /** The identity already verified another subject of the same kind: one identity, one account. */
     data object IdentityInUse : VerifiedOutcome
 }
+
+/**
+ * Another account claimed the same identity at the same moment. The database has ended the transaction, so this leaves
+ * it and is answered outside, as [VerifiedOutcome.IdentityInUse] is.
+ */
+class IdentityClaimLost(cause: Throwable) : Exception("Another account claimed this identity first.", cause)
 
 /** The state the app shows: a verification's status, or `NONE` when the person never started. */
 enum class KycState { NONE, PENDING, IN_REVIEW, VERIFIED, DECLINED, EXPIRED }
@@ -225,8 +240,57 @@ data class Block(
     val createdBy: String,
     val createdAt: Instant,
 ) {
+    /** The same bar on another of the person's [key]s, lifted together with this one. */
+    fun onKey(key: String, at: Instant): Block =
+        Block(Uuid7.generate(at), null, key, reason, "", sourceUserId ?: userId, createdBy, at)
+
     override fun toString(): String = "Block($blockId, $reason)"
 }
 
 /** A user's verification in every environment they have one, and their block if they are barred: staff's lookup. */
 data class UserVerifications(val userId: UserId, val verifications: List<Verification>, val block: Block?)
+
+/** How giving an older verification its person key ended. */
+enum class PersonClaim {
+    CLAIMED,
+
+    /** Another subject of the same kind holds it: two accounts, one person. */
+    TAKEN,
+
+    /** The row isn't the one that was read any more: the next run reads it again. */
+    CHANGED,
+}
+
+/** An older verification whose person is known now, and how they stood when it was read. */
+class RekeyCandidate(
+    val row: Verification,
+    val personKey: String,
+    /** The account, or a key of theirs, is barred. */
+    val isBarred: Boolean,
+    val canTrade: Boolean,
+) {
+    /** One person's accounts of one kind share this. */
+    val person: Pair<SubjectKind, String> get() = row.subject.kind to personKey
+
+    override fun toString(): String = "RekeyCandidate(${row.subject})"
+}
+
+/** What `RekeyIdentities` did, or in a dry run would do. Our own ids and counts only. */
+data class RekeyReport(
+    /** Verifications given a person key. */
+    val keyed: Int = 0,
+    /** Accounts that can trade today and can't afterwards: another account of the same person is barred. */
+    val newlyBarred: List<UserId> = emptyList(),
+    /** Accounts of a person another account of the same kind already stands for: left without a person key. */
+    val sharing: List<Subject> = emptyList(),
+    /** The provider's answer gave no ID number: these keep only the key they have. */
+    val withoutNumber: List<Subject> = emptyList(),
+    /** The provider couldn't be asked, or no longer shows the document the key was made from: likewise. */
+    val unread: List<Subject> = emptyList(),
+    /** Of the last two, the barred: they could still come back with another document. Staff's to settle. */
+    val barredUnsettled: List<UserId> = emptyList(),
+    /** Barred with an identity whose verification is gone (a reset), so there is nothing to read: likewise. */
+    val barredWithoutVerification: List<UserId> = emptyList(),
+    /** Rows that changed while this ran. */
+    val changed: Int = 0,
+)

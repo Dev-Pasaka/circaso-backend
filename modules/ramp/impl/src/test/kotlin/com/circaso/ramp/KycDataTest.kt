@@ -15,8 +15,10 @@ import com.circaso.ramp.data.support.HmacIdentityKeys
 import com.circaso.ramp.di.rampDatabaseSpec
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.BlockReason
+import com.circaso.ramp.domain.models.IdentityClaimLost
 import com.circaso.ramp.domain.models.KycState
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PersonClaim
 import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.SubjectKind
@@ -28,9 +30,11 @@ import com.circaso.ramp.domain.models.VerifiedOutcome
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.usecases.BlockUser
+import com.circaso.ramp.domain.usecases.RekeyIdentities
 import com.circaso.shared.Network
 import com.circaso.shared.UserId
 import com.circaso.shared.Uuid7
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -213,7 +217,7 @@ class KycDataTest {
             val bob = user()
             val bobs = started(bob)
             rows.move(bob, bobs.environment, bobs.sessionId!!, submitted, now)
-            val verified = rows.verify(bob, bobs.environment, bobs.sessionId!!, "key-bob", now)
+            val verified = rows.verify(bob, bobs.environment, bobs.sessionId!!, "key-bob", null, now)
             assertFalse(assertIs<VerifiedOutcome.Moved>(verified).verification.isSubmitted)
 
             // Written whole by a new session: a new check starts unfinished.
@@ -238,7 +242,9 @@ class KycDataTest {
             val bob = user()
             val bobs = started(bob)
             val verifies =
-                List(10) { async { rows.verify(bob, bobs.environment, bobs.sessionId!!, "key-bob", now) } }.awaitAll()
+                List(
+                    10,
+                ) { async { rows.verify(bob, bobs.environment, bobs.sessionId!!, "key-bob", null, now) } }.awaitAll()
             assertEquals(1, verifies.count { it is VerifiedOutcome.Moved })
             assertEquals(9, verifies.count { it == VerifiedOutcome.AlreadyThere })
         }
@@ -249,7 +255,7 @@ class KycDataTest {
             val amina = user()
             val row = started(amina)
 
-            val outcome = rows.verify(amina, row.environment, row.sessionId!!, "identity-1", now.plusSeconds(9))
+            val outcome = rows.verify(amina, row.environment, row.sessionId!!, "identity-1", null, now.plusSeconds(9))
 
             val verified = assertIs<VerifiedOutcome.Moved>(outcome).verification
             assertEquals(VerificationStatus.VERIFIED to "identity-1", verified.status to verified.identityKey)
@@ -264,7 +270,7 @@ class KycDataTest {
             val bobs = started(bob)
             assertEquals(
                 VerifiedOutcome.IdentityInUse,
-                rows.verify(bob, bobs.environment, bobs.sessionId!!, "identity-1", now),
+                rows.verify(bob, bobs.environment, bobs.sessionId!!, "identity-1", null, now),
             )
             val after = rows.find(bob, KycEnvironment.LIVE)!!
             assertEquals(VerificationStatus.PENDING, after.status)
@@ -274,16 +280,20 @@ class KycDataTest {
             val merchant = Subject.merchant(MerchantId.new())
             val merchants = started(merchant)
             assertIs<VerifiedOutcome.Moved>(
-                rows.verify(merchant, merchants.environment, merchants.sessionId!!, "identity-1", now),
+                rows.verify(merchant, merchants.environment, merchants.sessionId!!, "identity-1", null, now),
             )
             val tester = started(bob, KycEnvironment.SANDBOX)
-            assertIs<VerifiedOutcome.Moved>(rows.verify(bob, tester.environment, tester.sessionId!!, "identity-1", now))
+            assertIs<VerifiedOutcome.Moved>(
+                rows.verify(bob, tester.environment, tester.sessionId!!, "identity-1", null, now),
+            )
 
             // No key (the sandbox) claims nothing: any number of subjects verify.
             val carol = started(user(), KycEnvironment.SANDBOX)
             val dan = started(user(), KycEnvironment.SANDBOX)
-            assertIs<VerifiedOutcome.Moved>(rows.verify(carol.subject, carol.environment, carol.sessionId!!, null, now))
-            assertIs<VerifiedOutcome.Moved>(rows.verify(dan.subject, dan.environment, dan.sessionId!!, null, now))
+            assertIs<VerifiedOutcome.Moved>(
+                rows.verify(carol.subject, carol.environment, carol.sessionId!!, null, null, now),
+            )
+            assertIs<VerifiedOutcome.Moved>(rows.verify(dan.subject, dan.environment, dan.sessionId!!, null, null, now))
         }
 
     @Test
@@ -293,12 +303,71 @@ class KycDataTest {
 
             val outcomes =
                 contenders
-                    .map { async { rows.verify(it.subject, it.environment, it.sessionId!!, "one-identity", now) } }
-                    .awaitAll()
+                    .map {
+                        async {
+                            runCatching {
+                                rows.verify(
+                                    it.subject,
+                                    it.environment,
+                                    it.sessionId!!,
+                                    "one-identity",
+                                    null,
+                                    now,
+                                )
+                            }
+                        }
+                    }.awaitAll()
 
-            assertEquals(1, outcomes.count { it is VerifiedOutcome.Moved })
-            assertEquals(7, outcomes.count { it == VerifiedOutcome.IdentityInUse })
+            assertEquals(1, outcomes.count { it.getOrNull() is VerifiedOutcome.Moved })
+            assertEquals(
+                7,
+                outcomes.count {
+                    it.getOrNull() == VerifiedOutcome.IdentityInUse ||
+                        it.exceptionOrNull() is IdentityClaimLost
+                },
+            )
             assertEquals(1, count("SELECT count(*) FROM ramp.verifications WHERE identity_key = 'one-identity'"))
+        }
+
+    @Test
+    fun `a person key is claimed like the document's - once per kind, kept through a new session`() =
+        runBlocking<Unit> {
+            val amina = started(user())
+            val bob = started(user())
+            val merchant = started(Subject.merchant(MerchantId.new()))
+
+            suspend fun verify(row: Verification, document: String) =
+                rows.verify(row.subject, row.environment, row.sessionId!!, document, "person-1", now)
+
+            assertIs<VerifiedOutcome.Moved>(verify(amina, "her-card"))
+            assertEquals(VerifiedOutcome.IdentityInUse, verify(bob, "her-passport"))
+            assertNull(rows.find(bob.subject, KycEnvironment.LIVE)!!.personKey)
+            assertIs<VerifiedOutcome.Moved>(verify(merchant, "her-card"), "a merchant is another kind")
+            assertEquals(amina.subject, rows.byPersonKey(SubjectKind.USER, KycEnvironment.LIVE, "person-1")?.subject)
+
+            rows.save(pending(amina.subject, sessionId = "session-again"))
+            assertEquals("person-1", rows.find(amina.subject, KycEnvironment.LIVE)!!.personKey)
+        }
+
+    @Test
+    fun `an older row is given its person key once, and only while it is still the row that was read`() =
+        runBlocking<Unit> {
+            val older = List(3) { started(user()) }
+            older.forEachIndexed { index, row ->
+                rows.verify(row.subject, row.environment, row.sessionId!!, "document-$index", null, now)
+            }
+            val unkeyed = rows.withoutPersonKey(KycEnvironment.LIVE, null, 10)
+            assertEquals(older.map { it.subject }.toSet(), unkeyed.map { it.subject }.toSet())
+            assertEquals(unkeyed.drop(1), rows.withoutPersonKey(KycEnvironment.LIVE, unkeyed.first().subject.id, 10))
+
+            val (first, second, third) = unkeyed
+            assertEquals(PersonClaim.CLAIMED, rows.claimPerson(first, "person-1"))
+            assertEquals(PersonClaim.TAKEN, rows.claimPerson(second, "person-1"), "another account of the same person")
+            val changed = third.copy(identityKey = "another document")
+            assertEquals(PersonClaim.CHANGED, rows.claimPerson(changed, "person-3"))
+
+            assertEquals("person-1", rows.find(first.subject, KycEnvironment.LIVE)!!.personKey)
+            assertEquals(listOf(second, third), rows.withoutPersonKey(KycEnvironment.LIVE, null, 10))
         }
 
     @Test
@@ -306,7 +375,7 @@ class KycDataTest {
         runBlocking<Unit> {
             val amina = user()
             val row = started(amina)
-            rows.verify(amina, row.environment, row.sessionId!!, "identity-1", now)
+            rows.verify(amina, row.environment, row.sessionId!!, "identity-1", null, now)
 
             // Her document expired and she starts again: the row keeps her identity while the new check runs.
             rows.save(pending(amina, sessionId = "session-again"))
@@ -316,12 +385,12 @@ class KycDataTest {
             val bob = started(user())
             assertEquals(
                 VerifiedOutcome.IdentityInUse,
-                rows.verify(bob.subject, bob.environment, bob.sessionId!!, "identity-1", now),
+                rows.verify(bob.subject, bob.environment, bob.sessionId!!, "identity-1", null, now),
             )
             assertEquals(again, rows.delete(amina, KycEnvironment.LIVE))
             assertNull(rows.delete(amina, KycEnvironment.LIVE))
             assertIs<VerifiedOutcome.Moved>(
-                rows.verify(bob.subject, bob.environment, bob.sessionId!!, "identity-1", now),
+                rows.verify(bob.subject, bob.environment, bob.sessionId!!, "identity-1", null, now),
             )
         }
 
@@ -342,7 +411,7 @@ class KycDataTest {
             val done =
                 started(
                     user(),
-                ).also { rows.verify(it.subject, it.environment, it.sessionId!!, null, now.minusSeconds(900)) }
+                ).also { rows.verify(it.subject, it.environment, it.sessionId!!, null, null, now.minusSeconds(900)) }
 
             val stale = rows.stale(setOf(VerificationStatus.PENDING), now.minusSeconds(300), 10)
 
@@ -393,12 +462,13 @@ class KycDataTest {
 
             assertEquals("why", blocks.ofUser(amina)?.note)
             assertNull(blocks.ofUser(bob))
-            assertTrue(blocks.isBlocked(amina, null))
-            assertFalse(blocks.isBlocked(bob, null))
-            assertTrue(blocks.isBlocked(bob, "identity-1"), "another account, the barred identity")
-            assertFalse(blocks.isBlocked(bob, "identity-2"))
-            assertTrue(blocks.hasIdentity("identity-1"))
-            assertFalse(blocks.hasIdentity("identity-2"))
+            assertTrue(blocks.isBlocked(amina, emptyList()))
+            assertFalse(blocks.isBlocked(bob, emptyList()))
+            assertTrue(blocks.isBlocked(bob, listOf("identity-1")), "another account, the barred identity")
+            assertFalse(blocks.isBlocked(bob, listOf("identity-2")))
+            assertEquals(amina, blocks.ofIdentity(listOf("identity-2", "identity-1"))?.sourceUserId)
+            assertNull(blocks.ofIdentity(listOf("identity-2")))
+            assertNull(blocks.ofIdentity(emptyList()))
         }
 
     @Test
@@ -413,8 +483,8 @@ class KycDataTest {
 
             assertEquals(2, blocks.removeUser(amina))
 
-            assertFalse(blocks.isBlocked(amina, "aminas"))
-            assertTrue(blocks.isBlocked(bob, null) && blocks.hasIdentity("bobs"))
+            assertFalse(blocks.isBlocked(amina, listOf("aminas")))
+            assertTrue(blocks.isBlocked(bob, emptyList()) && blocks.ofIdentity(listOf("bobs")) != null)
             assertEquals(0, blocks.removeUser(amina))
         }
 
@@ -458,6 +528,132 @@ class KycDataTest {
     // The whole path on PostgreSQL
 
     @Test
+    fun `a block and an approval that meet never leave the person's keys unbarred`() =
+        runBlocking<Unit> {
+            settingsRows.update(
+                book.of(TESTNET).copy(
+                    kycRequired = true,
+                    kycEnvironment = KycEnvironment.LIVE,
+                    kycWorkflowUser = "wf-user",
+                ),
+                null,
+                "staff",
+                now,
+            )
+            book.invalidate()
+            val settings = book.of(TESTNET)
+            val barring = BlockUser(rows, blocks, transactor, clock)
+            repeat(20) { turn ->
+                val person = Subject.user(UserId.new())
+                // Every other one gives no ID number and is held.
+                val document =
+                    KycDocument(
+                        "KEN",
+                        "Passport",
+                        "ZZ00000$turn",
+                        "${20_000_000 + turn}".takeIf {
+                            turn % 2 ==
+                                0
+                        },
+                    )
+                verifications.start(person, settings)
+                val session = didit.sessionOf(person)
+                didit.approve(session, document)
+                val row = rows.bySession(session)!!
+
+                listOf(
+                    async(Dispatchers.Default) { verifications.refresh(row) },
+                    async(Dispatchers.Default) { barring(person.userId!!, BlockReason.OPS, "why", "staff-1") },
+                ).awaitAll()
+
+                val keys = rows.find(person, KycEnvironment.LIVE)!!.identityKeys
+                assertEquals(if (turn % 2 == 0) 2 else 1, keys.size)
+                keys.forEach { assertEquals(person.userId, blocks.ofIdentity(listOf(it))?.sourceUserId) }
+            }
+        }
+
+    @Test
+    fun `one person approved on two accounts at the same moment - one is verified, the other told so`() =
+        runBlocking<Unit> {
+            settingsRows.update(
+                book.of(TESTNET).copy(
+                    kycRequired = true,
+                    kycEnvironment = KycEnvironment.LIVE,
+                    kycWorkflowUser = "wf-user",
+                ),
+                null,
+                "staff",
+                now,
+            )
+            book.invalidate()
+            val settings = book.of(TESTNET)
+            repeat(20) { turn ->
+                val people = List(2) { Subject.user(UserId.new()) }
+                val checks =
+                    people.mapIndexed { index, person ->
+                        verifications.start(person, settings)
+                        val session = didit.sessionOf(person)
+                        didit.approve(session, KycDocument("KEN", "Passport", "ZZ$turn$index", "${30_000_000 + turn}"))
+                        rows.bySession(session)!!
+                    }
+
+                checks.map { async(Dispatchers.Default) { verifications.refresh(it) } }.awaitAll()
+
+                val after = people.map { rows.find(it, KycEnvironment.LIVE)!! }.map { it.status to it.reason }
+                assertEquals(
+                    setOf(
+                        VerificationStatus.VERIFIED to null,
+                        VerificationStatus.DECLINED to VerificationReason.IDENTITY_IN_USE,
+                    ),
+                    after.toSet(),
+                )
+            }
+        }
+
+    @Test
+    fun `re-keying on the database bars the person's other account and reports what is gone`() =
+        runBlocking<Unit> {
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            settingsRows.update(
+                book.of(TESTNET).copy(
+                    kycRequired = true,
+                    kycEnvironment = KycEnvironment.LIVE,
+                    kycWorkflowUser = "wf-user",
+                ),
+                null,
+                "staff",
+                now,
+            )
+            book.invalidate()
+            val settings = book.of(TESTNET)
+            val people = listOf(UserId.new(), UserId.new())
+            people.zip(listOf(card, passport)).forEach { (userId, document) ->
+                val person = Subject.user(userId)
+                verifications.start(person, settings)
+                val session = didit.sessionOf(person)
+                didit.approve(session, document)
+                rows.verify(person, KycEnvironment.LIVE, session, identities.of(document), null, now)
+            }
+            val (barred, other) = people
+            BlockUser(rows, blocks, transactor, clock)(barred, BlockReason.OPS, "why", "staff-1")
+            val gone = UserId.new()
+            blocks.add(block(identityKey = "a reset one's", source = gone))
+            val offered = FakeKycProviders(mapOf("didit" to didit))
+            val rekey = RekeyIdentities(rows, blocks, offered, identities, transactor, clock)
+
+            val dry = rekey(apply = false)
+            assertFalse(verifications.isBlocked(other, KycEnvironment.LIVE))
+            val done = rekey(apply = true)
+
+            assertEquals(dry, done)
+            assertEquals(listOf(other), done.newlyBarred)
+            assertEquals(listOf(gone), done.barredWithoutVerification)
+            assertEquals(1, done.keyed)
+            assertTrue(verifications.isBlocked(other, KycEnvironment.LIVE))
+        }
+
+    @Test
     fun `a live approval, a second account on the same identity, and a barred identity, end to end`() =
         runBlocking<Unit> {
             val current =
@@ -468,7 +664,7 @@ class KycDataTest {
             settingsRows.update(current, null, "staff", now)
             book.invalidate()
             val settings = book.of(TESTNET)
-            val id = KycDocument("KEN", "Identity Card", "12345678")
+            val id = KycDocument("KEN", "Identity Card", "12345678", "12345678")
             val amina = UserId.new()
             val bob = UserId.new()
 
@@ -484,7 +680,7 @@ class KycDataTest {
             assertEquals(identities.of(id), rows.find(Subject.user(amina), KycEnvironment.LIVE)!!.identityKey)
             assertEquals(0, count("SELECT count(*) FROM ramp.verifications WHERE session_token IS NOT NULL"))
 
-            approve(bob, KycDocument("ken", "identity card", "1234 5678"))
+            approve(bob, KycDocument("ken", "identity card", "1234 5678", "12345678"))
             val refused = verifications.view(Subject.user(bob), settings)
             assertEquals(KycState.DECLINED to VerificationReason.IDENTITY_IN_USE, refused.state to refused.reason)
             assertFalse(verifications.isVerified(Subject.user(bob), KycEnvironment.LIVE))
@@ -492,7 +688,11 @@ class KycDataTest {
             // Staff bar Amina: her identity is barred with her, and the same person on a new account is barred too.
             BlockUser(rows, blocks, transactor, clock)(amina, BlockReason.OPS, "reversed a payment", "staff-1")
             assertTrue(verifications.isBlocked(amina, KycEnvironment.LIVE))
-            assertEquals(1, count("SELECT count(*) FROM ramp.blocks WHERE identity_key IS NOT NULL"))
+            assertEquals(
+                2,
+                count("SELECT count(*) FROM ramp.blocks WHERE identity_key IS NOT NULL"),
+                "document and person",
+            )
             rows.delete(Subject.user(amina), KycEnvironment.LIVE)
             val carol = UserId.new()
             approve(carol, id)

@@ -786,6 +786,7 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `declined` | "We couldn't verify your identity this time. Please try again." |
 | `not_approved` | "We couldn't verify your identity. Contact support for help." (no retry) |
 | `identity_in_use` | "This ID is already verified on another Circaso account. Sign in to that account, or contact support." (no retry) |
+| `identity_unconfirmed` (with `IN_REVIEW`) | "We're checking your details. This can take a little longer." (nothing to do but wait) |
 | `blocked` | "You can't add money on Circaso. Contact support if you think this is a mistake." (no retry) |
 | `session_expired` | "Your verification wasn't finished in time. Start again when you're ready." |
 | `resubmission_requested` | "We need one more thing to finish verifying you." |

@@ -121,7 +121,8 @@ data class LimitsDto(
  *   "submitted, waiting for the answer" from "started, not finished", which are both `PENDING`. While it is true
  *   `canStart` is false and R0 hands out no `session`.
  * - `reason`: a code to word, never the provider's text: `document`, `document_expired`, `document_unreadable`,
- *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `session_expired`,
+ *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `identity_unconfirmed`,
+ *   `session_expired`,
  *   `resubmission_requested`.
  */
 @Serializable

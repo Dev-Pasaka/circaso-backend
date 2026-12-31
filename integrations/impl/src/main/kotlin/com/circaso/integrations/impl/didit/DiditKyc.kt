@@ -278,7 +278,12 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                     val country = check.issuingState?.takeIf { it.isNotBlank() }
                     val type = check.documentType?.takeIf { it.isNotBlank() }
                     val number = check.documentNumber?.takeIf { it.isNotBlank() }
-                    if (country == null || type == null || number == null) null else KycDocument(country, type, number)
+                    if (country == null || type == null || number == null) {
+                        null
+                    } else {
+                        val idNumber = DiditPersonRules.nationalIdNumberOf(reply.idVerifications.orEmpty())
+                        KycDocument(country, type, number, idNumber)
+                    }
                 }
 
         /** Which check declined the session, as far as a person may be told; never Didit's own wording. */

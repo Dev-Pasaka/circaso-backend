@@ -373,6 +373,7 @@ object VerificationsTable : Table("ramp.verifications") {
     val sessionUrl = text("session_url").nullable()
     val sessionExpiresAt = timestamp("session_expires_at").nullable()
     val identityKey = text("identity_key").nullable()
+    val personKey = text("person_key").nullable()
     val attempts = integer("attempts").default(0)
     val attemptDay = date("attempt_day").nullable()
     val attemptsOnDay = integer("attempts_on_day").default(0)

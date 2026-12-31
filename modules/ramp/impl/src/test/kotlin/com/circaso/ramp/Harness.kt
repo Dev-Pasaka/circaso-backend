@@ -210,7 +210,7 @@ class Harness {
     val accounts = FakeAccounts()
     val wallets = FakeWallets()
     val verificationRows = MemoryVerifications()
-    val blocks = MemoryBlocks()
+    val blocks = MemoryBlocks(verificationRows)
     val didit = FakeKycProvider(clock)
     val kycProviders = FakeKycProviders(linkedMapOf(DIDIT to didit, INSTANT to InstantKycProvider()))
     val pricing = FixedPricing()
@@ -720,7 +720,10 @@ class Harness {
         kycNotification(environment, sessionId)
 
     /** [userId] starts a check and the provider approves it: verified in the testnet's environment. */
-    suspend fun verified(userId: UserId, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) {
+    suspend fun verified(
+        userId: UserId,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678", "12345678"),
+    ) {
         startKyc(userId, TESTNET)
         val session = sessionOf(Subject.user(userId))
         didit.approve(session, document)
@@ -728,7 +731,7 @@ class Harness {
     }
 
     /** [merchant] passes the merchant check on the portal: verified in the testnet's environment. */
-    suspend fun verified(merchant: Merchant, document: KycDocument? = KycDocument("KEN", "Passport", "M0001")) {
+    suspend fun verified(merchant: Merchant, document: KycDocument? = KycDocument("KEN", "Passport", "M0001", "0001")) {
         startMerchantKyc(merchant.merchantId, TESTNET)
         val session = sessionOf(Subject.merchant(merchant.merchantId))
         didit.approve(session, document)

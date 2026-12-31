@@ -65,9 +65,21 @@ internal data class IdVerification(
     @SerialName("document_number") val documentNumber: String? = null,
     /** ISO 3166-1 alpha-3 (`KEN`). */
     @SerialName("issuing_state") val issuingState: String? = null,
+    @SerialName("document_subtype") val documentSubtype: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    val mrz: ZoneNumbers? = null,
     val warnings: List<Warning>? = null,
 ) {
     override fun toString(): String = "IdVerification(***)"
+}
+
+/** Of a passport's machine-readable zone, only the personal number and the check digit over it. */
+@Serializable
+internal data class ZoneNumbers(
+    @SerialName("personal_number") val personalNumber: String? = null,
+    @SerialName("optional_data_hash") val optionalDataHash: String? = null,
+) {
+    override fun toString(): String = "ZoneNumbers(***)"
 }
 
 /**

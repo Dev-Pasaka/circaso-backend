@@ -36,6 +36,7 @@ import com.circaso.ramp.domain.models.PaymentsIssue
 import com.circaso.ramp.domain.models.PayoutIssue
 import com.circaso.ramp.domain.models.PayoutNumber
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonClaim
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.PricingSettings
 import com.circaso.ramp.domain.models.Quote
@@ -64,6 +65,7 @@ import com.circaso.ramp.domain.models.TopUpState
 import com.circaso.ramp.domain.models.TopUpTarget
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationChange
+import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.models.VerifiedOutcome
 import com.circaso.ramp.domain.models.Withdrawal
@@ -1365,6 +1367,7 @@ class MemoryVerifications : VerificationRepository {
         rows[key] =
             verification.copy(
                 identityKey = before?.identityKey ?: verification.identityKey,
+                personKey = before?.personKey ?: verification.personKey,
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
     }
@@ -1397,19 +1400,22 @@ class MemoryVerifications : VerificationRepository {
         environment: KycEnvironment,
         sessionId: String,
         identityKey: String?,
+        personKey: String?,
         at: Instant,
     ): VerifiedOutcome {
         val row =
             rows[subject to environment]?.takeIf { it.sessionId == sessionId } ?: return VerifiedOutcome.AlreadyThere
         if (row.status == VerificationStatus.VERIFIED) return VerifiedOutcome.AlreadyThere
         val taken =
-            identityKey != null &&
-                rows.values.any {
-                    it.identityKey == identityKey &&
-                        it.environment == environment &&
-                        it.subject.kind == subject.kind &&
-                        it.subject != subject
-                }
+            rows.values.any {
+                val isSame =
+                    (identityKey != null && it.identityKey == identityKey) ||
+                        (personKey != null && it.personKey == personKey)
+                isSame &&
+                    it.environment == environment &&
+                    it.subject.kind == subject.kind &&
+                    it.subject != subject
+            }
         if (taken) return VerifiedOutcome.IdentityInUse
         val verified =
             row.copy(
@@ -1417,6 +1423,7 @@ class MemoryVerifications : VerificationRepository {
                 reason = null,
                 isSubmitted = false,
                 identityKey = identityKey ?: row.identityKey,
+                personKey = personKey ?: row.personKey,
                 sessionToken = null,
                 sessionUrl = null,
                 sessionExpiresAt = null,
@@ -1459,17 +1466,87 @@ class MemoryVerifications : VerificationRepository {
         .take(limit)
 
     override suspend fun delete(subject: Subject, environment: KycEnvironment) = rows.remove(subject to environment)
+
+    override suspend fun withoutPersonKey(
+        environment: KycEnvironment,
+        afterSubjectId: UUID?,
+        limit: Int,
+    ) = rows.values
+        .filter { it.environment == environment && it.identityKey != null && it.personKey == null }
+        .filter { afterSubjectId == null || it.subject.id > afterSubjectId }
+        .sortedBy { it.subject.id }
+        .take(limit)
+
+    override suspend fun byPersonKey(
+        kind: SubjectKind,
+        environment: KycEnvironment,
+        personKey: String,
+    ) = rows.values.firstOrNull {
+        it.subject.kind == kind && it.environment == environment && it.personKey == personKey
+    }
+
+    override suspend fun lock(subject: Subject) = ofSubject(subject)
+
+    override suspend fun hold(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+        identityKey: String,
+        at: Instant,
+    ): VerifiedOutcome {
+        val row = rows[subject to environment] ?: return VerifiedOutcome.AlreadyThere
+        val taken =
+            rows.values.any {
+                it.identityKey == identityKey &&
+                    it.environment == environment &&
+                    it.subject.kind == subject.kind &&
+                    it.subject != subject
+            }
+        if (taken) return VerifiedOutcome.IdentityInUse
+        val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
+        val moved = move(subject, environment, sessionId, held, at) ?: return VerifiedOutcome.AlreadyThere
+        val kept = moved.copy(identityKey = identityKey, personKey = row.personKey)
+        rows[subject to environment] = kept
+        return VerifiedOutcome.Moved(kept)
+    }
+
+    override suspend fun claimPerson(row: Verification, personKey: String): PersonClaim {
+        val key = row.subject to row.environment
+        val now = rows[key]
+        return when {
+            byPersonKey(row.subject.kind, row.environment, personKey) != null -> {
+                PersonClaim.TAKEN
+            }
+
+            now == null || now.identityKey != row.identityKey || now.personKey != null -> {
+                PersonClaim.CHANGED
+            }
+
+            else -> {
+                rows[key] = now.copy(personKey = personKey)
+                PersonClaim.CLAIMED
+            }
+        }
+    }
 }
 
-class MemoryBlocks : BlockRepository {
+class MemoryBlocks(private val verifications: MemoryVerifications) : BlockRepository {
     val rows = mutableListOf<Block>()
 
     override suspend fun ofUser(userId: UserId) = rows.firstOrNull { it.userId == userId }
 
-    override suspend fun isBlocked(userId: UserId, identityKey: String?) =
-        rows.any { it.userId == userId || (identityKey != null && it.identityKey == identityKey) }
+    override suspend fun isBlocked(userId: UserId, identityKeys: List<String>) =
+        rows.any { it.userId == userId || it.identityKey in identityKeys }
 
-    override suspend fun hasIdentity(identityKey: String) = rows.any { it.identityKey == identityKey }
+    override suspend fun ofIdentity(identityKeys: List<String>) = rows.firstOrNull { it.identityKey in identityKeys }
+
+    override suspend fun sourcesWithoutVerification() =
+        rows
+            .filter { it.identityKey != null }
+            .mapNotNull { it.sourceUserId }
+            .distinct()
+            .filter { verifications.rows[Subject.user(it) to KycEnvironment.LIVE]?.identityKey == null }
+            .sortedBy { it.value }
 
     override suspend fun add(block: Block): Boolean {
         val taken =

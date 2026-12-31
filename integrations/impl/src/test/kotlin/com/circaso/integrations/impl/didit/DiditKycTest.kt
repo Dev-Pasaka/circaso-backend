@@ -302,6 +302,31 @@ class DiditKycTest {
     }
 
     @Test
+    fun `an approved decision carries the ID number only where the rules give it`() {
+        fun number(document: String, second: String = "") =
+            (
+                decision(
+                    """{"session_id":"$sessionId","status":"Approved","id_verifications":[$document$second]}""",
+                ) as Resource.Success
+            ).data.document!!
+                .nationalIdNumber
+        val card =
+            """{"status":"Approved","document_type":"Identity Card","document_subtype":"ID_CARD_GENERIC",
+                "issuing_state":"KEN","document_number":"200000017","personal_number":"10000008"}"""
+        val passport =
+            """{"status":"Approved","document_type":"Passport","document_subtype":"EPASSPORT","issuing_state":"KEN",
+                "document_number":"ZZ0000001","personal_number":"10000008",
+                "mrz":{"personal_number":"10000008","optional_data_hash":"1"}}"""
+
+        assertEquals("10000008", number(card))
+        assertEquals("10000008", number(passport))
+        assertNull(number(passport.replace("hash\":\"1", "hash\":\"2")), "a failed check digit")
+        assertNull(number(card.replace("10000008", "200000017")), "the serial number")
+        assertNull(number(card.replace("KEN", "UGA")))
+        assertNull(number(card, ",$passport"), "two approved documents: neither speaks for the person")
+    }
+
+    @Test
     fun `an approved person is read from the decision, and a refusal or an outage is an error`() =
         runBlocking<Unit> {
             status = 200

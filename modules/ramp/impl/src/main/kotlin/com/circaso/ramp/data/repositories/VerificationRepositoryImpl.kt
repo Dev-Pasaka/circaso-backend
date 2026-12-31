@@ -7,7 +7,9 @@ import com.circaso.ramp.data.tables.BlocksTable
 import com.circaso.ramp.data.tables.VerificationsTable
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.BlockReason
+import com.circaso.ramp.domain.models.IdentityClaimLost
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PersonClaim
 import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.Verification
@@ -34,6 +36,7 @@ import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.deleteReturning
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
 import org.jetbrains.exposed.v1.r2dbc.insertIgnore
@@ -78,7 +81,12 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                         VerificationsTable.environment,
                     ),
                 // An earlier approval's identity key and the day the row was first made stay as they are.
-                onUpdateExclude = listOf(VerificationsTable.identityKey, VerificationsTable.createdAt),
+                onUpdateExclude =
+                    listOf(
+                        VerificationsTable.identityKey,
+                        VerificationsTable.personKey,
+                        VerificationsTable.createdAt,
+                    ),
             ) {
                 it[subjectKind] = verification.subject.kind.name
                 it[subjectId] = verification.subject.id
@@ -92,6 +100,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[sessionUrl] = verification.sessionUrl
                 it[sessionExpiresAt] = verification.sessionExpiresAt
                 it[identityKey] = verification.identityKey
+                it[personKey] = verification.personKey
                 it[attempts] = verification.attempts
                 it[attemptDay] = verification.attemptDay
                 it[attemptsOnDay] = verification.attemptsOnDay
@@ -128,31 +137,160 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         environment: KycEnvironment,
         sessionId: String,
         identityKey: String?,
+        personKey: String?,
+        at: Instant,
+    ): VerifiedOutcome =
+        claim(
+            subject,
+            environment,
+            sessionId,
+            identityKey,
+            personKey,
+            VerificationChange(VerificationStatus.VERIFIED),
+            at,
+        )
+
+    override suspend fun hold(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+        identityKey: String,
+        at: Instant,
+    ): VerifiedOutcome {
+        val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
+        return claim(subject, environment, sessionId, identityKey, null, held, at)
+    }
+
+    /**
+     * Moves the row to [change] and claims its keys. A key another subject of the kind holds is looked for first,
+     * because a unique violation would end the transaction this may be part of; the indexes stay the guarantee when
+     * two claims race (`verifications_identity_key`, `verifications_person_key`).
+     */
+    private suspend fun claim(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+        identityKey: String?,
+        personKey: String?,
+        change: VerificationChange,
         at: Instant,
     ): VerifiedOutcome =
         try {
-            val verified = VerificationChange(VerificationStatus.VERIFIED)
-            database.tx("verifications.verify") {
-                VerificationsTable
-                    .updateReturning(where = { onSession(subject, environment, sessionId) and isNot(verified) }) {
-                        it[status] = VerificationStatus.VERIFIED.name
-                        it[reason] = null
-                        it[submitted] = false
-                        if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
-                        it[sessionToken] = null
-                        it[sessionUrl] = null
-                        it[sessionExpiresAt] = null
-                        it[verifiedAt] = at
-                        it[checkedAt] = at
-                        it[updatedAt] = at
-                    }.map { it.toVerification() }
-                    .singleOrNull()
-                    ?.let { VerifiedOutcome.Moved(it) }
-                    ?: VerifiedOutcome.AlreadyThere
+            database.tx("verifications.claim") {
+                if (isTaken(subject, environment, identityKey, personKey)) {
+                    VerifiedOutcome.IdentityInUse
+                } else {
+                    VerificationsTable
+                        .updateReturning(where = { onSession(subject, environment, sessionId) and isNot(change) }) {
+                            it[status] = change.status.name
+                            it[reason] = change.reason?.code
+                            it[submitted] = false
+                            if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
+                            if (personKey != null) it[VerificationsTable.personKey] = personKey
+                            it[checkedAt] = at
+                            it[updatedAt] = at
+                            if (change.status == VerificationStatus.VERIFIED) {
+                                it[sessionToken] = null
+                                it[sessionUrl] = null
+                                it[sessionExpiresAt] = null
+                                it[verifiedAt] = at
+                            }
+                        }.map { it.toVerification() }
+                        .singleOrNull()
+                        ?.let { VerifiedOutcome.Moved(it) }
+                        ?: VerifiedOutcome.AlreadyThere
+                }
             }
         } catch (e: DatabaseException) {
-            // verifications_identity_key: this identity already verified another account of the same kind.
-            if (e.isUniqueViolation) VerifiedOutcome.IdentityInUse else throw e
+            throw if (e.isUniqueViolation) IdentityClaimLost(e) else e
+        }
+
+    private suspend fun isTaken(
+        subject: Subject,
+        environment: KycEnvironment,
+        identityKey: String?,
+        personKey: String?,
+    ): Boolean {
+        val held =
+            listOfNotNull(
+                identityKey?.let { VerificationsTable.identityKey eq it },
+                personKey?.let { VerificationsTable.personKey eq it },
+            ).reduceOrNull { one, other -> one or other } ?: return false
+        return VerificationsTable
+            .selectAll()
+            .where {
+                (VerificationsTable.subjectKind eq subject.kind.name) and
+                    (VerificationsTable.environment eq environment.name) and
+                    (VerificationsTable.subjectId neq subject.id) and
+                    held
+            }.limit(1)
+            .map { true }
+            .singleOrNull() ?: false
+    }
+
+    override suspend fun lock(subject: Subject): List<Verification> =
+        database.tx("verifications.lock") {
+            VerificationsTable
+                .selectAll()
+                .where {
+                    (VerificationsTable.subjectKind eq subject.kind.name) and
+                        (VerificationsTable.subjectId eq subject.id)
+                }.orderBy(VerificationsTable.environment to SortOrder.ASC)
+                .forUpdate(ForUpdateOption.ForUpdate)
+                .map { it.toVerification() }
+                .toList()
+        }
+
+    override suspend fun withoutPersonKey(
+        environment: KycEnvironment,
+        afterSubjectId: UUID?,
+        limit: Int,
+    ): List<Verification> =
+        database.tx("verifications.without-person-key") {
+            val unkeyed =
+                (VerificationsTable.environment eq environment.name) and
+                    VerificationsTable.identityKey.isNotNull() and
+                    VerificationsTable.personKey.isNull()
+            VerificationsTable
+                .selectAll()
+                .where {
+                    if (afterSubjectId == null) {
+                        unkeyed
+                    } else {
+                        unkeyed and (VerificationsTable.subjectId greater afterSubjectId)
+                    }
+                }.orderBy(VerificationsTable.subjectId to SortOrder.ASC)
+                .limit(limit)
+                .map { it.toVerification() }
+                .toList()
+        }
+
+    override suspend fun byPersonKey(
+        kind: SubjectKind,
+        environment: KycEnvironment,
+        personKey: String,
+    ): Verification? =
+        database.tx("verifications.by-person-key") {
+            one {
+                (VerificationsTable.subjectKind eq kind.name) and
+                    (VerificationsTable.environment eq environment.name) and
+                    (VerificationsTable.personKey eq personKey)
+            }
+        }
+
+    override suspend fun claimPerson(row: Verification, personKey: String): PersonClaim =
+        database.tx("verifications.claim-person") {
+            if (isTaken(row.subject, row.environment, null, personKey)) {
+                PersonClaim.TAKEN
+            } else {
+                val claimed =
+                    VerificationsTable.update({
+                        row(row.subject, row.environment) and
+                            (VerificationsTable.identityKey eq row.identityKey) and
+                            VerificationsTable.personKey.isNull()
+                    }) { it[VerificationsTable.personKey] = personKey }
+                if (claimed > 0) PersonClaim.CLAIMED else PersonClaim.CHANGED
+            }
         }
 
     override suspend fun touch(
@@ -267,6 +405,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             sessionUrl = this[VerificationsTable.sessionUrl],
             sessionExpiresAt = this[VerificationsTable.sessionExpiresAt],
             identityKey = this[VerificationsTable.identityKey],
+            personKey = this[VerificationsTable.personKey],
             attempts = this[VerificationsTable.attempts],
             attemptDay = this[VerificationsTable.attemptDay],
             attemptsOnDay = this[VerificationsTable.attemptsOnDay],
@@ -289,10 +428,10 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
                 .singleOrNull()
         }
 
-    override suspend fun isBlocked(userId: UserId, identityKey: String?): Boolean =
+    override suspend fun isBlocked(userId: UserId, identityKeys: List<String>): Boolean =
         database.tx("blocks.is-blocked") {
             val byUser = BlocksTable.userId eq userId.value
-            val either = if (identityKey == null) byUser else byUser or (BlocksTable.identityKey eq identityKey)
+            val either = if (identityKeys.isEmpty()) byUser else byUser or (BlocksTable.identityKey inList identityKeys)
             BlocksTable
                 .selectAll()
                 .where { either }
@@ -301,13 +440,37 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
                 .singleOrNull() ?: false
         }
 
-    override suspend fun hasIdentity(identityKey: String): Boolean =
-        database.tx("blocks.has-identity") {
+    override suspend fun ofIdentity(identityKeys: List<String>): Block? =
+        database.tx("blocks.of-identity") {
             BlocksTable
                 .selectAll()
-                .where { BlocksTable.identityKey eq identityKey }
-                .map { true }
-                .singleOrNull() ?: false
+                .where { BlocksTable.identityKey inList identityKeys }
+                .orderBy(BlocksTable.createdAt to SortOrder.ASC)
+                .limit(1)
+                .map { it.toBlock() }
+                .singleOrNull()
+        }
+
+    override suspend fun sourcesWithoutVerification(): List<UserId> =
+        database.tx("blocks.sources-without-verification") {
+            val sources =
+                BlocksTable
+                    .selectAll()
+                    .where { BlocksTable.identityKey.isNotNull() and BlocksTable.sourceUserId.isNotNull() }
+                    .map { it[BlocksTable.sourceUserId]!! }
+                    .toList()
+                    .distinct()
+            val verified =
+                VerificationsTable
+                    .selectAll()
+                    .where {
+                        (VerificationsTable.subjectKind eq SubjectKind.USER.name) and
+                            (VerificationsTable.environment eq KycEnvironment.LIVE.name) and
+                            VerificationsTable.identityKey.isNotNull() and
+                            (VerificationsTable.subjectId inList sources)
+                    }.map { it[VerificationsTable.subjectId] }
+                    .toList()
+            (sources - verified.toSet()).sorted().map(::UserId)
         }
 
     override suspend fun add(block: Block): Boolean =

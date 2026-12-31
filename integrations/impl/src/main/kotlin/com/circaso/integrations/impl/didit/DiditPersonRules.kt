@@ -62,6 +62,30 @@ internal object DiditPersonRules {
         )
     }
 
+    /**
+     * The national ID number on the one approved check of [checks], for telling a person across documents. The same
+     * documents and number rules as [personOf], but Didit's warnings don't refuse it; null when it isn't given.
+     */
+    fun nationalIdNumberOf(checks: List<IdVerification>): String? {
+        val check = checks.singleOrNull { it.status == APPROVED } ?: return null
+        val document =
+            PersonDocument(
+                documentType = check.documentType,
+                documentSubtype = check.documentSubtype,
+                issuingState = check.issuingState,
+                documentNumber = check.documentNumber,
+                personalNumber = check.personalNumber,
+                mrz =
+                    check.mrz?.let {
+                        PersonMrz(
+                            personalNumber = it.personalNumber,
+                            optionalDataHash = it.optionalDataHash,
+                        )
+                    },
+            )
+        return kindOf(document)?.let { idNumberOf(document, it) }
+    }
+
     /** `personal_number`: never the document's own number, and on a passport only with its check digit passed. */
     private fun idNumberOf(document: PersonDocument, kind: KycDocumentKind): String? {
         val number = document.personalNumber?.takeIf { DIGITS.matches(it) } ?: return null

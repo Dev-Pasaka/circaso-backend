@@ -210,8 +210,11 @@ class BlockUser(
         val now = clock.instant()
         val block = Block(Uuid7.generate(now), userId, null, reason, note.trim().take(MAX_NOTE), null, by, now)
         transactor.run("blocks.block-user") {
+            // Locked first: an approval under way ends before their keys are read, or sees this block
+            // (`Verifications`).
+            val verifications = rows.lock(Subject.user(userId))
             blocks.add(block)
-            rows.ofSubject(Subject.user(userId)).mapNotNull { it.identityKey }.distinct().forEach { identityKey ->
+            verifications.flatMap { it.identityKeys }.distinct().forEach { identityKey ->
                 blocks.add(Block(Uuid7.generate(now), null, identityKey, reason, "", userId, by, now))
             }
         }

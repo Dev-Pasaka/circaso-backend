@@ -47,7 +47,10 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
     /** The session last started for [subject]. */
     fun sessionOf(subject: String): KycSession = sessions.last { it.request.subject == subject }.session
 
-    fun approve(sessionId: String, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) {
+    fun approve(
+        sessionId: String,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "S12345678", "12345678"),
+    ) {
         set(sessionId, KycStatus.APPROVED, document = document)
     }
 
@@ -162,7 +165,7 @@ class LogKyc : KycProvider {
             KycDecision(
                 status = KycStatus.APPROVED,
                 subject = null,
-                document = KycDocument(COUNTRY, DOCUMENT_TYPE, sessionId.filter { it.isLetterOrDigit() }.uppercase()),
+                document = madeUpDocument(sessionId),
             ),
         )
 
@@ -170,7 +173,14 @@ class LogKyc : KycProvider {
     override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
         Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
+    /** Its "ID number" is the session id's digits read as one number, so two people never share one. */
+    private fun madeUpDocument(sessionId: String): KycDocument {
+        val id = sessionId.filter { it.isLetterOrDigit() }.uppercase()
+        return KycDocument(COUNTRY, DOCUMENT_TYPE, id, id.toBigInteger(HEX).toString())
+    }
+
     private companion object {
+        const val HEX = 16
         const val COUNTRY = "KEN"
         const val DOCUMENT_TYPE = "Local stand-in"
     }
