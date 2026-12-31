@@ -100,6 +100,11 @@ data class PayoutRoute(
     val countryIso: String,
     /** ISO 4217 (`KES`). */
     val currency: String,
+    /**
+     * Whose network a mobile-money route pays to, in our words; null for other kinds, or when the partner's code isn't
+     * one we know.
+     */
+    val operator: MobileOperator?,
     /** The partner's own code for the operator, handed back to it as it is. */
     val carrier: String?,
 )

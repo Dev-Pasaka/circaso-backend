@@ -5,6 +5,7 @@ import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
+import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.payments.domain.ports.PartnerCallOutcomes
 import com.circaso.payments.domain.ports.PartnerOrderBell
@@ -44,6 +45,9 @@ class MemorySettings : SettingsRepository {
     @Volatile
     var isBroken = false
 
+    /** The database goes away as soon as a change is saved. */
+    var breaksAfterUpdate = false
+
     override suspend fun load(): Map<Network, PaymentSettings> {
         loads++
         check(!isBroken) { "the table can't be read" }
@@ -62,6 +66,7 @@ class MemorySettings : SettingsRepository {
         val current = rows[settings.network]?.takeIf { it.version == settings.version } ?: return null
         val after = settings.copy(updatedBy = by, updatedAt = at, version = current.version + 1)
         rows[settings.network] = after
+        isBroken = breaksAfterUpdate
         return after
     }
 }
@@ -97,6 +102,18 @@ class RecordingAlerts : PaymentAlerts {
         blockchain: String,
         match: String,
     ) = say("contract $partner $blockchain $match")
+
+    override fun ambiguousRoute(
+        partner: String,
+        network: Network,
+        way: PayoutWay,
+    ) = say("ambiguous $partner ${way.blockchain} ${way.operator}")
+
+    override fun unsentConfirm(call: PartnerCall) = say("unsent ${call.key.orderId}")
+
+    override fun outcomeLost(call: PartnerCall, reason: String) = say("outcome-lost ${call.callId} $reason")
+
+    override fun foreignOrder(call: PartnerCall) = say("foreign-order ${call.callId}")
 
     override fun unsettled(call: PartnerCall) = say("unsettled ${call.callId}")
 

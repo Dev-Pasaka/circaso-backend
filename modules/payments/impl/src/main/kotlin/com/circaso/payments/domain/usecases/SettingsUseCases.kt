@@ -23,8 +23,7 @@ class GetSettings(
 ) {
     suspend operator fun invoke(network: Network): Resource<SettingsView> {
         val settings = rows.load()[network] ?: book.of(network)
-        val offered = partners.names.map { OfferedPartner(it, partners.named(it)?.isAvailable(network) == true) }
-        return Resource.success(SettingsView(settings, offered))
+        return Resource.success(SettingsView(settings, partners.offeredOn(network)))
     }
 }
 
@@ -43,10 +42,12 @@ class UpdateSettings(
             return Resource.error(PaymentsError.SettingsInvalid("offRampPartners", it))
         }
         val before = rows.load()[settings.network] ?: book.of(settings.network)
+        // Everything the answer needs is read before the write: a failure after it would report a saved change as lost.
+        val offered = partners.offeredOn(settings.network)
         val after =
             rows.update(settings, by, clock.instant()) ?: return Resource.error(PaymentsError.SettingsChanged)
         book.invalidate()
-        return Resource.success(SettingsChange(before, after))
+        return Resource.success(SettingsChange(before, after, offered))
     }
 
     private fun problem(names: List<String>): String? =
@@ -58,6 +59,9 @@ class UpdateSettings(
 
     private fun offered(): String = partners.names.joinToString(", ").ifEmpty { "none" }
 }
+
+private fun PaymentPartners.offeredOn(network: Network): List<OfferedPartner> =
+    names.map { OfferedPartner(it, named(it)?.isAvailable(network) == true) }
 
 /** Who may cash out on a network while it is in `PREVIEW`, newest first. */
 class ListPreviewAccess(private val preview: PreviewAccessRepository) {

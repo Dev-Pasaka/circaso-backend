@@ -22,6 +22,7 @@ import com.circaso.payments.domain.support.PartnerCallResult
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
 import com.circaso.payments.domain.usecases.ReconcileCalls
+import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
@@ -29,7 +30,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
@@ -121,17 +121,37 @@ class PartnerCallsTest {
             assertEquals("po-1", made?.key?.partnerOrderId)
             assertEquals(clock.now, made?.settledAt)
             val second = send(key(partner = "other"), accepted())
-            assertEquals(CallOutcome.ACCEPTED, assertIs<PartnerCallResult.AlreadyMade>(second).outcome)
-
-            send(key(CallKind.CONFIRM_DEPOSIT), PartnerReply.Refused(PartnerRefusal.WRONG_STATE))
-            val refused = row(CallKind.CONFIRM_DEPOSIT)
-            assertEquals(CallOutcome.REFUSED to PartnerRefusal.WRONG_STATE, refused?.let { it.outcome to it.reason })
+            assertEquals(CallOutcome.ACCEPTED, assertIs<PartnerCallResult.AlreadyMade>(second).call.outcome)
 
             send(key(CallKind.CANCEL_ORDER), PartnerReply.Unknown)
             val unknown = row(CallKind.CANCEL_ORDER)
             assertEquals(CallOutcome.UNKNOWN, unknown?.outcome)
             assertNull(unknown?.settledAt)
-            assertEquals(3, metrics.calls.size)
+            assertEquals(2, metrics.calls.size)
+        }
+
+    @Test
+    fun `a refused create is final, and a caller that lost its answer finds the whole row`() =
+        runBlocking {
+            val refusal = PartnerReply.Refused(PartnerRefusal.ABOVE_MAXIMUM)
+            assertEquals(refusal, assertIs<PartnerCallResult.Replied<PartnerOrder>>(send(key(), refusal)).reply)
+            clock.pass(Duration.ofMinutes(20))
+            assertEquals(0, reconcile())
+            val made = assertIs<PartnerCallResult.AlreadyMade>(send(key(), accepted())).call
+            assertEquals(row(), made)
+            assertEquals(CallOutcome.REFUSED to PartnerRefusal.ABOVE_MAXIMUM, made.outcome to made.reason)
+        }
+
+    @Test
+    fun `a refused confirmation or cancellation is being checked, and is never sent again`() =
+        runBlocking {
+            for (kind in listOf(CallKind.CONFIRM_DEPOSIT, CallKind.CANCEL_ORDER)) {
+                val result = send(key(kind), PartnerReply.Refused(PartnerRefusal.OTHER))
+                assertEquals(PartnerRefusal.OTHER, assertIs<PartnerCallResult.BeingChecked>(result).reason)
+                val made = assertIs<PartnerCallResult.AlreadyMade>(send(key(kind), accepted())).call
+                assertEquals(CallOutcome.UNKNOWN to PartnerRefusal.OTHER, made.outcome to made.reason)
+                assertNull(made.settledAt)
+            }
         }
 
     @Test
@@ -141,7 +161,10 @@ class PartnerCallsTest {
             assertEquals(PartnerReply.Unknown, assertIs<PartnerCallResult.Replied<PartnerOrder>>(result).reply)
             assertEquals(CallOutcome.UNKNOWN, row()?.outcome)
             assertTrue(alerts.lines.none { "connection" in it }, "only the exception's name is kept")
-            assertEquals(CallOutcome.UNKNOWN, assertIs<PartnerCallResult.AlreadyMade>(send(key(), accepted())).outcome)
+            assertEquals(
+                CallOutcome.UNKNOWN,
+                assertIs<PartnerCallResult.AlreadyMade>(send(key(), accepted())).call.outcome,
+            )
         }
 
     @Test
@@ -158,9 +181,10 @@ class PartnerCallsTest {
                     }
                 }
             sending.await()
-            val gone = launch { caller.cancelAndJoin() }
+            caller.cancel()
+            assertTrue(caller.isCancelled && !caller.isCompleted, "gone, and the request still under way")
             answer.complete(Unit)
-            gone.join()
+            caller.join()
             assertEquals(CallOutcome.ACCEPTED, row()?.outcome)
         }
 
@@ -175,7 +199,7 @@ class PartnerCallsTest {
             val result = calls(broken).once(key()) { accepted() }
             assertIs<PartnerReply.Accepted<*>>(assertIs<PartnerCallResult.Replied<PartnerOrder>>(result).reply)
             assertEquals(CallOutcome.SENDING, row()?.outcome)
-            assertTrue(alerts.lines.single().startsWith("stuck record of call"))
+            assertTrue(alerts.lines.single().startsWith("outcome-lost"))
         }
 
     @Test
@@ -184,7 +208,7 @@ class PartnerCallsTest {
             for (kind in CallKind.entries) send(key(kind), PartnerReply.NotSent)
             for (kind in listOf(CallKind.CREATE_ORDER, CallKind.CANCEL_ORDER)) {
                 val again = send(key(kind), accepted())
-                assertEquals(CallOutcome.NOT_SENT, assertIs<PartnerCallResult.AlreadyMade>(again).outcome)
+                assertEquals(CallOutcome.NOT_SENT, assertIs<PartnerCallResult.AlreadyMade>(again).call.outcome)
             }
             val confirm = key(CallKind.CONFIRM_DEPOSIT)
             assertIs<PartnerCallResult.AlreadyMade>(send(confirm.copy(partner = "other"), accepted()))
@@ -216,7 +240,7 @@ class PartnerCallsTest {
                 rows.claim(made)
                 rows.settle(made.callId, CallSettlement(outcome, null, null, null))
                 val again = send(confirm, accepted())
-                assertEquals(outcome, assertIs<PartnerCallResult.AlreadyMade>(again).outcome)
+                assertEquals(outcome, assertIs<PartnerCallResult.AlreadyMade>(again).call.outcome)
             }
         }
 
@@ -279,11 +303,68 @@ class PartnerCallsTest {
     fun `an order with somebody else's reference is never taken for ours`() =
         runBlocking {
             open(CallKind.CREATE_ORDER)
-            partner.finds(PartnerOrderStatus.AWAITING_DEPOSIT, PaymentOrderId.new().toString())
             clock.pass(Duration.ofMinutes(20))
+            for (reference in listOf(PaymentOrderId.new().toString(), null)) {
+                partner.finds(PartnerOrderStatus.AWAITING_DEPOSIT, reference)
+                repeat(3) { assertEquals(0, reconcile()) }
+            }
+            assertEquals(CallOutcome.UNKNOWN to 0, row()?.let { it.outcome to it.lookups }, "no answer of none either")
+            assertTrue(alerts.lines.single().startsWith("foreign-order"), "said once")
+        }
+
+    @Test
+    fun `only the partner's own none counts towards absent`() =
+        runBlocking {
+            open(CallKind.CREATE_ORDER)
+            clock.pass(Duration.ofMinutes(20))
+            partner.found = Resource.error(IntegrationError.Unavailable("acme"))
             repeat(3) { assertEquals(0, reconcile()) }
-            assertEquals(CallOutcome.UNKNOWN, row()?.outcome)
-            assertEquals(1, alerts.lines.size, "said once")
+            partner.found = Resource.success(null)
+            assertEquals(0, reconcile(), "the first")
+            assertEquals(1, reconcile(), "the second")
+        }
+
+    @Test
+    fun `keys refused while reading an order back raise their alert, once`() =
+        runBlocking {
+            open(CallKind.CREATE_ORDER)
+            open(CallKind.CONFIRM_DEPOSIT)
+            partner.found = Resource.error(IntegrationError.PartnerRefused(PartnerRefusal.CREDENTIALS))
+            repeat(3) { assertEquals(0, reconcile()) }
+            assertEquals(List(2) { "credentials acme TESTNET" }, alerts.lines.toList(), "once for each call")
+        }
+
+    @Test
+    fun `an order told absent can be told accepted next, when the first telling wasn't closed`() =
+        runBlocking {
+            open(CallKind.CREATE_ORDER)
+            clock.pass(Duration.ofMinutes(10))
+            reconcile()
+            // The orders hear it, and the server stops before the row is closed.
+            outcomes.answer = Resource.error(SharedError.Malformed("order", "stopped"))
+            assertEquals(0, reconcile())
+            outcomes.answer = Resource.success(Unit)
+            partner.finds(PartnerOrderStatus.AWAITING_DEPOSIT, orderId.toString())
+            assertEquals(1, reconcile())
+            assertEquals(listOf(CallOutcome.ABSENT, CallOutcome.ACCEPTED), outcomes.told.map { it.first.outcome })
+            assertEquals(CallOutcome.ACCEPTED, row()?.outcome)
+        }
+
+    @Test
+    fun `a confirmation that never leaves is raised after five minutes, however often it is tried`() =
+        runBlocking {
+            val watch = WatchUnsentConfirms(rows, alerts, clock)
+            for (kind in CallKind.entries) send(key(kind), PartnerReply.NotSent)
+            repeat(5) {
+                clock.pass(Duration.ofMinutes(1))
+                assertEquals(0, watch())
+                assertIs<PartnerCallResult.Replied<*>>(send(key(CallKind.CONFIRM_DEPOSIT), PartnerReply.NotSent))
+            }
+            clock.pass(Duration.ofSeconds(1))
+            repeat(2) { assertEquals(1, watch()) }
+            assertEquals(listOf("unsent $orderId"), alerts.lines.toList())
+            send(key(CallKind.CONFIRM_DEPOSIT), accepted())
+            assertEquals(0, watch())
         }
 
     @Test
@@ -309,22 +390,42 @@ class PartnerCallsTest {
             assertSettledBy(CallKind.CANCEL_ORDER, PartnerOrderStatus.entries.toSet() - stillOpen)
         }
 
-    /** Every status: those in [done] settle [kind] at once; the others wait ten minutes and then need a person. */
+    /** The same for a request nobody saw the end of and for one the partner refused, whose reason is kept. */
     private suspend fun assertSettledBy(kind: CallKind, done: Set<PartnerOrderStatus>) {
+        assertSettledBy(kind, done, PartnerReply.Unknown, null)
+        assertSettledBy(kind, done, PartnerReply.Refused(PartnerRefusal.OTHER), PartnerRefusal.OTHER)
+    }
+
+    /** Every status: those in [done] settle [kind] at once; the others wait ten minutes and then need a person. */
+    private suspend fun assertSettledBy(
+        kind: CallKind,
+        done: Set<PartnerOrderStatus>,
+        reply: PartnerReply<PartnerOrder>,
+        reason: PartnerRefusal?,
+    ) {
         for (status in PartnerOrderStatus.entries) {
             TestPostgres.truncate("payments")
             alerts.lines.clear()
-            val call = open(kind)
+            outcomes.told.clear()
+            send(key(kind), reply)
+            val call = checkNotNull(row(kind))
             partner.finds(status)
             assertEquals(if (status in done) 1 else 0, reconcile(), "$status")
             if (status in done) {
-                assertEquals(CallOutcome.ACCEPTED, row(kind)?.outcome, "$status")
+                assertEquals(CallOutcome.ACCEPTED to reason, row(kind)?.let { it.outcome to it.reason }, "$status")
+                assertEquals(
+                    row(kind)?.outcome to reason,
+                    outcomes.told
+                        .single()
+                        .first
+                        .let { it.outcome to it.reason },
+                )
                 assertTrue(alerts.lines.isEmpty(), "$status")
                 continue
             }
             clock.pass(Duration.ofMinutes(10))
             assertEquals(1, reconcile(), "$status")
-            assertEquals(CallOutcome.NEEDS_STAFF, row(kind)?.outcome, "$status")
+            assertEquals(CallOutcome.NEEDS_STAFF to reason, row(kind)?.let { it.outcome to it.reason }, "$status")
             assertTrue("needs-staff ${call.callId}" in alerts.lines, "$status")
             assertEquals(status == PartnerOrderStatus.UNRECOGNISED, "unrecognised ${call.callId}" in alerts.lines)
         }

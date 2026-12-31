@@ -1,18 +1,29 @@
 package com.circaso.payments
 
+import com.circaso.payments.api.OpsOfferedPartner
+import com.circaso.payments.api.OpsPaymentSettingsUpdate
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.OffRampState
 import com.circaso.payments.domain.models.PreviewAccess
+import com.circaso.payments.domain.ports.UsdcContracts
+import com.circaso.payments.domain.support.PartnerReads
 import com.circaso.payments.domain.support.PaymentGate
+import com.circaso.payments.domain.support.RouteContracts
 import com.circaso.payments.domain.support.SettingsBook
+import com.circaso.payments.domain.usecases.CheckPartner
 import com.circaso.payments.domain.usecases.GetSettings
+import com.circaso.payments.domain.usecases.ListPreviewAccess
+import com.circaso.payments.domain.usecases.SetPreviewAccess
 import com.circaso.payments.domain.usecases.UpdateSettings
+import com.circaso.payments.presentation.api.PaymentsAdminImpl
+import com.circaso.payments.presentation.services.PaymentsAdminService
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
 import kotlinx.coroutines.test.runTest
 import java.time.Duration
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -93,6 +104,30 @@ class SettingsAndGateTest {
             clock.pass(Duration.ofSeconds(10))
             assertEquals(OffRampState.ON, book.of(Network.TESTNET).offRampState)
         }
+
+    @Test
+    fun `a saved change is answered even when the database goes away right after it`() =
+        runTest {
+            val service =
+                PaymentsAdminService(
+                    get,
+                    update,
+                    ListPreviewAccess(preview),
+                    SetPreviewAccess(preview, clock),
+                    CheckPartner(partners, PartnerReads(alerts, clock), RouteContracts(NoContracts)),
+                )
+            val version = book.of(Network.TESTNET).version
+            rows.breaksAfterUpdate = true
+            val asked = OpsPaymentSettingsUpdate(Network.TESTNET, "PREVIEW", listOf("acme"), version)
+            val change = PaymentsAdminImpl(service, clock).updateSettings(asked, UUID.randomUUID()).getOrNull()
+            assertTrue(rows.isBroken)
+            assertEquals("OFF" to "PREVIEW", change?.let { it.before.offRampState to it.after.offRampState })
+            assertEquals(listOf(OpsOfferedPartner("acme", true)), change?.after?.offered)
+        }
+
+    private object NoContracts : UsdcContracts {
+        override fun contractOn(network: Network, blockchain: String): String? = null
+    }
 
     @Test
     fun `settings name only partners this server offers, each once, and a stale version is refused`() =

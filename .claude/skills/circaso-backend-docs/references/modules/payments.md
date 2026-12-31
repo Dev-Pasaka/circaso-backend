@@ -37,10 +37,10 @@ Nothing yet. Ramp will call `payments:api`; payments never depends on ramp.
 
 ## Choosing a partner
 
-`PartnerChoice.forPayout(network, kind, amount)` takes the first partner, in staff's order, that passes all of these:
+`PartnerChoice.forPayout(network, way, amount)` takes the way a payout must go (`PayoutWay`: the chain the USDC is on, the kind and, for mobile money, the payee's `MobileOperator`) and picks the first partner, in staff's order, that passes all of these:
 
 1. This server offers it, has its keys, and it works on the network.
-2. It has a route for the kind, from USDC to KES in Kenya.
+2. It has a route for exactly that way, from USDC to KES in Kenya. A route whose operator the adapter doesn't know never matches.
 3. The route's USDC contract is the one custody's settings name on that chain. EVM addresses are compared without case, others exactly. A difference closes the route and alerts.
 4. Its live limits, step included, fit the amount. They are the only limits.
 
@@ -48,7 +48,7 @@ When only the amount stands in the way, the answer is `payments.limit_exceeded` 
 
 `PartnerReads` keeps routes and limits for 60 seconds in memory. A failed read isn't kept, and an old answer never replaces it.
 
-When a partner offers several matching routes (chains or carriers), the first it lists is taken. `TODO(decision)`: how the chain is chosen, before E3.
+A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used: the answer is `payments.partner_unavailable`, and staff are alerted.
 
 ## Requests sent once
 
@@ -58,13 +58,20 @@ Create, confirm and cancel go through `PartnerCalls.once(key, send)` and nothing
 2. Send once.
 3. Record the outcome.
 
-All three run to the end even if the caller goes away. An exception while sending counts as `UNKNOWN`. Never call it inside a transaction.
+The caller gets one of three answers:
+
+- `Replied`: how it ended. Only a create is ever `Refused` here, and that is final.
+- `BeingChecked(reason)`: the partner refused a confirmation or cancellation. Not a final no, because the order may have moved on already; it is read back like an unknown one. Show it as being checked.
+- `AlreadyMade(call)`: made before, with its whole row.
+
+All three steps run to the end even if the caller goes away. An exception while sending counts as `UNKNOWN`. Never call it inside a transaction.
 
 | Outcome | Means | Settled |
 | --- | --- | --- |
 | `SENDING` | Claimed, perhaps sent (or the server stopped) | no |
-| `UNKNOWN` | It may have been carried out | no |
-| `ACCEPTED`, `REFUSED` | The partner said so (`reason` is its refusal) | yes |
+| `UNKNOWN` | It may have been carried out. With a `reason`: a confirmation or cancellation the partner refused, being checked | no |
+| `ACCEPTED` | The partner said so, or its order shows it. A `reason` left from a refusal stays | yes |
+| `REFUSED` | The partner refused a create (`reason`) | yes |
 | `NOT_SENT` | It provably never left. Only a confirmation may be claimed again from here, for the same partner order, under a new `call_id` | yes |
 | `ABSENT` | The partner has no such order | yes |
 | `NEEDS_STAFF` | Reading didn't settle it; a person must look at the partner | yes |
@@ -73,13 +80,15 @@ All three run to the end even if the caller goes away. An exception while sendin
 
 | Kind | Reads | Settles as |
 | --- | --- | --- |
-| Create | the order by our reference | Found: `ACCEPTED`. None after 10 minutes and two answers: `ABSENT`. An order with another reference is never taken: alert |
+| Create | the order by our reference | Found: `ACCEPTED`. None after 10 minutes and two answers: `ABSENT`. Only a real "no such order" counts as an answer. An order with another reference, or none, is never taken: alert |
 | Confirm | the order | Deposit taken up (checking, paying out, delayed, completed, refunding, refunded, deposit invalid): `ACCEPTED`. Anything else after 10 minutes, expired and cancelled included: `NEEDS_STAFF` |
 | Cancel | the order | No longer awaiting its deposit: `ACCEPTED` (the order may have moved on instead of being cancelled, so its own status decides what follows). Still awaiting, or a status we don't know, after 10 minutes: `NEEDS_STAFF` |
 
-A failed read changes nothing; staff are alerted at 30 minutes.
+A failed read changes nothing; staff are alerted at 30 minutes, and at once when the partner refuses our keys.
 
-The orders hear the outcome through `PartnerCallOutcomes` **before** the row is closed, so they may hear it twice and must allow for it. Until E3 binds it, nothing is sent and an open row would stay open.
+The same job alerts, once per order, on a confirmation still `NOT_SENT` five minutes after its **first** try (`first_claimed_at`): the USDC may already be at the partner.
+
+The orders hear the outcome through `PartnerCallOutcomes` **before** the row is closed, so they may hear it twice, and the second may differ (`ABSENT`, then `ACCEPTED`): the last one stands. Until E3 binds it, nothing is sent and an open row would stay open.
 
 ## A partner's doorbell
 
@@ -95,11 +104,11 @@ The orders hear the outcome through `PartnerCallOutcomes` **before** the row is 
 
 - `payments.settings`: one row per network: `off_ramp_state`, `off_ramp_partners` (comma separated), `updated_by`, `updated_at`, `version`. No limits.
 - `payments.preview_access`: primary key `(user_id, network)`; index `(network, created_at DESC)` for the staff list.
-- `payments.partner_calls`: `UNIQUE (order_id, kind)` settles who sends, and stops a second partner; partial index on `claimed_at` where the outcome is `SENDING` or `UNKNOWN`, for the job. Ids and codes only. Rows are never deleted.
+- `payments.partner_calls`: `UNIQUE (order_id, kind)` settles who sends, and stops a second partner; partial index on `claimed_at` where the outcome is `SENDING` or `UNKNOWN`, for the job. V2 adds `first_claimed_at`, kept when an unsent confirmation is claimed again, and a partial index on it for the ones still unsent. `lookups` counts the partner's "no such order" answers. Ids and codes only. Rows are never deleted.
 
 ## Alerts and metrics
 
-ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person, a status we don't know. Steps that will be tried again are WARN.
+ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person (with the partner's refusal, if any), a confirmation that hasn't left, an order that doesn't carry our reference, several routes for one way, a status we don't know. Steps that will be tried again are WARN.
 
 - `circaso_payments_calls_total` by `partner`, `kind`, `outcome`.
 - `circaso_payments_unsettled_calls` by `partner`. One node at a time runs the job, and one that stops counting reports 0 after five minutes: take the maximum.
@@ -119,3 +128,7 @@ ERROR lines with ids and codes only: keys refused, access denied, USDC contract 
 
 - `PaymentGate`, `PartnerChoice` and `PartnerCalls`; and two interfaces to bind, `PartnerCallOutcomes` and `PartnerOrderBell`.
 - Write the order's row before calling `once`: an order without a `partner_calls` row was never sent.
+- **Its sweep must call `once` again for a confirmation that is `NOT_SENT`.** Nothing here does that; staff are only alerted.
+- **Its sweep must recover settled rows itself.** If the server stops after `once` settled a row and before the order was saved, nothing tells the orders again: `PartnerCallOutcomes` hears only of calls that were open. Calling `once` again answers `AlreadyMade` with the whole row, and `ACCEPTED`, `REFUSED` and `NOT_SENT` must each be handled from it. For an accepted create, read the order from the partner by the row's `partner_order_id`.
+- Treat `BeingChecked`, and `AlreadyMade` with an open outcome, as "being checked", never as a failure.
+- Work out the payee's `MobileOperator` before asking for a partner.

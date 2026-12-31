@@ -20,7 +20,6 @@ import com.circaso.payments.presentation.services.PaymentsAdminService
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
-import com.circaso.shared.flatMap
 import com.circaso.shared.map
 import java.time.Clock
 import java.util.UUID
@@ -46,10 +45,8 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
                 updatedAt = clock.instant(),
                 version = update.version,
             )
-        return payments.updateSettings(wanted, by.toString()).flatMap { change ->
-            payments.settings(update.network).map { view ->
-                OpsPaymentSettingsChange(change.before.toOps(view.offered), change.after.toOps(view.offered))
-            }
+        return payments.updateSettings(wanted, by.toString()).map {
+            OpsPaymentSettingsChange(it.before.toOps(it.offered), it.after.toOps(it.offered))
         }
     }
 

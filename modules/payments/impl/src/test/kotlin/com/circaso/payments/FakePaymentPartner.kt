@@ -1,6 +1,7 @@
 package com.circaso.payments
 
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.NewPartnerOrder
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerOrder
@@ -19,6 +20,7 @@ import com.circaso.shared.Money
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -31,6 +33,9 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
 
     @Volatile
     var limits: Resource<PartnerLimits> = Resource.success(limits())
+
+    /** Limits of one operator's route, where they differ from [limits]. */
+    val limitsOf = ConcurrentHashMap<MobileOperator, PartnerLimits>()
 
     /** What every order read answers. Null: there is none. */
     @Volatile
@@ -56,7 +61,7 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
 
     override suspend fun limits(network: Network, route: PayoutRoute): Resource<PartnerLimits> {
         reads += "limits $network ${route.blockchain}"
-        return limits
+        return route.operator?.let { limitsOf[it] }?.let { Resource.success(it) } ?: limits
     }
 
     override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> =
@@ -106,6 +111,7 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
             tokenAddress: String = USDC,
             currency: String = "KES",
             countryIso: String = "KE",
+            operator: MobileOperator? = MobileOperator.SAFARICOM,
         ) = PayoutRoute(
             blockchain = blockchain,
             asset = Asset.USDC,
@@ -113,7 +119,8 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
             kind = PayoutKind.MOBILE_MONEY,
             countryIso = countryIso,
             currency = currency,
-            carrier = "mobile",
+            operator = operator,
+            carrier = "partner-code-${operator?.name?.lowercase()}",
         )
 
         /** Shillings in cents, and USDC in its millionths. */

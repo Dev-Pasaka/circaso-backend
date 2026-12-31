@@ -2,6 +2,7 @@ package com.circaso.payments.presentation.services
 
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
 import com.circaso.payments.domain.usecases.ReconcileCalls
+import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 
@@ -9,6 +10,7 @@ import com.circaso.shared.Resource
 class PaymentEventsService(
     private val handlePartnerOrderChange: HandlePartnerOrderChange,
     private val reconcileCallsUseCase: ReconcileCalls,
+    private val watchUnsentConfirms: WatchUnsentConfirms,
 ) {
     suspend fun orderChanged(
         partner: String,
@@ -17,5 +19,9 @@ class PaymentEventsService(
         reference: String?,
     ): Resource<Unit> = handlePartnerOrderChange(partner, network, partnerOrderId, reference)
 
-    suspend fun reconcileCalls(): Int = reconcileCallsUseCase()
+    /** How many calls were settled. */
+    suspend fun reconcileCalls(): Int {
+        watchUnsentConfirms()
+        return reconcileCallsUseCase()
+    }
 }

@@ -1,5 +1,6 @@
 package com.circaso.integrations.impl.fonbnk
 
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerNeed
@@ -47,6 +48,7 @@ internal object Rail {
             kind = PayoutKind.MOBILE_MONEY,
             countryIso = KENYA,
             currency = SHILLINGS,
+            operator = MobileOperator.SAFARICOM,
             carrier = MPESA,
         )
 

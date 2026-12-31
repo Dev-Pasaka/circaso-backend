@@ -33,7 +33,8 @@ data class PaymentSettings(
     }
 }
 
-data class SettingsChange(val before: PaymentSettings, val after: PaymentSettings)
+/** [offered] is as it was just before the change, so that nothing is left to read once it is saved. */
+data class SettingsChange(val before: PaymentSettings, val after: PaymentSettings, val offered: List<OfferedPartner>)
 
 /** A partner this server knows, and whether it can be used here (its keys are set and it works on the network). */
 data class OfferedPartner(val name: String, val isAvailable: Boolean)

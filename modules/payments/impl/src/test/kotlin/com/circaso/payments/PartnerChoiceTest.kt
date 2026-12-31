@@ -1,6 +1,7 @@
 package com.circaso.payments
 
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAmount
@@ -14,6 +15,7 @@ import com.circaso.payments.domain.models.ContractMatch
 import com.circaso.payments.domain.models.OffRampState
 import com.circaso.payments.domain.models.PartnerPick
 import com.circaso.payments.domain.models.PaymentSettings
+import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.ports.UsdcContracts
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
@@ -29,6 +31,7 @@ import java.time.Duration
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -54,13 +57,14 @@ class PartnerChoiceTest {
         amount: PayoutAmount = PayoutAmount.Receive(kes(100_000)),
         names: List<String> = listOf("first", "second"),
         network: Network = Network.TESTNET,
+        way: PayoutWay = PayoutWay("BASE", PayoutKind.MOBILE_MONEY, MobileOperator.SAFARICOM),
     ): Resource<PartnerPick> {
         rows.rows[network] =
             PaymentSettings
                 .closed(network, clock.now)
                 .copy(offRampState = OffRampState.ON, offRampPartners = names)
         val choice = PartnerChoice(SettingsBook(rows, alerts, clock), partners, reads, contracts, alerts)
-        return choice.forPayout(network, PayoutKind.MOBILE_MONEY, amount)
+        return choice.forPayout(network, way, amount)
     }
 
     private fun assertNobody(result: Resource<*>) =
@@ -154,6 +158,48 @@ class PartnerChoiceTest {
             held.remove("BASE")
             assertNobody(choose(names = listOf("second")))
             assertEquals("contract second BASE NOT_SET", alerts.lines.last())
+        }
+
+    @Test
+    fun `of two operators the payee's own is taken, and never the other because an amount fits there`() =
+        runTest {
+            first.routes =
+                Resource.success(listOf(route(operator = MobileOperator.AIRTEL), route(), route(operator = null)))
+            first.limitsOf[MobileOperator.AIRTEL] = limits(receiveMax = 50_000)
+            val airtel = PayoutWay("BASE", PayoutKind.MOBILE_MONEY, MobileOperator.AIRTEL)
+            val only = listOf("first")
+            assertEquals(MobileOperator.SAFARICOM, choose(names = only).getOrNull()?.route?.operator)
+            val small = choose(PayoutAmount.Receive(kes(50_000)), only, way = airtel)
+            assertEquals(MobileOperator.AIRTEL, small.getOrNull()?.route?.operator)
+
+            val over = assertLimited(choose(PayoutAmount.Receive(kes(100_000)), only, way = airtel))
+            assertEquals(kes(50_000), over.limits.receiveMax)
+            first.routes = Resource.success(listOf(route(), route(operator = null)))
+            clock.pass(PartnerReads.MAX_AGE)
+            assertNobody(choose(names = only, way = airtel))
+            assertTrue(alerts.lines.isEmpty())
+        }
+
+    @Test
+    fun `of two chains the one the USDC is on is taken`() =
+        runTest {
+            held["POLYGON"] = "0x7777777777777777777777777777777777777777"
+            first.routes = Resource.success(listOf(route("POLYGON", held.getValue("POLYGON")), route()))
+            for (chain in listOf("BASE", "POLYGON")) {
+                val way = PayoutWay(chain, PayoutKind.MOBILE_MONEY, MobileOperator.SAFARICOM)
+                assertEquals(chain, choose(way = way).getOrNull()?.route?.blockchain)
+            }
+            val solana = PayoutWay("SOLANA", PayoutKind.MOBILE_MONEY, MobileOperator.SAFARICOM)
+            assertNobody(choose(way = solana))
+        }
+
+    @Test
+    fun `a partner that lists the same way twice is not guessed at`() =
+        runTest {
+            first.routes = Resource.success(listOf(route(), route().copy(carrier = "another-code")))
+            assertNobody(choose())
+            assertEquals("ambiguous first BASE SAFARICOM", alerts.lines.single())
+            assertFailsWith<IllegalArgumentException> { PayoutWay("BASE", PayoutKind.MOBILE_MONEY, null) }
         }
 
     @Test

@@ -40,6 +40,7 @@ import com.circaso.payments.domain.usecases.ListPreviewAccess
 import com.circaso.payments.domain.usecases.ReconcileCalls
 import com.circaso.payments.domain.usecases.SetPreviewAccess
 import com.circaso.payments.domain.usecases.UpdateSettings
+import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.payments.presentation.api.PaymentsAdminImpl
 import com.circaso.payments.presentation.api.PaymentsPartnerNotifications
 import com.circaso.payments.presentation.services.PaymentEventsService
@@ -96,6 +97,7 @@ fun paymentsModule(): Module =
         single { ListPreviewAccess(get()) }
         single { SetPreviewAccess(get(), clock) }
         single { CheckPartner(get(), get(), get()) }
+        single { WatchUnsentConfirms(get(), get(), clock) }
         single {
             val koin = this
             HandlePartnerOrderChange(get(), get(), bell = { koin.getOrNull<PartnerOrderBell>() })
@@ -114,7 +116,7 @@ fun paymentsModule(): Module =
 
         // presentation
         single { PaymentsAdminService(get(), get(), get(), get(), get()) }
-        single { PaymentEventsService(get(), get()) }
+        single { PaymentEventsService(get(), get(), get()) }
         single<PaymentsAdmin> { PaymentsAdminImpl(get(), clock) }
         single<PaymentPartnerNotifications> { PaymentsPartnerNotifications(get()) }
 

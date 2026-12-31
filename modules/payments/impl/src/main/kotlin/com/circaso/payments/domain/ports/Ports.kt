@@ -4,6 +4,7 @@ import com.circaso.integrations.api.PartnerOrder
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.PartnerCall
+import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 
@@ -32,11 +33,30 @@ interface PaymentAlerts {
         match: String,
     )
 
+    /** The partner lists several routes for one [way], so none is used: which one would pay is a guess. */
+    fun ambiguousRoute(
+        partner: String,
+        network: Network,
+        way: PayoutWay,
+    )
+
     /** Nobody has been able to say what became of [call] for a long time. */
     fun unsettled(call: PartnerCall)
 
     /** Reading didn't settle [call]: a person must look at the order at the partner. */
     fun needsStaff(call: PartnerCall)
+
+    /** A confirmation that still hasn't left this server; the USDC it is about may be at the partner already. */
+    fun unsentConfirm(call: PartnerCall)
+
+    /**
+     * The end of [call]'s request wasn't seen or couldn't be recorded. The request is never sent again; its order is
+     * read back.
+     */
+    fun outcomeLost(call: PartnerCall, reason: String)
+
+    /** Asked for the order with our reference, the partner answered with one that doesn't carry it. */
+    fun foreignOrder(call: PartnerCall)
 
     /** The partner gave an order a status we don't know. */
     fun unrecognisedStatus(call: PartnerCall)
@@ -72,7 +92,9 @@ interface UsdcContracts {
 
 /**
  * Told what became of a call whose outcome was unknown (the orders of E3). Told **before** the call's row is closed,
- * so nothing is lost when the server stops in between; the same call may therefore be told twice, and must be safe to.
+ * so nothing is lost when the server stops in between. The same call may therefore be told twice, and the two may
+ * **differ**: `ABSENT`, a stop before the row is closed, then the order turns up and it is told again as `ACCEPTED`.
+ * The last telling is the one that stands.
  */
 interface PartnerCallOutcomes {
     /** [call] carries its final outcome; [order] is the partner's as just read, null when it has none (`ABSENT`). */

@@ -4,11 +4,11 @@ import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PayoutAmount
-import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.ContractMatch
 import com.circaso.payments.domain.models.PartnerPick
+import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.shared.Asset
 import com.circaso.shared.Network
@@ -28,24 +28,28 @@ class PartnerChoice(
     private val alerts: PaymentAlerts,
 ) {
     /**
-     * `payments.limit_exceeded`, with the limits of the first partner that would otherwise do, when only the amount
-     * stands in the way; `payments.partner_unavailable` when nobody offers the payout at all.
+     * The payout goes the [way] it was asked for or not at all: a payee is never moved to another operator, nor the
+     * USDC to another chain, because an amount fits there. `payments.limit_exceeded`, with the limits of the first
+     * partner that would otherwise do, when only the amount stands in the way; `payments.partner_unavailable` when
+     * nobody offers the payout, or a partner lists it more than once.
      */
     suspend fun forPayout(
         network: Network,
-        kind: PayoutKind,
+        way: PayoutWay,
         amount: PayoutAmount,
     ): Resource<PartnerPick> {
         var outside: PartnerLimits? = null
         for (name in settings.of(network).offRampPartners) {
             val partner = partners.named(name)?.takeIf { it.isAvailable(network) } ?: continue
-            // TODO(decision: which chain and carrier when a partner offers several; until then, the first it lists)
-            for (route in usableRoutes(name, partner, network, kind, amount)) {
-                val limits =
-                    reads.limits(name, partner, network, route).getOrNull()?.takeIf { it.isFor(route) } ?: continue
-                if (limits.fit(amount)) return Resource.success(PartnerPick(name, partner, route, limits))
-                outside = outside ?: limits
+            val routes = usableRoutes(name, partner, network, way, amount)
+            if (routes.size > 1) {
+                alerts.ambiguousRoute(name, network, way)
+                return Resource.error(PaymentsError.PartnerUnavailable)
             }
+            val route = routes.firstOrNull() ?: continue
+            val limits = reads.limits(name, partner, network, route).getOrNull()?.takeIf { it.isFor(route) } ?: continue
+            if (limits.fit(amount)) return Resource.success(PartnerPick(name, partner, route, limits))
+            outside = outside ?: limits
         }
         return Resource.error(
             outside?.let { PaymentsError.LimitExceeded.of(it, amount) } ?: PaymentsError.PartnerUnavailable,
@@ -56,18 +60,20 @@ class PartnerChoice(
         name: String,
         partner: PaymentPartner,
         network: Network,
-        kind: PayoutKind,
+        way: PayoutWay,
         amount: PayoutAmount,
     ): List<PayoutRoute> =
         reads
             .routes(name, partner, network)
             .getOrNull()
             .orEmpty()
-            .filter { it.serves(kind, amount) && isOurContract(name, network, it) }
+            .filter { it.serves(way, amount) && isOurContract(name, network, it) }
 
     /** Payouts are shillings in Kenya, from USDC: nothing else is offered, whatever a partner lists. */
-    private fun PayoutRoute.serves(kind: PayoutKind, amount: PayoutAmount): Boolean =
-        this.kind == kind && asset == Asset.USDC && countryIso == COUNTRY && currency == CURRENCY &&
+    private fun PayoutRoute.serves(way: PayoutWay, amount: PayoutAmount): Boolean =
+        blockchain == way.blockchain && kind == way.kind && operator == way.operator && asset == Asset.USDC &&
+            countryIso == COUNTRY &&
+            currency == CURRENCY &&
             when (amount) {
                 is PayoutAmount.Receive -> amount.amount.currency == currency
                 is PayoutAmount.Pay -> amount.amount.asset == asset

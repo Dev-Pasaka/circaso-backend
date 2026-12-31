@@ -1,6 +1,7 @@
 package com.circaso.payments.domain.support
 
 import com.circaso.integrations.api.PartnerOrder
+import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
@@ -20,11 +21,20 @@ import java.time.temporal.ChronoUnit
 
 /** What [PartnerCalls.once] did. */
 sealed interface PartnerCallResult<out T> {
-    /** This caller sent the request, and this is how it ended. */
+    /** This caller sent the request, and this is how it ended. Only a create is ever `Refused` here. */
     data class Replied<T>(val reply: PartnerReply<T>) : PartnerCallResult<T>
 
-    /** The request was made before, by anyone, and nothing was sent now. */
-    data class AlreadyMade(val outcome: CallOutcome) : PartnerCallResult<Nothing>
+    /**
+     * This caller sent a confirmation or a cancellation and the partner refused it. That is **not a final no**: the
+     * order may have moved on already. It is being read back, and `PartnerCallOutcomes` hears how it ended.
+     */
+    data class BeingChecked(val reason: PartnerRefusal) : PartnerCallResult<Nothing>
+
+    /**
+     * The request was made before, by anyone, and nothing was sent now. [call] is its row as it stands: a caller that
+     * stopped before saving what it was told recovers from it.
+     */
+    data class AlreadyMade(val call: PartnerCall) : PartnerCallResult<Nothing>
 }
 
 /**
@@ -54,17 +64,21 @@ class PartnerCalls(
             } else {
                 val reply = reply(call, send)
                 record(call, reply)
-                PartnerCallResult.Replied(reply)
+                if (reply is PartnerReply.Refused && isRefusalChecked(call)) {
+                    PartnerCallResult.BeingChecked(reply.reason)
+                } else {
+                    PartnerCallResult.Replied(reply)
+                }
             }
         }
     }
 
-    /** Null when [call] is ours to send; otherwise how the one already made stands. */
-    private suspend fun claim(call: PartnerCall): CallOutcome? {
+    /** Null when [call] is ours to send; otherwise the one already made. */
+    private suspend fun claim(call: PartnerCall): PartnerCall? {
         if (calls.claim(call)) return null
         // A confirmation that provably never left may go: without it, USDC the person already sent isn't paid out.
         if (call.key.kind == CallKind.CONFIRM_DEPOSIT && calls.reclaimUnsent(call)) return null
-        return checkNotNull(calls.find(call.key.orderId, call.key.kind)) { "A claimed call has no row" }.outcome
+        return checkNotNull(calls.find(call.key.orderId, call.key.kind)) { "A claimed call has no row" }
     }
 
     /** An exception says nothing about whether the request arrived, so it is an unknown outcome like a timeout. */
@@ -72,7 +86,7 @@ class PartnerCalls(
         try {
             send()
         } catch (e: Exception) {
-            alerts.stuck("call ${call.callId} ${call.key.kind}", e::class.simpleName.orEmpty())
+            alerts.outcomeLost(call, e::class.simpleName.orEmpty())
             PartnerReply.Unknown
         }
 
@@ -81,18 +95,24 @@ class PartnerCalls(
      * reconciliation reads the order back.
      */
     private suspend fun record(call: PartnerCall, reply: PartnerReply<Any>) {
-        val settlement = settlementOf(reply)
+        val settlement = settlementOf(call, reply)
         if (reply is PartnerReply.Refused) alerts.refused(call.key.partner, call.key.network, reply.reason)
         try {
             calls.settle(call.callId, settlement)
         } catch (e: Exception) {
-            alerts.stuck("record of call ${call.callId} ${call.key.kind}", e::class.simpleName.orEmpty())
+            alerts.outcomeLost(call, e::class.simpleName.orEmpty())
             return
         }
         metrics.call(call.key.partner, call.key.kind, settlement.outcome)
     }
 
-    private fun settlementOf(reply: PartnerReply<Any>): CallSettlement {
+    /**
+     * A refused create made nothing, and that is the end of it. A refused confirmation or cancellation may only mean
+     * that the order has moved on (a partner may not say which), so the order itself is asked.
+     */
+    private fun isRefusalChecked(call: PartnerCall): Boolean = call.key.kind != CallKind.CREATE_ORDER
+
+    private fun settlementOf(call: PartnerCall, reply: PartnerReply<Any>): CallSettlement {
         val now = clock.instant()
         return when (reply) {
             is PartnerReply.Accepted -> {
@@ -100,7 +120,11 @@ class PartnerCalls(
             }
 
             is PartnerReply.Refused -> {
-                CallSettlement(CallOutcome.REFUSED, reply.reason, null, now)
+                if (isRefusalChecked(call)) {
+                    CallSettlement(CallOutcome.UNKNOWN, reply.reason, null, null)
+                } else {
+                    CallSettlement(CallOutcome.REFUSED, reply.reason, null, now)
+                }
             }
 
             PartnerReply.NotSent -> {

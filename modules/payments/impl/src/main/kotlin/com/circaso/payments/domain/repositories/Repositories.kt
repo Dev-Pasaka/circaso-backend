@@ -58,8 +58,15 @@ interface PartnerCallRepository {
     /** Writes how the call ended, unless it was already settled; whether it did. */
     suspend fun settle(callId: UUID, settlement: CallSettlement): Boolean
 
-    /** Counts one answer from the partner; how many there are now, or null when the call is settled. */
+    /** Counts one "no such order" from the partner; how many there are now, or null when the call is settled. */
     suspend fun countLookup(callId: UUID): Int?
+
+    /** Confirmations that have not left this server since they were first tried before [firstClaimedBefore]. */
+    suspend fun unsentConfirms(
+        firstClaimedBefore: Instant,
+        after: CallCursor?,
+        limit: Int,
+    ): List<PartnerCall>
 
     /** The calls nobody can say the end of: every `UNKNOWN`, and those `SENDING` since before [sendingBefore]. */
     suspend fun unsettled(
