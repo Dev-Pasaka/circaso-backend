@@ -20,7 +20,8 @@ interface PaymentsAdmin {
 
     /**
      * Replaces [OpsPaymentSettingsUpdate.network]'s settings. `payments.settings_changed` when they moved on from the
-     * version the update names; `payments.settings_invalid` for a partner this server doesn't offer.
+     * version the update names; `payments.settings_invalid` for a partner this server doesn't offer, except when
+     * turning payments `OFF`, which a partner never stands in the way of.
      */
     suspend fun updateSettings(update: OpsPaymentSettingsUpdate, by: UUID): Resource<OpsPaymentSettingsChange>
 
@@ -47,6 +48,8 @@ data class OpsPaymentSettings(
     val network: Network,
     val offRampState: String,
     val offRampPartners: List<String>,
+    /** How many more orders may be made; each takes one, and at 0 nobody can start. */
+    val ordersAllowed: Int,
     val version: Long,
     val updatedBy: String?,
     val updatedAt: Instant,
@@ -62,6 +65,8 @@ data class OpsPaymentSettingsUpdate(
     val offRampState: String,
     val offRampPartners: List<String>,
     val version: Long,
+    /** Null leaves the number as it is now, which orders use up between reading the settings and saving them. */
+    val ordersAllowed: Int? = null,
 )
 
 data class OpsPaymentSettingsChange(val before: OpsPaymentSettings, val after: OpsPaymentSettings)
@@ -88,8 +93,10 @@ data class OpsPartnerCheck(
 /**
  * One way out at the partner. [contract] compares its USDC contract with our custody settings: `MATCHES`, `DIFFERS` or
  * `NOT_SET` (we hold no USDC contract on that chain); only a match is ever used. [operator] is whose network it
- * pays to, null when we don't know the partner's [carrier] code. [closed] says why the route is never used:
- * `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS` or `CONTRACT_NOT_SET`; null when none of these holds. [limits] are the partner's now, or
+ * pays to, null when we don't know the partner's [carrier] code. [closed] says why the route is never used, null when
+ * it can be: `NOT_USDC_TO_KES` (another coin, currency or country), `CHAIN_NOT_USED` (we pay out from one chain a
+ * network), `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`, `LISTED_TWICE` (the partner lists it more than
+ * once, and which one would pay is a guess) or `LIMITS_UNUSABLE` (limits in other money). [limits] are the partner's now, or
  * null with [problem] saying why they couldn't be read.
  */
 data class OpsPartnerRoute(

@@ -41,11 +41,12 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
                 network = update.network,
                 offRampState = state,
                 offRampPartners = update.offRampPartners,
+                ordersAllowed = update.ordersAllowed ?: 0,
                 updatedBy = by.toString(),
                 updatedAt = clock.instant(),
                 version = update.version,
             )
-        return payments.updateSettings(wanted, by.toString()).map {
+        return payments.updateSettings(wanted, update.ordersAllowed, by.toString()).map {
             OpsPaymentSettingsChange(it.before.toOps(it.offered), it.after.toOps(it.offered))
         }
     }
@@ -70,6 +71,7 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
             network = network,
             offRampState = offRampState.name,
             offRampPartners = offRampPartners,
+            ordersAllowed = ordersAllowed,
             version = version,
             updatedBy = updatedBy,
             updatedAt = updatedAt,

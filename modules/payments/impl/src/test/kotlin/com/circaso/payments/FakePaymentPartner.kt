@@ -14,6 +14,9 @@ import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.payments.api.SharedDetail
+import com.circaso.payments.domain.support.PartnerWording
+import com.circaso.payments.domain.support.PartnerWordings
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
@@ -64,8 +67,23 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
         return route.operator?.let { limitsOf[it] }?.let { Resource.success(it) } ?: limits
     }
 
-    override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> =
-        error("payments asks for no quote before E3")
+    /** The price of an ask; a test changes it to answer something else. */
+    @Volatile
+    var pricing: (PayoutAsk) -> Resource<PartnerQuote> = { Resource.error(IntegrationError.Unavailable("acme")) }
+
+    override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> {
+        reads += "quote $network"
+        return pricing(ask)
+    }
+
+    /** What the partner was handed with each create. */
+    val created = CopyOnWriteArrayList<NewPartnerOrder>()
+
+    @Volatile
+    var creating: suspend (NewPartnerOrder) -> PartnerReply<PartnerOrder> = { PartnerReply.Unknown }
+
+    @Volatile
+    var confirming: suspend (String) -> PartnerReply<PartnerOrder> = { PartnerReply.Unknown }
 
     override suspend fun order(network: Network, partnerOrderId: String): Resource<PartnerOrder> {
         reads += "order $partnerOrderId"
@@ -86,14 +104,20 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
         return found
     }
 
-    override suspend fun createOrder(network: Network, order: NewPartnerOrder): PartnerReply<PartnerOrder> =
+    override suspend fun createOrder(network: Network, order: NewPartnerOrder): PartnerReply<PartnerOrder> {
         post("create ${order.reference}")
+        created += order
+        return creating(order)
+    }
 
     override suspend fun confirmDeposit(
         network: Network,
         partnerOrderId: String,
         txHash: String,
-    ): PartnerReply<PartnerOrder> = post("confirm $partnerOrderId")
+    ): PartnerReply<PartnerOrder> {
+        post("confirm $partnerOrderId")
+        return confirming(txHash)
+    }
 
     override suspend fun cancel(network: Network, partnerOrderId: String): PartnerReply<PartnerOrder> =
         post("cancel $partnerOrderId")
@@ -162,6 +186,53 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
         fun usdc(minor: Long) = Money(minor.toBigInteger(), Asset.USDC)
     }
 }
+
+/** The same order with something changed. The contract has no such thing: a partner's answer is taken as it is. */
+fun PartnerOrder.copy(
+    partnerOrderId: String = this.partnerOrderId,
+    reference: String? = this.reference,
+    status: PartnerOrderStatus = this.status,
+    rawStatus: String = this.rawStatus,
+    isQuoteHonoured: Boolean? = this.isQuoteHonoured,
+    pay: Money = this.pay,
+    receive: FiatAmount = this.receive,
+    depositAddress: String? = this.depositAddress,
+    depositAmount: Money? = this.depositAmount,
+    expiresAt: Instant? = this.expiresAt,
+    updatedAt: Instant = this.updatedAt,
+    depositTxHash: String? = this.depositTxHash,
+    payoutReference: String? = this.payoutReference,
+    refundTxHash: String? = this.refundTxHash,
+) = PartnerOrder(
+    partnerOrderId = partnerOrderId,
+    reference = reference,
+    status = status,
+    rawStatus = rawStatus,
+    isQuoteHonoured = isQuoteHonoured,
+    pay = pay,
+    receive = receive,
+    depositAddress = depositAddress,
+    depositAmount = depositAmount,
+    expiresAt = expiresAt,
+    updatedAt = updatedAt,
+    depositTxHash = depositTxHash,
+    payoutReference = payoutReference,
+    refundTxHash = refundTxHash,
+)
+
+/** A wording for each of [names], which a partner must have before it is offered. */
+fun wordingsFor(vararg names: String): PartnerWordings =
+    PartnerWordings(
+        names.associateWith {
+            PartnerWording(
+                "The $it",
+                "v1",
+                "Share with $it?",
+                "Your email.",
+                listOf(SharedDetail.EMAIL),
+            )
+        },
+    )
 
 class FakePartners(private val all: Map<String, PaymentPartner>) : PaymentPartners {
     constructor(vararg partners: Pair<String, PaymentPartner>) : this(linkedMapOf(*partners))

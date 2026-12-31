@@ -50,10 +50,22 @@ class PartnerCheck(
 
 /** Why a route a partner offers is never used. */
 enum class RouteClosure {
+    /** Another coin, currency or country. */
+    NOT_USDC_TO_KES,
+
+    /** Not the one chain people cash out from on this network. */
+    CHAIN_NOT_USED,
+
     /** The adapter doesn't know whose network the partner's code means. */
     OPERATOR_UNKNOWN,
     CONTRACT_DIFFERS,
     CONTRACT_NOT_SET,
+
+    /** The same way out more than once: which one would pay is a guess, so none is used. */
+    LISTED_TWICE,
+
+    /** Its limits are in other money than the route's. */
+    LIMITS_UNUSABLE,
 }
 
 class RouteCheck(
@@ -61,13 +73,6 @@ class RouteCheck(
     val contract: ContractMatch,
     val limits: PartnerLimits?,
     val problem: String?,
-) {
-    val closed: RouteClosure?
-        get() =
-            when {
-                route.kind == PayoutKind.MOBILE_MONEY && route.operator == null -> RouteClosure.OPERATOR_UNKNOWN
-                contract == ContractMatch.DIFFERS -> RouteClosure.CONTRACT_DIFFERS
-                contract == ContractMatch.NOT_SET -> RouteClosure.CONTRACT_NOT_SET
-                else -> null
-            }
-}
+    /** Null when it is used. */
+    val closed: RouteClosure?,
+)

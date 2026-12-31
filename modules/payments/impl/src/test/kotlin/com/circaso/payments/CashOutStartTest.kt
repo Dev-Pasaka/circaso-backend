@@ -1,0 +1,348 @@
+package com.circaso.payments
+
+import com.circaso.identity.api.AccountStatus
+import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.PartnerOrder
+import com.circaso.integrations.api.PartnerOrderStatus
+import com.circaso.integrations.api.PartnerRefusal
+import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PayoutDestination
+import com.circaso.payments.CashOutHarness.Companion.ADDRESS
+import com.circaso.payments.CashOutHarness.Companion.DEPOSIT
+import com.circaso.payments.CashOutHarness.Companion.NETWORK
+import com.circaso.payments.CashOutHarness.Companion.PAY
+import com.circaso.payments.CashOutHarness.Companion.PHONE
+import com.circaso.payments.CashOutHarness.Companion.RECEIVE
+import com.circaso.payments.api.CashOutAsk
+import com.circaso.payments.api.CashOutStanding
+import com.circaso.payments.domain.errors.PaymentsError
+import com.circaso.payments.domain.models.CashOutReason
+import com.circaso.payments.domain.models.CashOutState
+import com.circaso.payments.domain.models.OffRampState
+import com.circaso.shared.DomainError
+import com.circaso.shared.PhoneNumber
+import com.circaso.shared.Resource
+import com.circaso.shared.UserId
+import com.circaso.shared.getOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import java.time.Duration
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Prices and new orders: who gets one, what the partner is asked once, and what is never shown. */
+class CashOutStartTest {
+    private val harness = CashOutHarness()
+
+    @BeforeTest
+    fun clean() = runBlocking { harness.reset() }
+
+    private fun errorOf(result: Resource<*>): DomainError = assertIs<Resource.Error>(result).error
+
+    private suspend fun priced(request: CashOutAsk = harness.request()) = harness.price(request)
+
+    private suspend fun startAgain() = harness.start(harness.startOf(harness.quoted().quoteId))
+
+    // ---- who is on the partner route -------------------------------------------------------------------------
+
+    @Test
+    fun `without an open switch and a partner offered here nobody leaves the merchants`() =
+        runBlocking {
+            assertNotNull(harness.offer(harness.person, NETWORK))
+            harness.allow(3, OffRampState.PREVIEW)
+            assertNull(harness.offer(harness.person, NETWORK))
+            harness.allow(3, OffRampState.ON, emptyList())
+            assertNull(harness.offer(harness.person, NETWORK))
+            harness.allow(3, OffRampState.ON, listOf("gone"))
+            assertNull(harness.offer(harness.person, NETWORK))
+            assertEquals(PaymentsError.Unavailable, errorOf(priced()))
+        }
+
+    @Test
+    fun `switched on, a person is only told they can cash out while an order could really be made`() =
+        runBlocking {
+            assertNotNull(harness.offer(harness.person, NETWORK)?.limits)
+            harness.allow(0)
+            assertNull(harness.offer(harness.person, NETWORK)?.limits, "no order left to allow")
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(priced()))
+            harness.allow(3)
+            harness.partner.limits = Resource.error(IntegrationError.Unavailable("acme"))
+            harness.clock.pass(Duration.ofMinutes(1))
+            assertNull(harness.offer(harness.person, NETWORK)?.limits, "the partner is down")
+        }
+
+    @Test
+    fun `the offer says what the person still has to do`() =
+        runBlocking {
+            val newcomer = UserId.new()
+            harness.emails.email = null
+            val offer = assertNotNull(harness.offer(newcomer, NETWORK))
+            assertEquals(
+                Triple(true, "v1", false),
+                Triple(offer.isConsentRequired, offer.consentVersion, offer.isEmailConfirmed),
+            )
+            assertEquals(PaymentsError.ConsentOutdated, errorOf(harness.agree(newcomer, NETWORK, "v0")))
+            val agreedAt = harness.agree(newcomer, NETWORK, "v1").getOrNull()?.agreedAt
+            harness.clock.pass(Duration.ofMinutes(1))
+            assertEquals(agreedAt, harness.agree(newcomer, NETWORK, "v1").getOrNull()?.agreedAt, "the first time stays")
+            assertEquals(false, harness.offer(newcomer, NETWORK)?.isConsentRequired)
+        }
+
+    // ---- prices ----------------------------------------------------------------------------------------------
+
+    @Test
+    fun `a price keeps the side that was typed, lasts a minute at most and shares nobody's details`() =
+        runBlocking {
+            harness.emails.email = null
+            val quote = harness.quoted()
+            assertEquals(PAY to RECEIVE, quote.pay to quote.receive)
+            assertEquals(harness.clock.now.plusSeconds(60), quote.expiresAt)
+            assertTrue(harness.partner.posts.isEmpty())
+
+            val dearer = FakePaymentPartner.kes(130_000)
+            val honest = harness.partner.pricing
+            harness.partner.pricing =
+                { ask -> Resource.success(checkNotNull(honest(ask).getOrNull()).copy(receive = dearer)) }
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(priced()))
+            assertTrue(
+                harness.alerts.lines
+                    .last()
+                    .startsWith("stuck price at acme"),
+            )
+        }
+
+    @Test
+    fun `a price needs a whole amount, our chain and the person's own Safaricom number`() =
+        runBlocking {
+            val asked = harness.request()
+
+            suspend fun error(change: CashOutAsk) = errorOf(priced(change))
+
+            fun with(
+                receive: Long = 129_000,
+                chain: String = CashOutHarness.CHAIN,
+                phone: PhoneNumber? = PHONE,
+            ) = CashOutAsk(asked.userId, NETWORK, chain, FakePaymentPartner.kes(receive), null, phone)
+
+            assertEquals(PaymentsError.AmountInvalid, error(with(receive = 129_050)))
+            assertEquals(PaymentsError.ChainUnsupported, error(with(chain = "BASE")))
+            assertEquals(PaymentsError.PhoneUnsupported, error(with(phone = null)))
+            assertEquals(PaymentsError.PhoneUnsupported, error(with(phone = PhoneNumber.parse("+254733345678"))))
+            assertEquals(PaymentsError.PhoneNotYours, error(with(phone = PhoneNumber.parse("+254722345678"))))
+            assertIs<PaymentsError.LimitExceeded>(error(with(receive = 9_000_000)))
+            assertTrue(harness.partner.reads.none { it.startsWith("quote") }, "none of these reached the partner")
+
+            harness.partner.pricing = { Resource.error(IntegrationError.PartnerRefused(PartnerRefusal.BELOW_MINIMUM)) }
+            assertIs<PaymentsError.LimitExceeded>(error(with()))
+        }
+
+    @Test
+    fun `nobody blocked, unverified, suspended or already busy starts`() =
+        runBlocking {
+            val quote = harness.quoted()
+            val start = harness.startOf(quote.quoteId)
+            harness.policy.standing = CashOutStanding.BLOCKED
+            assertEquals(PaymentsError.Blocked, errorOf(harness.start(start)))
+            harness.policy.standing = CashOutStanding.KYC_REQUIRED
+            assertEquals(PaymentsError.KycRequired, errorOf(harness.start(start)))
+            harness.policy.standing = CashOutStanding.CLEAR
+            harness.accounts.status = AccountStatus.SUSPENDED
+            assertEquals(PaymentsError.AccountRestricted, errorOf(harness.start(start)))
+            harness.accounts.status = AccountStatus.ACTIVE
+            harness.policy.hasOther = true
+            assertEquals(PaymentsError.OrderInProgress, errorOf(harness.start(start)))
+            harness.policy.hasOther = false
+            harness.emails.email = null
+            assertEquals(PaymentsError.EmailUnconfirmed, errorOf(harness.start(start)))
+            harness.emails.email = "person@example.com"
+            assertEquals(
+                PaymentsError.QuoteNotFound,
+                errorOf(harness.start(harness.startOf(quote.quoteId, UserId.new()))),
+            )
+            harness.clock.pass(Duration.ofSeconds(60))
+            assertEquals(PaymentsError.QuoteExpired, errorOf(harness.start(start)))
+            assertTrue(harness.partner.posts.isEmpty())
+            assertEquals(3, harness.allowed())
+        }
+
+    @Test
+    fun `nothing is handed over before the person agreed to the wording in force`() =
+        runBlocking {
+            val other = UserId.new()
+            harness.accounts.phones[PHONE] = other
+            harness.wallets.addresses[other] = ADDRESS
+            val asked = harness.request()
+            val quote = priced(CashOutAsk(other, NETWORK, asked.blockchain, RECEIVE, null, PHONE)).getOrNull()
+            val start = harness.startOf(assertNotNull(quote).quoteId, other)
+            assertEquals(PaymentsError.ConsentRequired, errorOf(harness.start(start)))
+            assertTrue(harness.partner.posts.isEmpty())
+        }
+
+    // ---- orders ----------------------------------------------------------------------------------------------
+
+    @Test
+    fun `an order is made once, with our id, and shows its address only after every check`() =
+        runBlocking {
+            val quote = harness.quoted()
+            val order = assertNotNull(harness.start(harness.startOf(quote.quoteId)).getOrNull())
+            assertEquals("AWAITING_TRANSFER" to DEPOSIT, order.state to order.depositAddress)
+            assertEquals(harness.clock.now.plus(Duration.ofMinutes(15)), order.payBy)
+            assertEquals("+254 7•• ••• 678", order.maskedDestination)
+
+            val asked = harness.partner.created.single()
+            assertEquals(order.orderId.toString(), asked.reference)
+            assertEquals(PHONE, assertIs<PayoutDestination.MobileMoney>(asked.destination).phone)
+            assertEquals(ADDRESS, asked.customer.walletAddress)
+            assertEquals("KE", asked.customer.countryIso)
+
+            val again = harness.start(harness.startOf(quote.quoteId)).getOrNull()
+            assertEquals(order.orderId, again?.orderId)
+            assertEquals(1, harness.partner.posts.size)
+            assertEquals(2, harness.allowed())
+            assertEquals(PaymentsError.OrderInProgress, errorOf(startAgain()))
+        }
+
+    @Test
+    fun `of many presses at once one order is made and one allowance spent`() =
+        runBlocking {
+            val same = harness.quoted().quoteId
+            val quotes = List(3) { harness.quoted().quoteId } + List(5) { same }
+            quotes.map { async(Dispatchers.IO) { harness.start(harness.startOf(it)) } }.awaitAll()
+            assertEquals(1, harness.partner.posts.size)
+            assertEquals(2, harness.allowed())
+            assertEquals(1, harness.orders.ofUser(harness.person, NETWORK, 50, null).size)
+        }
+
+    @Test
+    fun `the last allowed order is the last`() =
+        runBlocking {
+            harness.allow(1)
+            val quote = harness.quoted()
+            val order = assertNotNull(harness.start(harness.startOf(quote.quoteId)).getOrNull())
+            harness.cancel(harness.person, order.orderId)
+
+            // For as long as this server's copy of the settings lasts it may still price one, which makes no order.
+            val spare = harness.startOf(harness.quoted().quoteId)
+            val creates = harness.partner.created.size
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(harness.start(spare)))
+            assertEquals(creates, harness.partner.created.size)
+            harness.clock.pass(Duration.ofSeconds(10))
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(priced()))
+        }
+
+    @Test
+    fun `an answer that isn't what was agreed never shows its address and ends the order`() =
+        runBlocking {
+            val wrong: List<Pair<CashOutReason, (PartnerOrder) -> PartnerOrder>> =
+                listOf(
+                    CashOutReason.PRICE_CHANGED to { it.copy(isQuoteHonoured = false) },
+                    CashOutReason.PRICE_CHANGED to { it.copy(isQuoteHonoured = null) },
+                    CashOutReason.PRICE_CHANGED to { it.copy(pay = FakePaymentPartner.usdc(10_000_001)) },
+                    CashOutReason.PRICE_CHANGED to { it.copy(receive = FakePaymentPartner.kes(128_900)) },
+                    CashOutReason.PRICE_CHANGED to { it.copy(depositAmount = FakePaymentPartner.usdc(10_100_000)) },
+                    CashOutReason.PRICE_CHANGED to { it.copy(depositAmount = null) },
+                    CashOutReason.NOT_STARTED to { it.copy(reference = null) },
+                    CashOutReason.NOT_STARTED to { it.copy(reference = "another") },
+                    CashOutReason.NOT_STARTED to { it.copy(status = PartnerOrderStatus.EXPIRED) },
+                    CashOutReason.NOT_STARTED to { it.copy(depositAddress = null) },
+                    CashOutReason.NOT_STARTED to { it.copy(depositAddress = "0x12") },
+                    CashOutReason.NOT_STARTED to { it.copy(depositAddress = "0x" + "0".repeat(40)) },
+                    CashOutReason.NOT_STARTED to { it.copy(depositAddress = ADDRESS) },
+                    CashOutReason.NOT_STARTED to { it.copy(depositAddress = FakePaymentPartner.USDC.lowercase()) },
+                    CashOutReason.NOT_STARTED to { it.copy(expiresAt = null) },
+                    CashOutReason.NOT_STARTED to {
+                        it.copy(
+                            expiresAt = harness.clock.now.plus(Duration.ofMinutes(22)),
+                        )
+                    },
+                )
+            harness.allow(wrong.size)
+            for ((reason, change) in wrong) {
+                harness.partner.creating = { PartnerReply.Accepted(change(harness.made(it.reference))) }
+                val error = errorOf(startAgain())
+                val isPrice = reason == CashOutReason.PRICE_CHANGED
+                assertEquals(if (isPrice) PaymentsError.PriceChanged else PaymentsError.PartnerUnavailable, error)
+                val row = harness.orders.ofUser(harness.person, NETWORK, 1, null).single()
+                assertEquals(CashOutState.FAILED to reason, row.state to row.failureReason)
+                assertNull(row.depositAddress)
+                assertNotNull(row.partnerOrderId, "kept for staff")
+                assertTrue(
+                    harness.alerts.lines
+                        .last()
+                        .startsWith("ANSWER_REFUSED"),
+                )
+                harness.clock.pass(Duration.ofSeconds(1))
+            }
+        }
+
+    @Test
+    fun `the person's time ends well before the partner's`() =
+        runBlocking {
+            harness.partner.creating = {
+                PartnerReply.Accepted(harness.made(it.reference).copy(expiresAt = harness.clock.now.plusSeconds(1_500)))
+            }
+            assertEquals(harness.clock.now.plus(Duration.ofMinutes(5)), startAgain().getOrNull()?.payBy)
+        }
+
+    @Test
+    fun `a create nobody knows the end of ends the order, frees the person and is never sent again`() =
+        runBlocking {
+            for (reply in listOf(PartnerReply.Unknown, PartnerReply.NotSent)) {
+                harness.partner.posts.clear()
+                harness.partner.creating = { reply }
+                val quote = harness.quoted()
+                assertEquals(PaymentsError.PartnerUnavailable, errorOf(harness.start(harness.startOf(quote.quoteId))))
+                val again = harness.start(harness.startOf(quote.quoteId)).getOrNull()
+                assertEquals("FAILED" to "not_started", again?.state to again?.failureReason)
+                assertEquals(1, harness.partner.posts.size)
+            }
+            assertNull(harness.orders.openOf(harness.person))
+        }
+
+    @Test
+    fun `an order found at the partner after an unknown create stays closed and unpayable`() =
+        runBlocking {
+            harness.partner.creating = { PartnerReply.Unknown }
+            startAgain()
+            harness.partnerSays(PartnerOrderStatus.AWAITING_DEPOSIT)
+            harness.reconcile()
+            val row = harness.orders.ofUser(harness.person, NETWORK, 1, null).single()
+            assertEquals(CashOutState.FAILED, row.state)
+            assertEquals("po-${row.orderId}", row.partnerOrderId)
+            assertNull(row.depositAddress)
+            assertNull(harness.deposit(row.orderId.value))
+        }
+
+    @Test
+    fun `a refusal about the amount says the limits as they are now`() =
+        runBlocking {
+            harness.partner.creating = {
+                harness.partner.limits = Resource.success(FakePaymentPartner.limits(receiveMax = 100_000))
+                PartnerReply.Refused(PartnerRefusal.ABOVE_MAXIMUM)
+            }
+            val error = assertIs<PaymentsError.LimitExceeded>(errorOf(startAgain()))
+            assertEquals(100_000, error.limits.receiveMax.amountMinor)
+        }
+
+    @Test
+    fun `an order whose maker stopped half way is closed by the job`() =
+        runBlocking {
+            harness.partner.creating = { throw OutOfMemoryError("the server stopped") }
+            runCatching { startAgain() }
+            val left = assertNotNull(harness.orders.openOf(harness.person))
+            assertEquals(CashOutState.CREATING, left.state)
+            harness.later(Duration.ofMinutes(1))
+            assertEquals(CashOutState.CREATING, harness.row(left).state)
+            harness.later(Duration.ofMinutes(1))
+            assertEquals(CashOutReason.NOT_STARTED, harness.row(left).failureReason)
+            assertNull(harness.orders.openOf(harness.person))
+            assertEquals(1, harness.partner.posts.size)
+        }
+}

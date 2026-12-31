@@ -8,13 +8,15 @@ import com.circaso.payments.domain.models.PartnerCheck
 import com.circaso.payments.domain.models.RouteCheck
 import com.circaso.payments.domain.support.PartnerReads
 import com.circaso.payments.domain.support.RouteContracts
+import com.circaso.payments.domain.support.RouteRules
 import com.circaso.payments.domain.support.problemCode
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import com.circaso.shared.getOrNull
 
 /**
  * What a partner offers right now, for staff to look at before opening anything: its routes, whether its USDC is ours,
- * and its limits. It asks the partner live, and only reads: no quote, no order, and nobody is named.
+ * its limits, and why a route is never used. It asks the partner live, and only reads: no quote, no order, and nobody is named.
  */
 class CheckPartner(
     private val partners: PaymentPartners,
@@ -29,7 +31,7 @@ class CheckPartner(
         val check =
             when (val read = reads.routes(name, partner, network, isLive = true)) {
                 is Resource.Success -> {
-                    val routes = read.data.map { check(name, partner, network, it) }
+                    val routes = read.data.map { check(name, partner, network, it, read.data) }
                     PartnerCheck(name, network, true, null, routes)
                 }
 
@@ -45,11 +47,16 @@ class CheckPartner(
         partner: PaymentPartner,
         network: Network,
         route: PayoutRoute,
+        all: List<PayoutRoute>,
     ): RouteCheck {
-        val contract = contracts.match(network, route)
-        return when (val limits = reads.limits(name, partner, network, route, isLive = true)) {
-            is Resource.Success -> RouteCheck(route, contract, limits.data, null)
-            is Resource.Error -> RouteCheck(route, contract, null, limits.error.problemCode())
-        }
+        val read = reads.limits(name, partner, network, route, isLive = true)
+        val limits = read.getOrNull()
+        return RouteCheck(
+            route = route,
+            contract = contracts.match(network, route),
+            limits = limits,
+            problem = (read as? Resource.Error)?.error?.problemCode(),
+            closed = RouteRules.closureOf(route, all, network, limits) { contracts.match(network, it) },
+        )
     }
 }

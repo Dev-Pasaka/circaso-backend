@@ -1,7 +1,9 @@
 package com.circaso.payments.data.support
 
+import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PayoutWay
+import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.shared.Network
 import org.slf4j.LoggerFactory
@@ -73,6 +75,27 @@ class LoggedPaymentAlerts : PaymentAlerts {
 
     override fun unrecognisedStatus(call: PartnerCall) =
         report("payment partner gave an order a status we don't know", call)
+
+    override fun order(
+        what: OrderAlert,
+        order: CashOut,
+        detail: String?,
+    ) {
+        log.error(
+            "cash-out needs a look: what={} detail={} order={} state={} reason={} partner={} network={} " +
+                "partnerOrder={} partnerStatus={} transfer={}",
+            what,
+            detail,
+            order.orderId,
+            order.state,
+            order.failureReason?.code,
+            order.partner,
+            order.network,
+            order.partnerOrderId,
+            order.partnerSide?.status,
+            order.funding?.transferId,
+        )
+    }
 
     override fun stuck(what: String, reason: String) {
         log.warn("payments step not done, will be tried again: what={} reason={}", what, reason)

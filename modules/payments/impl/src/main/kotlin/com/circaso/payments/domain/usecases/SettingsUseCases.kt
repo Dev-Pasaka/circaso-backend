@@ -2,6 +2,7 @@ package com.circaso.payments.domain.usecases
 
 import com.circaso.integrations.api.PaymentPartners
 import com.circaso.payments.domain.errors.PaymentsError
+import com.circaso.payments.domain.models.OffRampState
 import com.circaso.payments.domain.models.OfferedPartner
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
@@ -30,6 +31,9 @@ class GetSettings(
 /**
  * Replaces one network's settings, version-checked: `payments.settings_changed` when someone saved meanwhile. Only
  * partners this server offers, each once.
+ *
+ * Turning payments `OFF` is never refused for its partners: a stop must work even when one of them is no longer
+ * offered here. The check comes back when they are turned on again.
  */
 class UpdateSettings(
     private val rows: SettingsRepository,
@@ -37,15 +41,27 @@ class UpdateSettings(
     private val partners: PaymentPartners,
     private val clock: Clock,
 ) {
-    suspend operator fun invoke(settings: PaymentSettings, by: String): Resource<SettingsChange> {
-        problem(settings.offRampPartners)?.let {
+    /** [ordersAllowed] null leaves the number as it is now. */
+    suspend operator fun invoke(
+        settings: PaymentSettings,
+        ordersAllowed: Int?,
+        by: String,
+    ): Resource<SettingsChange> {
+        val isStop = settings.offRampState == OffRampState.OFF
+        val names = settings.offRampPartners
+        problem(names).takeUnless { isStop }?.let {
             return Resource.error(PaymentsError.SettingsInvalid("offRampPartners", it))
         }
+        if (ordersAllowed != null && ordersAllowed !in 0..MOST_ORDERS) {
+            return Resource.error(PaymentsError.SettingsInvalid("ordersAllowed", "must be 0 to $MOST_ORDERS"))
+        }
+        val wanted = settings.copy(offRampPartners = names.distinct())
         val before = rows.load()[settings.network] ?: book.of(settings.network)
         // Everything the answer needs is read before the write: a failure after it would report a saved change as lost.
         val offered = partners.offeredOn(settings.network)
         val after =
-            rows.update(settings, by, clock.instant()) ?: return Resource.error(PaymentsError.SettingsChanged)
+            rows.update(wanted, ordersAllowed, by, clock.instant())
+                ?: return Resource.error(PaymentsError.SettingsChanged)
         book.invalidate()
         return Resource.success(SettingsChange(before, after, offered))
     }
@@ -58,6 +74,10 @@ class UpdateSettings(
         }
 
     private fun offered(): String = partners.names.joinToString(", ").ifEmpty { "none" }
+
+    private companion object {
+        const val MOST_ORDERS = 1_000_000
+    }
 }
 
 private fun PaymentPartners.offeredOn(network: Network): List<OfferedPartner> =

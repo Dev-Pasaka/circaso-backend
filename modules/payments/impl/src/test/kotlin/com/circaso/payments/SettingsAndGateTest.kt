@@ -44,7 +44,7 @@ class SettingsAndGateTest {
     private val user = UserId.new()
 
     private suspend fun set(state: OffRampState, names: List<String> = listOf("acme")) =
-        update(book.of(Network.TESTNET).copy(offRampState = state, offRampPartners = names), "staff")
+        update(book.of(Network.TESTNET).copy(offRampState = state, offRampPartners = names), null, "staff")
 
     private fun assertClosed(result: Resource<*>) =
         assertEquals(PaymentsError.Unavailable, assertIs<Resource.Error>(result).error)
@@ -130,15 +130,32 @@ class SettingsAndGateTest {
     }
 
     @Test
+    fun `turning payments off is accepted whatever its partners are, and turning them on again checks them`() =
+        runTest {
+            set(OffRampState.ON)
+            // The server was started again without the partner that staff had chosen.
+            rows.rows[Network.TESTNET] = rows.rows.getValue(Network.TESTNET).copy(offRampPartners = listOf("gone"))
+            clock.pass(Duration.ofSeconds(10))
+            for (names in listOf(listOf("gone"), listOf("gone", "gone"), emptyList())) {
+                assertEquals(OffRampState.OFF, set(OffRampState.OFF, names).getOrNull()?.after?.offRampState)
+                assertClosed(gate.open(user, Network.TESTNET))
+            }
+            for (state in listOf(OffRampState.PREVIEW, OffRampState.ON)) {
+                val refused = assertIs<Resource.Error>(set(state, listOf("gone")))
+                assertIs<PaymentsError.SettingsInvalid>(refused.error)
+            }
+        }
+
+    @Test
     fun `settings name only partners this server offers, each once, and a stale version is refused`() =
         runTest {
             for (names in listOf(listOf("nobody"), listOf("acme", "acme"), listOf(""))) {
                 assertIs<PaymentsError.SettingsInvalid>(assertIs<Resource.Error>(set(OffRampState.ON, names)).error)
             }
             val read = book.of(Network.TESTNET)
-            val change = update(read.copy(offRampPartners = listOf("acme")), "staff").getOrNull()
+            val change = update(read.copy(offRampPartners = listOf("acme")), null, "staff").getOrNull()
             assertEquals(0L to 1L, change?.let { it.before.version to it.after.version })
-            val clash = assertIs<Resource.Error>(update(read.copy(offRampState = OffRampState.ON), "other"))
+            val clash = assertIs<Resource.Error>(update(read.copy(offRampState = OffRampState.ON), null, "other"))
             assertEquals(PaymentsError.SettingsChanged, clash.error)
 
             val offered = get(Network.MAINNET).getOrNull()?.offered?.single()

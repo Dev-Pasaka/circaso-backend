@@ -43,11 +43,11 @@ class SettingsDataTest {
             assertEquals(closed, settings.load().values.single())
 
             val wanted = closed.copy(offRampState = OffRampState.PREVIEW, offRampPartners = listOf("b", "a"))
-            val after = assertNotNull(settings.update(wanted, "staff", now))
+            val after = assertNotNull(settings.update(wanted, null, "staff", now))
             assertEquals(wanted.copy(version = 1, updatedBy = "staff"), after)
             assertEquals(after, settings.load()[Network.TESTNET])
-            assertNull(settings.update(wanted, "other", now), "the version has moved on")
-            assertNull(settings.update(wanted.copy(network = Network.MAINNET), "staff", now))
+            assertNull(settings.update(wanted, null, "other", now), "the version has moved on")
+            assertNull(settings.update(wanted.copy(network = Network.MAINNET), null, "staff", now))
         }
 
     @Test
@@ -55,8 +55,23 @@ class SettingsDataTest {
         runBlocking {
             val row = PaymentSettings.closed(Network.MAINNET, now)
             settings.seed(row)
-            val saved = listOf("one", "two").map { by -> async { settings.update(row, by, now) } }.awaitAll()
+            val saved = listOf("one", "two").map { by -> async { settings.update(row, null, by, now) } }.awaitAll()
             assertEquals(1, saved.count { it != null })
+        }
+
+    @Test
+    fun `each order takes one allowance, never below none, and saving without a number leaves what is left`() =
+        runBlocking {
+            val row = PaymentSettings.closed(Network.TESTNET, now)
+            settings.seed(row)
+            assertFalse(settings.takeAllowance(Network.TESTNET), "nobody may start before staff allow it")
+            val opened = assertNotNull(settings.update(row, 2, "staff", now))
+            val taken = List(5) { async { settings.takeAllowance(Network.TESTNET) } }.awaitAll()
+            assertEquals(2, taken.count { it })
+
+            // Orders made since staff read the settings don't stand in the way of a stop.
+            val stopped = settings.update(opened.copy(offRampState = OffRampState.OFF), null, "staff", now)
+            assertEquals(0, stopped?.ordersAllowed)
         }
 
     @Test

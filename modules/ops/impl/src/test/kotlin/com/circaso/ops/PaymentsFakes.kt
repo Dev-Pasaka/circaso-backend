@@ -43,7 +43,7 @@ class FakePaymentsAdmin : PaymentsAdmin {
 
     private fun row(network: Network) =
         rows.getOrPut(network) {
-            OpsPaymentSettings(network, "OFF", emptyList(), 0, null, AT, listOf(OpsOfferedPartner(PARTNER, true)))
+            OpsPaymentSettings(network, "OFF", emptyList(), 0, 0, null, AT, listOf(OpsOfferedPartner(PARTNER, true)))
         }
 
     override suspend fun settings(network: Network): Resource<OpsPaymentSettings> = Resource.success(row(network))
@@ -63,6 +63,7 @@ class FakePaymentsAdmin : PaymentsAdmin {
             before.copy(
                 offRampState = update.offRampState,
                 offRampPartners = update.offRampPartners,
+                ordersAllowed = update.ordersAllowed ?: before.ordersAllowed,
                 version = before.version + 1,
                 updatedBy = by.toString(),
             )

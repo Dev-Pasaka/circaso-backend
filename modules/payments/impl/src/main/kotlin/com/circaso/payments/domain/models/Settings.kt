@@ -15,6 +15,8 @@ data class PaymentSettings(
     val network: Network,
     val offRampState: OffRampState,
     val offRampPartners: List<String>,
+    /** How many more orders may be made here; each one takes one, and at 0 none starts. Starts at 0. */
+    val ordersAllowed: Int,
     val updatedBy: String?,
     val updatedAt: Instant,
     val version: Long,
@@ -26,6 +28,7 @@ data class PaymentSettings(
                 network = network,
                 offRampState = OffRampState.OFF,
                 offRampPartners = emptyList(),
+                ordersAllowed = 0,
                 updatedBy = null,
                 updatedAt = at,
                 version = 0,

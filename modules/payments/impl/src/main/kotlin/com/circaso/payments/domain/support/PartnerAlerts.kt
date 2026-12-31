@@ -22,3 +22,7 @@ internal fun PaymentAlerts.refused(
 /** A failed read as a code for staff: the refusal's own name where the partner gave one. Never a partner's words. */
 internal fun DomainError.problemCode(): String =
     if (this is IntegrationError.PartnerRefused) "$code:${reason.name}" else code
+
+/** Refusals another amount would get past. */
+internal fun PartnerRefusal.isAboutAmount(): Boolean =
+    this == PartnerRefusal.BELOW_MINIMUM || this == PartnerRefusal.ABOVE_MAXIMUM || this == PartnerRefusal.AMOUNT_STEP

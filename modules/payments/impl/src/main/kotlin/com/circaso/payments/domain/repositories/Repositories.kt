@@ -4,6 +4,13 @@ import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CallCursor
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallSettlement
+import com.circaso.payments.domain.models.CashOut
+import com.circaso.payments.domain.models.CashOutEvent
+import com.circaso.payments.domain.models.CashOutPageCursor
+import com.circaso.payments.domain.models.CashOutPrice
+import com.circaso.payments.domain.models.CashOutState
+import com.circaso.payments.domain.models.Consent
+import com.circaso.payments.domain.models.MoneyAtRisk
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
@@ -21,13 +28,20 @@ interface SettingsRepository {
 
     /**
      * Replaces the switch and the partners of the row still at [settings]' version; the row afterwards, or null when
-     * someone changed it meanwhile.
+     * someone changed it meanwhile. [ordersAllowed] null leaves the row's own, which orders use up all the time.
      */
     suspend fun update(
         settings: PaymentSettings,
+        ordersAllowed: Int?,
         by: String,
         at: Instant,
     ): PaymentSettings?
+
+    /**
+     * Takes one of [network]'s allowed orders; false when none is left. The version stays: an order being made must
+     * never be what refuses staff who are turning payments off.
+     */
+    suspend fun takeAllowance(network: Network): Boolean
 }
 
 interface PreviewAccessRepository {
@@ -74,4 +88,83 @@ interface PartnerCallRepository {
         after: CallCursor?,
         limit: Int,
     ): List<PartnerCall>
+}
+
+/** `payments.quotes`: prices given, for as long as they hold. */
+interface PriceRepository {
+    suspend fun insert(price: CashOutPrice)
+
+    /** Whatever its age: the caller decides whether it still holds. */
+    suspend fun find(quoteId: UUID): CashOutPrice?
+}
+
+/** `payments.consents`. */
+interface ConsentRepository {
+    suspend fun find(
+        userId: UserId,
+        partner: String,
+        version: String,
+    ): Consent?
+
+    /** Does nothing when the person agreed to it before. */
+    suspend fun record(consent: Consent)
+}
+
+/** `payments.orders` and `payments.order_events`. */
+interface CashOutRepository {
+    /** False when the quote has made an order already or the person has one open. */
+    suspend fun insert(order: CashOut, nextCheckAt: Instant?): Boolean
+
+    suspend fun find(orderId: PaymentOrderId): CashOut?
+
+    /** The row, locked until the open transaction ends. */
+    suspend fun lock(orderId: PaymentOrderId): CashOut?
+
+    /** Writes everything that can change of an order. Only for the row [lock] gave. */
+    suspend fun save(order: CashOut, nextCheckAt: Instant?)
+
+    suspend fun byQuote(quoteId: UUID): CashOut?
+
+    suspend fun byPartnerOrder(
+        partner: String,
+        network: Network,
+        partnerOrderId: String,
+    ): CashOut?
+
+    /** The order holding [userId]'s one open place. */
+    suspend fun openOf(userId: UserId): CashOut?
+
+    /** Newest first. */
+    suspend fun ofUser(
+        userId: UserId,
+        network: Network,
+        limit: Int,
+        after: CashOutPageCursor?,
+    ): List<CashOut>
+
+    /** Orders whose next look is due, the longest overdue first. */
+    suspend fun due(now: Instant, limit: Int): List<CashOut>
+
+    /** When to look at an order again that is still in [state]; null: never by itself. */
+    suspend fun scheduleCheck(
+        orderId: PaymentOrderId,
+        state: CashOutState,
+        at: Instant?,
+    ): Boolean
+
+    /** Newest first, on [network]; [states] empty: all. */
+    suspend fun page(
+        network: Network,
+        states: Set<CashOutState>,
+        limit: Int,
+        after: CashOutPageCursor?,
+    ): List<CashOut>
+
+    /** What was paid by people and is neither paid out nor returned: how many orders and how much USDC, in minor. */
+    suspend fun atRisk(network: Network): MoneyAtRisk
+
+    suspend fun addEvent(event: CashOutEvent)
+
+    /** Oldest first. */
+    suspend fun events(orderId: PaymentOrderId): List<CashOutEvent>
 }

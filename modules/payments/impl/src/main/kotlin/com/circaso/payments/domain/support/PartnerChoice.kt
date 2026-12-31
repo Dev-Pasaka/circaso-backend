@@ -10,7 +10,6 @@ import com.circaso.payments.domain.models.ContractMatch
 import com.circaso.payments.domain.models.PartnerPick
 import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.ports.PaymentAlerts
-import com.circaso.shared.Asset
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.getOrNull
@@ -26,6 +25,8 @@ class PartnerChoice(
     private val reads: PartnerReads,
     private val contracts: RouteContracts,
     private val alerts: PaymentAlerts,
+    /** A partner people can't be told about is passed over like one that isn't there. */
+    private val wordings: PartnerWordings,
 ) {
     /**
      * The payout goes the [way] it was asked for or not at all: a payee is never moved to another operator, nor the
@@ -40,14 +41,16 @@ class PartnerChoice(
     ): Resource<PartnerPick> {
         var outside: PartnerLimits? = null
         for (name in settings.of(network).offRampPartners) {
-            val partner = partners.named(name)?.takeIf { it.isAvailable(network) } ?: continue
-            val routes = usableRoutes(name, partner, network, way, amount)
+            val partner = usable(name, network) ?: continue
+            val routes = usableRoutes(name, partner, network) { it.serves(way, amount) }
             if (routes.size > 1) {
                 alerts.ambiguousRoute(name, network, way)
                 break
             }
             val route = routes.firstOrNull() ?: continue
-            val limits = reads.limits(name, partner, network, route).getOrNull()?.takeIf { it.isFor(route) } ?: continue
+            val limits =
+                reads.limits(name, partner, network, route).getOrNull()?.takeIf { RouteRules.areFor(it, route) }
+                    ?: continue
             if (limits.fit(amount)) return Resource.success(PartnerPick(name, partner, route, limits))
             outside = outside ?: limits
         }
@@ -56,24 +59,43 @@ class PartnerChoice(
         )
     }
 
+    /**
+     * The first partner that takes payouts that [way] now, whatever the amount: what people are told before they type
+     * one. Null when none does.
+     */
+    suspend fun openFor(network: Network, way: PayoutWay): PartnerPick? {
+        for (name in settings.of(network).offRampPartners) {
+            val partner = usable(name, network) ?: continue
+            val route = usableRoutes(name, partner, network) { it.serves(way) }.singleOrNull() ?: continue
+            val limits =
+                reads.limits(name, partner, network, route).getOrNull()?.takeIf { RouteRules.areFor(it, route) }
+                    ?: continue
+            return PartnerPick(name, partner, route, limits)
+        }
+        return null
+    }
+
+    private fun usable(name: String, network: Network): PaymentPartner? =
+        partners.named(name)?.takeIf { it.isAvailable(network) && wordings.of(name) != null }
+
     private suspend fun usableRoutes(
         name: String,
         partner: PaymentPartner,
         network: Network,
-        way: PayoutWay,
-        amount: PayoutAmount,
+        serves: (PayoutRoute) -> Boolean,
     ): List<PayoutRoute> =
         reads
             .routes(name, partner, network)
             .getOrNull()
             .orEmpty()
-            .filter { it.serves(way, amount) && isOurContract(name, network, it) }
+            .filter { serves(it) && isOurContract(name, network, it) }
 
-    /** Payouts are shillings in Kenya, from USDC: nothing else is offered, whatever a partner lists. */
+    private fun PayoutRoute.serves(way: PayoutWay): Boolean =
+        blockchain == way.blockchain && kind == way.kind && operator == way.operator &&
+            RouteRules.isUsdcToShillings(this)
+
     private fun PayoutRoute.serves(way: PayoutWay, amount: PayoutAmount): Boolean =
-        blockchain == way.blockchain && kind == way.kind && operator == way.operator && asset == Asset.USDC &&
-            countryIso == COUNTRY &&
-            currency == CURRENCY &&
+        serves(way) &&
             when (amount) {
                 is PayoutAmount.Receive -> amount.amount.currency == currency
                 is PayoutAmount.Pay -> amount.amount.asset == asset
@@ -102,14 +124,4 @@ class PartnerChoice(
                 asked.amount.amountMinor.signum() > 0 && asked.amount in payMin..payMax
             }
         }
-
-    /** Limits in another coin or currency say nothing about this route. */
-    private fun PartnerLimits.isFor(route: PayoutRoute): Boolean =
-        listOf(payMin, payMax).all { it.asset == route.asset } &&
-            listOfNotNull(receiveMin, receiveMax, receiveStep).all { it.currency == route.currency }
-
-    private companion object {
-        const val COUNTRY = "KE"
-        const val CURRENCY = "KES"
-    }
 }

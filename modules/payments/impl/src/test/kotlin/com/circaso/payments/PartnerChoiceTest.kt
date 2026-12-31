@@ -6,6 +6,7 @@ import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAmount
 import com.circaso.integrations.api.PayoutKind
+import com.circaso.integrations.api.PayoutRoute
 import com.circaso.payments.FakePaymentPartner.Companion.kes
 import com.circaso.payments.FakePaymentPartner.Companion.limits
 import com.circaso.payments.FakePaymentPartner.Companion.route
@@ -53,6 +54,7 @@ class PartnerChoiceTest {
             },
         )
     private val reads = PartnerReads(alerts, clock)
+    private val wordings = wordingsFor("first", "second")
 
     private suspend fun choose(
         amount: PayoutAmount = PayoutAmount.Receive(kes(100_000)),
@@ -64,7 +66,7 @@ class PartnerChoiceTest {
             PaymentSettings
                 .closed(network, clock.now)
                 .copy(offRampState = OffRampState.ON, offRampPartners = names)
-        val choice = PartnerChoice(SettingsBook(rows, alerts, clock), partners, reads, contracts, alerts)
+        val choice = PartnerChoice(SettingsBook(rows, alerts, clock), partners, reads, contracts, alerts, wordings)
         return choice.forPayout(network, way, amount)
     }
 
@@ -267,21 +269,34 @@ class PartnerChoiceTest {
     fun `staff's check says which routes are closed and why`() =
         runTest {
             val foreign = "0x9999999999999999999999999999999999999999"
-            first.routes =
-                Resource.success(
-                    listOf(route(), route(operator = null), route(tokenAddress = foreign), route("POLYGON")),
-                )
-            val seen = CheckPartner(partners, reads, contracts)("first", Network.TESTNET).getOrNull()?.routes
             assertEquals(
                 listOf(
                     null,
                     RouteClosure.OPERATOR_UNKNOWN,
                     RouteClosure.CONTRACT_DIFFERS,
-                    RouteClosure.CONTRACT_NOT_SET,
+                    RouteClosure.CHAIN_NOT_USED,
                 ),
-                seen?.map { it.closed },
+                closures(route(), route(operator = null), route(tokenAddress = foreign), route("POLYGON")),
             )
+            assertEquals(
+                listOf(RouteClosure.NOT_USDC_TO_KES, RouteClosure.NOT_USDC_TO_KES, null),
+                closures(route(currency = "TZS"), route(countryIso = "TZ"), route()),
+            )
+            // Another chain's or another currency's twin is no second way out; the very same one is.
+            val twin = route().copy(carrier = "another-code")
+            assertEquals(listOf(RouteClosure.LISTED_TWICE, RouteClosure.LISTED_TWICE), closures(route(), twin))
+            first.limits = Resource.success(limits().copy(receiveMax = FiatAmount(5_000_000, "TZS")))
+            assertEquals(listOf(RouteClosure.LIMITS_UNUSABLE), closures(route()))
+            held.remove("BASE")
+            assertEquals(listOf(RouteClosure.CONTRACT_NOT_SET), closures(route()))
         }
+
+    /** Why each of [listed] is closed, by staff's check on mainnet, whose chain is `BASE`. */
+    private suspend fun closures(vararg listed: PayoutRoute): List<RouteClosure?>? {
+        first.routes = Resource.success(listed.toList())
+        val checked = CheckPartner(partners, reads, contracts)("first", Network.MAINNET)
+        return checked.getOrNull()?.routes?.map { it.closed }
+    }
 
     @Test
     fun `a check of a partner without keys here asks nothing`() =

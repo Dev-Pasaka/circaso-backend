@@ -3,8 +3,10 @@ package com.circaso.payments.domain.ports
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
+import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PayoutWay
+import com.circaso.shared.EventEnvelope
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 
@@ -15,6 +17,42 @@ import com.circaso.shared.Resource
 interface Transactor {
     /** Runs [block] in one transaction; [operation] is a string literal naming it in the log line. */
     suspend fun <T> run(operation: String, block: suspend () -> T): T
+
+    /** As [run], but an error returned by [block] undoes everything it wrote. */
+    suspend fun <T> attempt(operation: String, block: suspend () -> Resource<T>): Resource<T>
+}
+
+/** Writes an event in the transaction that is open. */
+interface PaymentsOutbox {
+    suspend fun write(envelope: EventEnvelope)
+}
+
+/** What staff are told about one order. */
+enum class OrderAlert {
+    /** What the partner made isn't what was asked; nobody saw its address. */
+    ANSWER_REFUSED,
+
+    /** The order went to `REVIEW`. */
+    NEEDS_REVIEW,
+
+    /** USDC left long ago and the order still isn't over. */
+    QUIET,
+
+    /** The partner couldn't pay and may try again. */
+    PAYOUT_DELAYED,
+    UNRECOGNISED_STATUS,
+
+    /** The person was barred after their USDC had left; the payout is let finish. */
+    BARRED_PAYER,
+
+    /** A payment names an order that ended before it could be paid. */
+    PAID_WHEN_OVER,
+
+    /** The partner says it sent the USDC back, without the transaction. */
+    REFUND_WITHOUT_HASH,
+
+    /** The daily comparison found a difference. */
+    DIFFERS,
 }
 
 /** Tells the people on call that something needs a person. Ids and codes only: never an amount, a person or a key. */
@@ -60,6 +98,13 @@ interface PaymentAlerts {
 
     /** The partner gave an order a status we don't know. */
     fun unrecognisedStatus(call: PartnerCall)
+
+    /** Something about [order]; [detail] is a code. */
+    fun order(
+        what: OrderAlert,
+        order: CashOut,
+        detail: String? = null,
+    )
 
     /** Something payments does by itself couldn't be done and will be tried again. */
     fun stuck(what: String, reason: String)

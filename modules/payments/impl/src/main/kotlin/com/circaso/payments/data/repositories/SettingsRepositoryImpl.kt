@@ -12,9 +12,12 @@ import kotlinx.coroutines.flow.toList
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.minus
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.r2dbc.insertIgnore
 import org.jetbrains.exposed.v1.r2dbc.selectAll
+import org.jetbrains.exposed.v1.r2dbc.update
 import org.jetbrains.exposed.v1.r2dbc.updateReturning
 import java.time.Instant
 
@@ -38,6 +41,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 it[network] = settings.network.name
                 it[offRampState] = settings.offRampState.name
                 it[offRampPartners] = settings.offRampPartners.joinToString(SEPARATOR)
+                it[ordersAllowed] = settings.ordersAllowed
                 it[updatedBy] = settings.updatedBy
                 it[updatedAt] = settings.updatedAt
                 it[version] = settings.version
@@ -47,6 +51,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
 
     override suspend fun update(
         settings: PaymentSettings,
+        ordersAllowed: Int?,
         by: String,
         at: Instant,
     ): PaymentSettings? =
@@ -57,6 +62,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 }) {
                     it[offRampState] = settings.offRampState.name
                     it[offRampPartners] = settings.offRampPartners.joinToString(SEPARATOR)
+                    ordersAllowed?.let { allowed -> it[SettingsTable.ordersAllowed] = allowed }
                     it[updatedBy] = by
                     it[updatedAt] = at
                     it[version] = version + 1
@@ -64,11 +70,21 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 .singleOrNull()
         }
 
+    override suspend fun takeAllowance(network: Network): Boolean =
+        database.tx("settings.take-allowance") {
+            SettingsTable.update({
+                (SettingsTable.network eq network.name) and (SettingsTable.ordersAllowed greater 0)
+            }) {
+                it[ordersAllowed] = ordersAllowed - 1
+            } > 0
+        }
+
     private fun ResultRow.toSettings(): PaymentSettings =
         PaymentSettings(
             network = Network.valueOf(this[SettingsTable.network]),
             offRampState = OffRampState.valueOf(this[SettingsTable.offRampState]),
             offRampPartners = this[SettingsTable.offRampPartners].split(SEPARATOR).filter { it.isNotBlank() },
+            ordersAllowed = this[SettingsTable.ordersAllowed],
             updatedBy = this[SettingsTable.updatedBy],
             updatedAt = this[SettingsTable.updatedAt],
             version = this[SettingsTable.version],

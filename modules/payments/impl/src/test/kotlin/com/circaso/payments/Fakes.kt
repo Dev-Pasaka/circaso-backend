@@ -3,10 +3,12 @@ package com.circaso.payments
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
+import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.models.PreviewAccess
+import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PartnerCallOutcomes
 import com.circaso.payments.domain.ports.PartnerOrderBell
 import com.circaso.payments.domain.ports.PaymentAlerts
@@ -60,14 +62,27 @@ class MemorySettings : SettingsRepository {
 
     override suspend fun update(
         settings: PaymentSettings,
+        ordersAllowed: Int?,
         by: String,
         at: Instant,
     ): PaymentSettings? {
         val current = rows[settings.network]?.takeIf { it.version == settings.version } ?: return null
-        val after = settings.copy(updatedBy = by, updatedAt = at, version = current.version + 1)
+        val after =
+            settings.copy(
+                ordersAllowed = ordersAllowed ?: current.ordersAllowed,
+                updatedBy = by,
+                updatedAt = at,
+                version = current.version + 1,
+            )
         rows[settings.network] = after
         isBroken = breaksAfterUpdate
         return after
+    }
+
+    override suspend fun takeAllowance(network: Network): Boolean {
+        val current = rows[network]?.takeIf { it.ordersAllowed > 0 } ?: return false
+        rows[network] = current.copy(ordersAllowed = current.ordersAllowed - 1)
+        return true
     }
 }
 
@@ -120,6 +135,12 @@ class RecordingAlerts : PaymentAlerts {
     override fun needsStaff(call: PartnerCall) = say("needs-staff ${call.callId}")
 
     override fun unrecognisedStatus(call: PartnerCall) = say("unrecognised ${call.callId}")
+
+    override fun order(
+        what: OrderAlert,
+        order: CashOut,
+        detail: String?,
+    ) = say(listOfNotNull(what.name, detail).joinToString(" "))
 
     override fun stuck(what: String, reason: String) = say("stuck $what: $reason")
 

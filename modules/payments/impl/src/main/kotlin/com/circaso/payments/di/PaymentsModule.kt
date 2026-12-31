@@ -7,44 +7,90 @@ import com.circaso.integrations.api.CustodySetups
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartnerNotifications
 import com.circaso.integrations.api.PaymentPartners
+import com.circaso.payments.api.CashOutOrderListener
+import com.circaso.payments.api.CashOutPolicy
+import com.circaso.payments.api.PartnerCashOut
 import com.circaso.payments.api.PaymentsAdmin
 import com.circaso.payments.data.metrics.TelemetryPaymentMetrics
+import com.circaso.payments.data.repositories.CashOutRepositoryImpl
+import com.circaso.payments.data.repositories.ConsentRepositoryImpl
 import com.circaso.payments.data.repositories.DatabaseTransactor
 import com.circaso.payments.data.repositories.PartnerCallRepositoryImpl
+import com.circaso.payments.data.repositories.PaymentsOutboxImpl
 import com.circaso.payments.data.repositories.PreviewAccessRepositoryImpl
+import com.circaso.payments.data.repositories.PriceRepositoryImpl
 import com.circaso.payments.data.repositories.SettingsRepositoryImpl
 import com.circaso.payments.data.support.LoggedPaymentAlerts
+import com.circaso.payments.data.support.PaymentsExpiry
 import com.circaso.payments.data.support.SettingsUsdcContracts
+import com.circaso.payments.data.tables.ConsentsTable
+import com.circaso.payments.data.tables.OrderEventsTable
+import com.circaso.payments.data.tables.OrdersTable
 import com.circaso.payments.data.tables.PartnerCallsTable
 import com.circaso.payments.data.tables.PreviewAccessTable
+import com.circaso.payments.data.tables.QuotesTable
 import com.circaso.payments.data.tables.SettingsTable
 import com.circaso.payments.domain.ports.PartnerCallOutcomes
 import com.circaso.payments.domain.ports.PartnerOrderBell
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.ports.PaymentMetrics
+import com.circaso.payments.domain.ports.PaymentsOutbox
 import com.circaso.payments.domain.ports.Transactor
 import com.circaso.payments.domain.ports.UsdcContracts
+import com.circaso.payments.domain.repositories.CashOutRepository
+import com.circaso.payments.domain.repositories.ConsentRepository
 import com.circaso.payments.domain.repositories.PartnerCallRepository
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
+import com.circaso.payments.domain.repositories.PriceRepository
 import com.circaso.payments.domain.repositories.SettingsRepository
+import com.circaso.payments.domain.support.CashOutAnswers
+import com.circaso.payments.domain.support.CashOutDriver
+import com.circaso.payments.domain.support.CashOutFlow
+import com.circaso.payments.domain.support.CashOutGate
+import com.circaso.payments.domain.support.CashOutRows
+import com.circaso.payments.domain.support.CashOutViews
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
+import com.circaso.payments.domain.support.PartnerWordings
 import com.circaso.payments.domain.support.PaymentGate
 import com.circaso.payments.domain.support.RouteContracts
 import com.circaso.payments.domain.support.SettingsBook
+import com.circaso.payments.domain.usecases.CancelCashOut
 import com.circaso.payments.domain.usecases.CheckPartner
+import com.circaso.payments.domain.usecases.FindCashOutDeposit
+import com.circaso.payments.domain.usecases.FindOpenCashOut
+import com.circaso.payments.domain.usecases.GetCashOut
+import com.circaso.payments.domain.usecases.GetCashOutOffer
+import com.circaso.payments.domain.usecases.GetConsent
 import com.circaso.payments.domain.usecases.GetSettings
+import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
+import com.circaso.payments.domain.usecases.IsCashOut
+import com.circaso.payments.domain.usecases.IsCashOutQuote
+import com.circaso.payments.domain.usecases.IsPartnerRoute
+import com.circaso.payments.domain.usecases.ListCashOuts
 import com.circaso.payments.domain.usecases.ListPreviewAccess
+import com.circaso.payments.domain.usecases.PriceCashOut
 import com.circaso.payments.domain.usecases.ReconcileCalls
+import com.circaso.payments.domain.usecases.RecordConsent
 import com.circaso.payments.domain.usecases.SetPreviewAccess
+import com.circaso.payments.domain.usecases.StartCashOut
+import com.circaso.payments.domain.usecases.SweepCashOuts
 import com.circaso.payments.domain.usecases.UpdateSettings
 import com.circaso.payments.domain.usecases.WatchUnsentConfirms
+import com.circaso.payments.presentation.api.CashOutDeposits
+import com.circaso.payments.presentation.api.PartnerCashOutImpl
 import com.circaso.payments.presentation.api.PaymentsAdminImpl
 import com.circaso.payments.presentation.api.PaymentsPartnerNotifications
+import com.circaso.payments.presentation.events.WalletEventHandler
+import com.circaso.payments.presentation.services.CashOutEventsService
+import com.circaso.payments.presentation.services.CashOutOfferService
+import com.circaso.payments.presentation.services.CashOutService
 import com.circaso.payments.presentation.services.PaymentEventsService
 import com.circaso.payments.presentation.services.PaymentsAdminService
+import com.circaso.shared.EventSubscription
+import com.circaso.wallet.api.RampSaleDeposits
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
@@ -52,20 +98,32 @@ import org.koin.dsl.module
 import java.time.Clock
 import java.time.Duration
 
-/** Schema `payments`: its tables and its Flyway scripts. No outbox until E3 publishes something. */
+/** Schema `payments`: its tables, its outbox and its Flyway scripts. */
 internal val paymentsDatabaseSpec =
     DatabaseModuleSpec(
         schema = "payments",
-        tables = listOf(SettingsTable, PreviewAccessTable, PartnerCallsTable),
+        tables =
+            listOf(
+                SettingsTable,
+                PreviewAccessTable,
+                PartnerCallsTable,
+                ConsentsTable,
+                QuotesTable,
+                OrdersTable,
+                OrderEventsTable,
+            ),
         migrationsLocation = "classpath:db/payments",
+        outbox = true,
     )
 
 private val RECONCILE_INTERVAL: Duration = Duration.ofSeconds(30)
+private val CASH_OUTS_INTERVAL: Duration = Duration.ofSeconds(10)
+private val PURGE_INTERVAL: Duration = Duration.ofMinutes(10)
 
 /**
  * Payments' Koin bindings (decision 2026-12-31). It reads nothing from the environment: what staff can change is in
  * `payments.settings`, and a partner's keys belong to its adapter in integrations. The app runs the doorbell and the
- * job; the ops process serves staff through [PaymentsAdmin].
+ * jobs; the ops process serves staff through [PaymentsAdmin].
  */
 fun paymentsModule(): Module =
     module {
@@ -78,6 +136,10 @@ fun paymentsModule(): Module =
         single<SettingsRepository> { SettingsRepositoryImpl(get(named("payments.database"))) }
         single<PreviewAccessRepository> { PreviewAccessRepositoryImpl(get(named("payments.database"))) }
         single<PartnerCallRepository> { PartnerCallRepositoryImpl(get(named("payments.database"))) }
+        single<PaymentsOutbox> { PaymentsOutboxImpl(get(named("payments.database"))) }
+        single<PriceRepository> { PriceRepositoryImpl(get(named("payments.database"))) }
+        single<ConsentRepository> { ConsentRepositoryImpl(get(named("payments.database"))) }
+        single<CashOutRepository> { CashOutRepositoryImpl(get(named("payments.database"))) }
         single<PaymentAlerts> { LoggedPaymentAlerts() }
         single<PaymentMetrics> { TelemetryPaymentMetrics(get(), clock) }
         single<UsdcContracts> {
@@ -90,7 +152,8 @@ fun paymentsModule(): Module =
         single { PaymentGate(get(), get()) }
         single { RouteContracts(get()) }
         single { PartnerReads(get(), clock) }
-        single { PartnerChoice(get(), get(), get(), get(), get()) }
+        single { PartnerWordings.IN_FORCE }
+        single { PartnerChoice(get(), get(), get(), get(), get(), get()) }
         single { PartnerCalls(get(), get(), get(), get(), clock) }
         single { GetSettings(get(), get(), get()) }
         single { UpdateSettings(get(), get(), get(), clock) }
@@ -113,6 +176,7 @@ fun paymentsModule(): Module =
                 outcomes = { koin.getOrNull<PartnerCallOutcomes>() },
             )
         }
+        cashOut(clock)
 
         // presentation
         single { PaymentsAdminService(get(), get(), get(), get(), get()) }
@@ -120,9 +184,88 @@ fun paymentsModule(): Module =
         single<PaymentsAdmin> { PaymentsAdminImpl(get(), clock) }
         single<PaymentPartnerNotifications> { PaymentsPartnerNotifications(get()) }
 
-        // the app's job
+        // the app's jobs
         single(named("payments.reconcile-calls")) {
             val events = get<PaymentEventsService>()
             ScheduledJob("payments.reconcile-calls", RECONCILE_INTERVAL) { events.reconcileCalls() }
         }
+        single(named("payments.cash-outs")) {
+            val events = get<CashOutEventsService>()
+            ScheduledJob("payments.cash-outs", CASH_OUTS_INTERVAL) { events.sweep() }
+        }
+        single(named("payments.purge-expired")) {
+            val expiry = PaymentsExpiry(get(named("payments.database")))
+            ScheduledJob("payments.purge-expired", PURGE_INTERVAL) { expiry.run() }
+        }
     }
+
+/**
+ * People's own cash-outs (E3). What the ramp answers for ([CashOutPolicy]) and is told ([CashOutOrderListener]) is
+ * looked up when it is needed, so payments starts, and refuses everybody, without a ramp.
+ */
+private fun Module.cashOut(clock: Clock) {
+    single { CashOutViews(get()) }
+    single {
+        val koin = this
+        CashOutGate(get(), get(), get(), get(), get(), policy = { koin.getOrNull<CashOutPolicy>() })
+    }
+    single {
+        val koin = this
+        CashOutFlow(
+            orders = get(),
+            transactor = get(),
+            outbox = get(),
+            bus = get(),
+            views = get(),
+            alerts = get(),
+            clock = clock,
+            listener = { koin.getOrNull<CashOutOrderListener>() },
+        )
+    }
+    single { CashOutDriver(get(), get(), get(), get(), get(), get(), clock) }
+    single { CashOutRows(get(), get(), get(), get()) }
+    single { IsPartnerRoute(get()) }
+    single { GetCashOutOffer(get(), get(), get(), get()) }
+    single { GetConsent(get()) }
+    single { RecordConsent(get(), get(), clock) }
+    single { PriceCashOut(get(), get(), get(), get(), get(), clock) }
+    single { IsCashOutQuote(get(), get()) }
+    single {
+        StartCashOut(
+            gate = get(),
+            rows = get(),
+            partners = get(),
+            wordings = get(),
+            contracts = get(),
+            reads = get(),
+            emails = get(),
+            wallets = get(),
+            calls = get(),
+            flow = get(),
+            transactor = get(),
+            views = get(),
+            alerts = get(),
+            clock = clock,
+        )
+    }
+    single { GetCashOut(get(), get()) }
+    single { ListCashOuts(get(), get()) }
+    single { FindOpenCashOut(get()) }
+    single { IsCashOut(get()) }
+    single { CancelCashOut(get(), get(), get(), get()) }
+    single { FindCashOutDeposit(get(), get(), get(), clock) }
+    single { CashOutAnswers(get(), get(), get()) }
+    single<PartnerCallOutcomes> { get<CashOutAnswers>() }
+    single<PartnerOrderBell> { get<CashOutAnswers>() }
+    single { HandleCashOutTransfer(get(), get(), get()) }
+    single { SweepCashOuts(get(), get(), get(), clock) }
+
+    // presentation
+    single { CashOutOfferService(get(), get(), get(), get(), get(), get()) }
+    single { CashOutService(get(), get(), get(), get(), get(), get()) }
+    single { CashOutEventsService(get(), get(), get(), get()) }
+    single<PartnerCashOut> { PartnerCashOutImpl(get(), get()) }
+    // Named, because the ramp binds its own beside it; the wallet asks every one there is.
+    single<RampSaleDeposits>(named("payments.sale-deposits")) { CashOutDeposits(get()) }
+    single<EventSubscription>(named("payments.wallet-events")) { WalletEventHandler(get()).subscription() }
+}

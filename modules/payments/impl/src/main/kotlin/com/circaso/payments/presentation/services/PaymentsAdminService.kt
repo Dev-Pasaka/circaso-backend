@@ -24,8 +24,11 @@ class PaymentsAdminService(
 ) {
     suspend fun settings(network: Network): Resource<SettingsView> = getSettings(network)
 
-    suspend fun updateSettings(settings: PaymentSettings, by: String): Resource<SettingsChange> =
-        updateSettingsUseCase(settings, by)
+    suspend fun updateSettings(
+        settings: PaymentSettings,
+        ordersAllowed: Int?,
+        by: String,
+    ): Resource<SettingsChange> = updateSettingsUseCase(settings, ordersAllowed, by)
 
     suspend fun previewAccess(network: Network): Resource<List<PreviewAccess>> = listPreviewAccess(network)
 
