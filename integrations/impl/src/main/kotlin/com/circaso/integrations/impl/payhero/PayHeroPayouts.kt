@@ -247,11 +247,18 @@ class PayHeroPayouts(hosts: PayHeroHosts) {
                 code.isEmpty() -> Looked.Found(PayoutStatus.Pending)
                 else -> Looked.Unread
             }
+        // The codes themselves (digits kept: `word` drops them) and, when it isn't a payout made, M-Pesa's words with
+        // every digit masked: what an unread answer actually said (2026-12-31: a reversed payout read as unknown and
+        // the log showed `code=` blank). A success's words are not logged: they may carry the payee's name.
         log.info(
-            "payhero {} status: mpesa layout code={} receipt={}",
+            "payhero {} status: mpesa layout code={} receipt={} response={} error={} desc={} said={}",
             what,
-            word(code.ifEmpty { "-" }),
+            code(code),
             receipt.isNotEmpty(),
+            code(reply.responseCode),
+            code(reply.mpesaErrorCode),
+            if (code == "0") "-" else masked(reply.resultDesc.orEmpty()),
+            if (code == "0") "-" else masked(reply.mpesaErrorMessage.orEmpty()),
         )
         return looked
     }
@@ -376,6 +383,8 @@ class PayHeroPayouts(hosts: PayHeroHosts) {
         private val DIGITS = Regex("""\d+""")
         private val WHITESPACE = Regex("""\s+""")
         private val NOT_A_WORD = Regex("""[^A-Z_]""")
+        private val NOT_A_CODE = Regex("""[^A-Za-z0-9._-]""")
+        private const val MAX_CODE = 16
         private const val MAX_REASON = 160
         private const val MAX_WORD = 24
 
@@ -435,6 +444,14 @@ class PayHeroPayouts(hosts: PayHeroHosts) {
                 .trim()
                 .take(MAX_REASON)
                 .ifEmpty { "-" }
+
+        /** A short code as the provider sent it (letters, digits, `.`, `_`, `-`), safe for a log line. */
+        internal fun code(raw: String?): String =
+            raw
+                ?.trim()
+                ?.replace(NOT_A_CODE, "")
+                ?.take(MAX_CODE)
+                ?.ifEmpty { null } ?: "-"
 
         /** A status word as a bare upper-case token, so it can be compared, and logged without carrying anything. */
         internal fun word(raw: String): String =
