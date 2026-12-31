@@ -6,6 +6,7 @@ import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
@@ -74,9 +75,10 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
         declineReason: KycDeclineReason? = null,
         subject: String? = kept(sessionId)?.request?.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
+        proofs: KycProofs? = null,
     ) {
         checkNotNull(kept(sessionId)) { "no such session" }.decision =
-            KycDecision(status, subject, document, declineReason, isSubmitted)
+            KycDecision(status, subject, document, declineReason, isSubmitted, proofs)
     }
 
     override fun isAvailable(environment: KycEnvironment): Boolean = environment in available

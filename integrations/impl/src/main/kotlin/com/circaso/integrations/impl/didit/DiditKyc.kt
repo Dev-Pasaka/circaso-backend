@@ -106,9 +106,10 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
             KycDecision(
                 status = status,
                 subject = reply.vendorData?.takeIf { it.isNotEmpty() },
-                document = if (status == KycStatus.APPROVED) documentOf(reply) else null,
+                document = if (status in WITH_DOCUMENT) documentOf(reply) else null,
                 declineReason = if (status == KycStatus.DECLINED) declineReasonOf(reply) else null,
                 isSubmitted = isSubmitted(account, environment, sessionId, reply.status),
+                proofs = if (status == KycStatus.APPROVED) DiditPersonRules.proofsOf(reply) else null,
             ),
         )
     }
@@ -245,6 +246,9 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
         private const val MIN_VALIDITY_SECONDS = 3_600L
         private const val MAX_VALIDITY_SECONDS = 2_419_200L
         private val SUCCESS = 200..299
+
+        /** A session that was approved, its document's own expiry since then or not. */
+        private val WITH_DOCUMENT = setOf(KycStatus.APPROVED, KycStatus.DOCUMENT_EXPIRED)
         private const val UNAUTHORIZED = 401
         private const val FORBIDDEN = 403
         private const val TOO_MANY = 429

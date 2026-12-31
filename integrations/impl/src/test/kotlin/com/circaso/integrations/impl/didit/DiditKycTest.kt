@@ -326,6 +326,72 @@ class DiditKycTest {
         assertNull(number(card, ",$passport"), "two approved documents: neither speaks for the person")
     }
 
+    private fun proofs(
+        documents: String,
+        selfies: String,
+        faces: String = """[{"status":"Approved"}]""",
+    ) = (
+        decision(
+            """{"session_id":"$sessionId","status":"Approved","vendor_data":"recovery:7",
+                   "id_verifications":$documents,"liveness_checks":$selfies,"face_matches":$faces}""",
+        ) as Resource.Success
+    ).data.proofs!!
+
+    @Test
+    fun `an approval says which checks passed and whose the matched sessions are`() {
+        val proofs =
+            proofs(
+                documents =
+                    """[{"status":"Approved","warnings":[{"risk":"POSSIBLE_DUPLICATED_USER"}],
+                        "matches":[{"vendor_data":"user:42","session_id":"s-1","is_blocklisted":false}]}]""",
+                selfies =
+                    """[{"status":"Approved","matches":[{"vendor_data":"user:42","session_id":"s-1",
+                        "is_blocklisted":false},{"vendor_data":"user:43"}]}]""",
+            )
+
+        assertTrue(proofs.isDocumentApproved && proofs.isLivenessApproved && proofs.isFaceMatchApproved)
+        assertTrue(proofs.hasEveryMatch)
+        assertFalse(proofs.isDoubted, "having seen the person before is no doubt here")
+        assertEquals(listOf("user:42" to "s-1"), proofs.documentMatches.map { it.subject to it.sessionId })
+        assertEquals(
+            listOf("user:42" to "s-1", "user:43" to null),
+            proofs.faceMatches.map { it.subject to it.sessionId },
+        )
+        assertEquals(listOf(false, null), proofs.faceMatches.map { it.isBlocklisted }, "unsaid stays unsaid")
+    }
+
+    @Test
+    fun `a check that is missing or not approved, a doubt and a match held back are all told`() {
+        val approved = """[{"status":"Approved"}]"""
+        val absent = proofs("[]", "null", "[]")
+        assertFalse(absent.isDocumentApproved || absent.isLivenessApproved || absent.isFaceMatchApproved)
+        val mixed = proofs(approved, """[{"status":"Approved"},{"status":"In Review"}]""")
+        assertTrue(mixed.isDocumentApproved && !mixed.isLivenessApproved)
+
+        val doubt = """[{"status":"Approved","warnings":[{"risk":"SOMETHING_NEW"}]}]"""
+        assertTrue(proofs(doubt, approved).isDoubted)
+        assertTrue(proofs(approved, doubt).isDoubted)
+        assertTrue(proofs(approved, approved, doubt).isDoubted)
+
+        val unnamed = """[{"status":"Approved","warnings":[{"risk":"POSSIBLE_DUPLICATED_USER"}]}]"""
+        assertFalse(proofs(unnamed, approved).hasEveryMatch, "somebody, and nobody named")
+        val full = List(5) { """{"vendor_data":"user:42"}""" }.joinToString()
+        assertFalse(proofs(approved, """[{"status":"Approved","matches":[$full]}]""").hasEveryMatch, "a full list")
+    }
+
+    @Test
+    fun `a session whose document has expired since still carries the document, and no proofs`() {
+        val expired =
+            decision(
+                """{"session_id":"$sessionId","status":"Kyc Expired","id_verifications":[{"status":"Approved",
+                   "document_type":"Passport","document_number":"X1","issuing_state":"KEN"}]}""",
+            )
+        val read = (expired as Resource.Success).data
+        assertEquals(KycStatus.DOCUMENT_EXPIRED, read.status)
+        assertEquals("X1", read.document?.number)
+        assertNull(read.proofs)
+    }
+
     @Test
     fun `an approved person is read from the decision, and a refusal or an outage is an error`() =
         runBlocking<Unit> {

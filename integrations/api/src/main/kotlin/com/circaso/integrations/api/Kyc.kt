@@ -150,8 +150,33 @@ class KycDocument(
 }
 
 /**
+ * Another session the provider thinks is of the same person. [subject] is our own reference for who that session was
+ * about, [sessionId] the provider's id of it. Each is null when the provider didn't say, which is never good news.
+ */
+class KycMatch(val subject: String?, val sessionId: String?, val isBlocklisted: Boolean?)
+
+/**
+ * What an approved session proves beyond its document, for telling whether the person is one we verified before. A
+ * check the provider left out counts as not passed.
+ */
+class KycProofs(
+    val isDocumentApproved: Boolean,
+    val isLivenessApproved: Boolean,
+    val isFaceMatchApproved: Boolean,
+    /** The provider has a doubt of its own about a check, other than having seen the person before. */
+    val isDoubted: Boolean,
+    /** False when the provider may be holding back somebody it matched: a full list, or a warning with none. */
+    val hasEveryMatch: Boolean,
+    /** Sessions with the same document or its details. */
+    val documentMatches: List<KycMatch>,
+    /** Sessions with the same face. */
+    val faceMatches: List<KycMatch>,
+)
+
+/**
  * A session as the provider reports it. [subject] is the reference the session was started with; [document] is set
- * for an approved session whose document could be read; [declineReason] for a declined one.
+ * for an approved session whose document could be read (one that has expired since included); [declineReason] for a
+ * declined one; [proofs] for an approved one, null when the provider can't give them.
  *
  * [isSubmitted] tells an unfinished session ([KycStatus.PENDING], [KycStatus.RESUBMIT]) that still waits on the
  * person from one whose person has done everything asked and now waits on the provider: true when the provider says
@@ -164,6 +189,7 @@ class KycDecision(
     val document: KycDocument? = null,
     val declineReason: KycDeclineReason? = null,
     val isSubmitted: Boolean? = null,
+    val proofs: KycProofs? = null,
 ) {
     override fun toString(): String = "KycDecision($status, ***)"
 }

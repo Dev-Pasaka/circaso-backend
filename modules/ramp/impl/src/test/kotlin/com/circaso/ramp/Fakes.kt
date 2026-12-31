@@ -23,6 +23,7 @@ import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycSession
@@ -337,8 +338,9 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         reason: KycDeclineReason? = null,
         subject: String? = kept(sessionId).request.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
+        proofs: KycProofs? = null,
     ) {
-        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted)
+        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted, proofs)
     }
 
     /** The provider no longer knows the session (deleted on its side). */

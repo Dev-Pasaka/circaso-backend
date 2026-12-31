@@ -2,7 +2,9 @@ package com.circaso.integrations.impl.didit
 
 import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.KycDocumentKind
+import com.circaso.integrations.api.KycMatch
 import com.circaso.integrations.api.KycPerson
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.UnclearPerson
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -86,6 +88,37 @@ internal object DiditPersonRules {
         return kindOf(document)?.let { idNumberOf(document, it) }
     }
 
+    /**
+     * What an approved session proves about the person, for a recovery check. Unlike [personOf] this names whose the
+     * matched sessions are and leaves judging them to the caller, who knows which of them are the same person's.
+     */
+    fun proofsOf(reply: DecisionReply): KycProofs {
+        val documents = reply.idVerifications.orEmpty()
+        val selfies = reply.livenessChecks.orEmpty()
+        val faces = reply.faceMatches.orEmpty()
+        val seen = documents.map { it.warnings to it.matches } + selfies.map { it.warnings to it.matches }
+        val warnings = (seen.map { it.first } + faces.map { it.warnings }).flatMap { it.orEmpty() }
+        return KycProofs(
+            isDocumentApproved = areApproved(documents.map { it.status }),
+            isLivenessApproved = areApproved(selfies.map { it.status }),
+            isFaceMatchApproved = areApproved(faces.map { it.status }),
+            isDoubted = warnings.any { it.risk !in DUPLICATES },
+            hasEveryMatch = seen.none { (warned, matches) -> mayHideOne(warned, matches) },
+            documentMatches = documents.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
+            faceMatches = selfies.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
+        )
+    }
+
+    private fun areApproved(statuses: List<String>): Boolean = statuses.isNotEmpty() && statuses.all { it == APPROVED }
+
+    private fun matchOf(match: PersonMatch) = KycMatch(match.vendorData, match.sessionId, match.isBlocklisted)
+
+    /** Didit warned of somebody and named nobody, or its list is full. */
+    private fun mayHideOne(warnings: List<Warning>?, matches: List<PersonMatch>?): Boolean {
+        val isWarned = warnings.orEmpty().any { it.risk in DUPLICATES }
+        return (isWarned && matches.isNullOrEmpty()) || matches.orEmpty().size >= MOST_MATCHES
+    }
+
     /** `personal_number`: never the document's own number, and on a passport only with its check digit passed. */
     private fun idNumberOf(document: PersonDocument, kind: KycDocumentKind): String? {
         val number = document.personalNumber?.takeIf { DIGITS.matches(it) } ?: return null
@@ -129,10 +162,8 @@ internal object DiditPersonRules {
             reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
                 reply.livenessChecks.orEmpty().map { it.warnings to it.matches }
         return checks.any { (warnings, found) ->
-            val matches = found.orEmpty()
-            val isWarned = warnings.orEmpty().any { it.risk in DUPLICATES }
-            val isOwn = matches.all { it.vendorData == reply.vendorData && it.isBlocklisted != true }
-            (isWarned && matches.isEmpty()) || !isOwn || matches.size >= MOST_MATCHES
+            val isOwn = found.orEmpty().all { it.vendorData == reply.vendorData && it.isBlocklisted != true }
+            !isOwn || mayHideOne(warnings, found)
         }
     }
 

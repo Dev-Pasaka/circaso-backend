@@ -51,7 +51,7 @@ internal data class DecisionReply(
     val status: String = "",
     @SerialName("vendor_data") val vendorData: String? = null,
     @SerialName("id_verifications") val idVerifications: List<IdVerification>? = null,
-    @SerialName("liveness_checks") val livenessChecks: List<FeatureResult>? = null,
+    @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
     @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
 ) {
@@ -69,6 +69,8 @@ internal data class IdVerification(
     @SerialName("personal_number") val personalNumber: String? = null,
     val mrz: ZoneNumbers? = null,
     val warnings: List<Warning>? = null,
+    /** Sessions with the same document: whose they are, never what they show. */
+    val matches: List<PersonMatch>? = null,
 ) {
     override fun toString(): String = "IdVerification(***)"
 }
@@ -118,13 +120,21 @@ internal data class PersonDocument(
 
 /** The selfie's result, read for the other sessions the same face was seen in. */
 @Serializable
-internal data class PersonLiveness(val warnings: List<Warning>? = null, val matches: List<PersonMatch>? = null)
+internal data class PersonLiveness(
+    val warnings: List<Warning>? = null,
+    val matches: List<PersonMatch>? = null,
+    val status: String = "",
+)
 
-/** Another session Didit thinks is the same person, by whose it is: [vendorData] is our own reference. */
+/**
+ * Another session Didit thinks is the same person, by whose it is: [vendorData] is our own reference. That a match
+ * names its [sessionId] hasn't been seen in a live answer yet; without it no face is ever linked to a session.
+ */
 @Serializable
 internal data class PersonMatch(
     @SerialName("vendor_data") val vendorData: String? = null,
     @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
+    @SerialName("session_id") val sessionId: String? = null,
 )
 
 /** The machine-readable zone. [personalNumber] and [optionalDataHash] are a passport's. */
@@ -140,9 +150,9 @@ internal data class PersonMrz(
     override fun toString(): String = "PersonMrz(***)"
 }
 
-/** One feature's result, of which only its own status is read. */
+/** One feature's result, of which only its own status and its warnings are read. */
 @Serializable
-internal data class FeatureResult(val status: String = "")
+internal data class FeatureResult(val status: String = "", val warnings: List<Warning>? = null)
 
 /**
  * `GET /v3/session/{id}/features/overrides/`, of which only where the person is in the flow is read (docs.didit.me →
