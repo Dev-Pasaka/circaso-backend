@@ -14,6 +14,7 @@ import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
+import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.models.SupportRecovery
@@ -229,6 +230,12 @@ class MemoryStore :
         }.reversed()
         .take(limit)
 
+    override suspend fun hasSince(
+        userId: UserId,
+        type: SecurityEventType,
+        since: Instant,
+    ) = log.any { it.userId == userId && it.type == type && !Uuid7.timestampOf(it.eventId!!)!!.isBefore(since) }
+
     override suspend fun find(requestId: UUID) = recoveries[requestId]
 
     override suspend fun write(changes: Changes) {
@@ -245,7 +252,7 @@ class MemoryStore :
                     it.provider == gone.provider
             }
         }
-        log += changes.securityEvents
+        log += changes.securityEvents.map { it.copy(eventId = it.eventId ?: Uuid7.generate()) }
         feedback += changes.deletionFeedback
         changes.recoveries.forEach { recoveries[it.requestId] = it }
         changes.vaults.forEach { vaults[it.userId] = it }

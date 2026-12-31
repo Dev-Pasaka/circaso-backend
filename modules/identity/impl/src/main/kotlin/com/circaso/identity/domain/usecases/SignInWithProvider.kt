@@ -73,6 +73,7 @@ class SignInWithProvider(
 
         val account = findOrCreate(command, identity)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
+        if (account.status != AccountStatus.DELETED) keepNumber(account)
         return when (account.status) {
             AccountStatus.RECOVERY_PENDING -> Resource.error(IdentityError.RecoveryPending)
             AccountStatus.SUSPENDED -> Resource.error(IdentityError.AccountSuspended)
@@ -84,8 +85,9 @@ class SignInWithProvider(
     }
 
     /**
-     * The owner came back, so a release of the account's number (I16) is off. Done as the sign-in starts, because one on
-     * a new phone stops at "verify your number" and opens no session, and an owner who lost the SIM gets no further.
+     * The owner came back, so a release of the account's number (I16) is off. Done as the sign-in starts, because one
+     * on a new phone stops at "verify your number" and opens no session, and an owner who lost the SIM gets no
+     * further. A suspended owner is refused below but has come back all the same: they may get the account back later.
      */
     private suspend fun keepNumber(account: Account) {
         account.phone?.let { cache.cancelPhoneRelease(phones.hmac(it)) }
@@ -127,7 +129,6 @@ class SignInWithProvider(
         )
 
     private suspend fun pendingPhone(account: Account, command: SignInCommand): Resource<SignInResult> {
-        keepNumber(account)
         val next =
             if (account.phone != null && cache.isPhoneVerified(account.userId, command.device.deviceId)) {
                 NextStep.REGISTER_DEVICE
@@ -138,7 +139,6 @@ class SignInWithProvider(
     }
 
     private suspend fun active(account: Account, command: SignInCommand): Resource<SignInResult> {
-        keepNumber(account)
         val registered =
             account.activeDeviceId
                 ?.takeIf {

@@ -11,13 +11,17 @@ import com.circaso.identity.domain.models.PhoneVerifiedResult
 import com.circaso.identity.domain.models.RefreshCommand
 import com.circaso.identity.domain.models.RegisteredDevice
 import com.circaso.identity.domain.models.ReleaseCommand
+import com.circaso.identity.domain.models.SignInCommand
 import com.circaso.identity.domain.models.StartPhoneCommand
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.models.VerifyCarrierCommand
 import com.circaso.identity.domain.models.VerifyCodeCommand
 import com.circaso.identity.domain.support.DeviceProofs
 import com.circaso.identity.domain.usecases.ApplyIdentityVerification
+import com.circaso.identity.domain.usecases.SuspendAccount
+import com.circaso.identity.domain.usecases.UnsuspendAccount
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
 import com.circaso.shared.ErrorKind
@@ -265,6 +269,84 @@ class PhoneReleaseTest {
                 release.assertHolderKeepsAccount(release.takeOver())
                 assertEquals(status, release.holderAccount().status)
             }
+        }
+
+    private fun Release.suspendAccount() = with(h) { SuspendAccount(store, store, store, store, store, cache, bus) }
+
+    private fun Release.unsuspendAccount() = with(h) { UnsuspendAccount(store, store, store, store, bus) }
+
+    /** What a suspension itself leaves behind, so that the assertions look only at what the take-over did. */
+    private fun Release.forgetSuspension() {
+        h.store.events.clear()
+        h.cache.revoked.clear()
+    }
+
+    @Test
+    fun `a suspended owner refused at sign-in has still come back, and calls the release off`() =
+        runTest {
+            val release = requested()
+            assertIs<Resource.Success<*>>(release.suspendAccount()(release.holderId))
+            val h = release.h
+            val refused =
+                h.signInWithProvider(
+                    SignInCommand(
+                        SocialProvider.GOOGLE,
+                        "dev:amina:amina@example.com:Test amina",
+                        h.nonce(),
+                        null,
+                        release.holderPhone.info(),
+                        null,
+                    ),
+                )
+            assertEquals("identity.account_suspended", refused.code())
+            assertTrue(h.cache.releases.isEmpty(), "the refused sign-in called the release off")
+            assertIs<Resource.Success<*>>(release.unsuspendAccount()(release.holderId))
+            release.forgetSuspension()
+            release.noticeRunsOut()
+
+            release.assertHolderKeepsAccount(release.takeOver())
+        }
+
+    @Test
+    fun `an account staff gave back during the notice is not abandoned`() =
+        runTest {
+            val release = requested()
+            assertIs<Resource.Success<*>>(release.suspendAccount()(release.holderId))
+            assertIs<Resource.Success<*>>(release.unsuspendAccount()(release.holderId))
+            release.forgetSuspension()
+            release.noticeRunsOut()
+
+            release.assertHolderKeepsAccount(release.takeOver())
+        }
+
+    @Test
+    fun `an owner who signs in on a new phone while the wallet is being asked keeps the account`() =
+        runTest {
+            var ownerSignsIn: suspend () -> Unit = {}
+            val slowWallet =
+                guard {
+                    ownerSignsIn()
+                    Resource.success(Unit)
+                }
+            val release = requested(listOf(slowWallet))
+            ownerSignsIn = { assertEquals(NextStep.REVERIFY_PHONE, release.h.signIn("amina", Phone("Samsung")).next) }
+            release.noticeRunsOut()
+
+            release.assertHolderKeepsAccount(release.takeOver())
+        }
+
+    @Test
+    fun `an account its owner already deleted gives up the number and is still deleted on the day it was promised`() =
+        runTest {
+            val release = requested()
+            val deleteAfter = Instant.now().plus(Duration.ofDays(5))
+            release.h.store.accounts[release.holderId] =
+                release.holderAccount().copy(status = AccountStatus.DELETED, deleteAfter = deleteAfter)
+            release.noticeRunsOut()
+
+            release.assertNumberMoved(release.takeOver())
+
+            assertEquals(deleteAfter, release.holderAccount().deleteAfter)
         }
 
     @Test

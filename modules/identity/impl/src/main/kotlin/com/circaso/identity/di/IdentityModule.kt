@@ -272,7 +272,19 @@ fun identityModule(config: Config): Module =
         // domain: helpers and use cases
         single { SessionOpener(get(), get(), get(), clock) }
         single {
-            PhoneOwnership(get(), get(), get(), getAll<DeletionGuard>(), get(), get(), get(), get(), identity, clock)
+            PhoneOwnership(
+                get(),
+                get(),
+                get(),
+                get(),
+                getAll<DeletionGuard>(),
+                get(),
+                get(),
+                get(),
+                get(),
+                identity,
+                clock,
+            )
         }
         single { IssueNonce(get()) }
         single {

@@ -17,6 +17,7 @@ import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.repositories.IdentityStore
+import com.circaso.identity.domain.repositories.SecurityLogRepository
 import com.circaso.identity.domain.repositories.SessionRepository
 import com.circaso.shared.DeviceId
 import com.circaso.shared.EventBus
@@ -41,6 +42,7 @@ class PhoneOwnership(
     private val transactor: Transactor,
     private val accounts: AccountRepository,
     private val sessions: SessionRepository,
+    private val securityLog: SecurityLogRepository,
     private val guards: List<DeletionGuard>,
     private val store: IdentityStore,
     private val cache: IdentityCache,
@@ -103,25 +105,31 @@ class PhoneOwnership(
      * is read before the transaction; the event is published and the sessions denied after the commit.
      *
      * The request checked only that the account wasn't verified, and that was a week ago or more, so whether it is
-     * abandoned is decided here: the [guards] (the wallet, which refuses while the account holds funds and when it can't say) before the
-     * transaction, and what identity knows itself under the holder's lock ([isStillAbandoned]). Every refusal is
-     * `identity.phone_taken`, the answer the app already gives for a number that isn't free.
+     * abandoned is decided here. The [guards] are asked before the transaction (the wallet refuses while the account
+     * holds funds and when it can't say); what identity knows itself is checked under the holder's lock
+     * ([isStillAbandoned]). The release is read again after the guards: the wallet may take seconds to ask Circle, and
+     * an owner who signs in meanwhile calls the release off. Every refusal is `identity.phone_taken`, the answer the
+     * app already gives for a number that isn't free.
      */
     private suspend fun takeOverIfReleased(
         phone: PhoneNumber,
         holderId: UserId,
         requester: UserId,
     ): Resource<Unit> {
+        val phoneHmac = phones.hmac(phone)
         val release =
-            cache.phoneRelease(phones.hmac(phone))?.takeIf { isDue(it, holderId, requester) }
+            cache.phoneRelease(phoneHmac)?.takeIf { isDue(it, holderId, requester) }
                 ?: return Resource.error(IdentityError.PhoneTaken)
         if (guards.any { it.canDelete(holderId) is Resource.Error }) return Resource.error(IdentityError.PhoneTaken)
+        if (cache.phoneRelease(phoneHmac) != release) return Resource.error(IdentityError.PhoneTaken)
         val noticeStart = Instant.ofEpochMilli(release.releaseAtEpochMillis).minus(config.phoneReleaseNotice)
         val closed = Changes(events = listOf(bus.envelope(AccountStatusChanged(holderId, AccountStatus.DELETED))))
         val ended =
             transactor.attempt("accounts.take-over-phone") {
-                val holder = accounts.lock(holderId)?.takeIf { it.phone == phone }
-                val account = accounts.lock(requester)?.takeIf { it.status == AccountStatus.PENDING_PHONE }
+                // Two accounts are always locked in the same order, so two operations can't wait for each other.
+                val locked = listOf(holderId, requester).sortedBy { it.value }.associateWith { accounts.lock(it) }
+                val holder = locked[holderId]?.takeIf { it.phone == phone }
+                val account = locked[requester]?.takeIf { it.status == AccountStatus.PENDING_PHONE }
                 if (holder == null || account == null || !isStillAbandoned(holder, noticeStart)) {
                     return@attempt Resource.error(IdentityError.PhoneTaken)
                 }
@@ -155,22 +163,25 @@ class PhoneOwnership(
 
     /**
      * Inside the transaction, on the locked [holder]: nobody came back to it since [noticeStart]. It isn't verified,
-     * and no verification was reported since; no session was opened or refreshed since; and it isn't suspended,
-     * blocked or being recovered, which are staff's to end, nor a support account.
+     * and no verification was reported since; no session was opened or refreshed since; staff didn't give it back
+     * from a suspension since; and it isn't suspended, blocked or being recovered, which are staff's to end, nor a
+     * support account.
      */
     private suspend fun isStillAbandoned(holder: Account, noticeStart: Instant): Boolean {
         if (holder.isSupport || holder.status !in RELEASABLE) return false
         if (holder.verification == Verification.VERIFIED) return false
         if (holder.verificationChangedAt?.isBefore(noticeStart) == false) return false
+        if (securityLog.hasSince(holder.userId, SecurityEventType.UNSUSPENDED, noticeStart)) return false
         return !sessions.usedSince(holder.userId, noticeStart)
     }
 
+    /** An account its owner had already deleted is still deleted on the day it was promised. */
     private fun close(holder: Account) =
         holder.copy(
             status = AccountStatus.DELETED,
             phone = null,
             activeDeviceId = null,
-            deleteAfter = clock.instant().plus(config.deletionGrace),
+            deleteAfter = holder.deleteAfter ?: clock.instant().plus(config.deletionGrace),
         )
 
     private fun isDue(

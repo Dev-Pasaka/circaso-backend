@@ -257,10 +257,17 @@ Recovery requests only proceed for accounts with `verification = VERIFIED`; the 
 
 At that moment `PhoneOwnership` asks again whether the account is still abandoned (decision 2026-12-31), and otherwise closes nothing and answers `identity.phone_taken`:
 
-- **Before the transaction:** every `DeletionGuard`, as for I14. The wallet refuses while the holder's wallets, or a group wallet they sign for, hold money, and when Circle can't answer. The release stays, so the requester can verify again later within its 14 days.
-- **Under the holder's lock:** the account still holds the number; it is a person's; it is `ACTIVE`, `PENDING_PHONE` or `DELETED` (never `SUSPENDED`, `BLOCKED` or `RECOVERY_PENDING`); it isn't `VERIFIED` and ramp reported no change of its verification since the notice began; and none of its sessions, ended or not, was opened or refreshed since then (`sessions.rotated_at`; the notice began 7 days before `releaseAt`).
+- **Before the transaction:** every `DeletionGuard`, as for I14. The wallet refuses while the holder's wallets, or a group wallet they sign for, hold money, and when Circle can't answer. The release is then read again and must be the same one, because asking Circle can take seconds in which the owner may sign in. After a refusal by the wallet the release stays, so the requester can verify again later within its 14 days.
+- **Under the holder's lock:** the account still holds the number; it is a person's; it is `ACTIVE`, `PENDING_PHONE` or `DELETED` (never `SUSPENDED`, `BLOCKED` or `RECOVERY_PENDING`); it isn't `VERIFIED` and ramp reported no change of its verification since the notice began; staff didn't give it back from a suspension since then (`UNSUSPENDED` in `security_log`); and none of its sessions, ended or not, was opened or refreshed since then (`sessions.rotated_at`; the notice began 7 days before `releaseAt`).
 
-**The holder keeps the account by using it.** A refresh or a completed sign-in is a session row, checked as above. A sign-in with the holder's Google or Apple login also deletes the release from Redis as it starts, because on a new phone it stops at "verify your number" and opens no session. There is no route to cancel a release (open question in decisions.md).
+**The holder keeps the account by using it.** A refresh or a completed sign-in is a session row, checked as above. A sign-in with the holder's Google or Apple login also deletes the release from Redis as it starts, because on a new phone it stops at "verify your number" and opens no session; it does so for every status but `DELETED`, even when the sign-in is then refused. There is no route to cancel a release (open question in decisions.md).
+
+I16 doesn't refuse an account that is in use or holds money: that would tell whoever holds the SIM so. An account its owner had already deleted gives up the number and keeps its `delete_after`.
+
+**Release step (once, with the change of 2026-12-31).** On the older code a sign-in on a new phone left the release in place and no trace of itself, so the checks above can't see it. Once no instance of the older code runs:
+
+1. Count the waiting releases in production. The keys hold phone HMACs, so print only the count: `redis-cli --scan --pattern 'idn:phone-release:*' | wc -l`.
+2. If there are any, and only with Pasaka's yes, delete them together with the `idn:phone-release-rate:*` keys, so the requesters can ask again at once. Their 7 days start over, with a new notice to the holder.
 
 ## Sign-in decision table
 

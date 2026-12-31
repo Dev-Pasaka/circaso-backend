@@ -7,6 +7,8 @@ import com.circaso.identity.api.SessionId
 import com.circaso.identity.data.PostgresIdentity.Companion.count
 import com.circaso.identity.data.security.KeyedPhoneProtection
 import com.circaso.identity.domain.models.Account
+import com.circaso.identity.domain.models.SecurityEvent
+import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.models.Verification
@@ -22,6 +24,7 @@ import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.Scope
 import com.circaso.shared.UserId
+import com.circaso.shared.Uuid7
 import com.circaso.shared.decode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +69,7 @@ class PhoneTakeOverTest {
             pg.transactor,
             accounts,
             pg.sessions,
+            pg.log,
             emptyList(),
             pg.store,
             cache,
@@ -160,13 +164,14 @@ class PhoneTakeOverTest {
         result: Resource<*>,
         holderId: UserId,
         sessionId: SessionId,
+        session: SessionStatus = SessionStatus.ACTIVE,
     ) {
         assertEquals("identity.phone_taken", (result as Resource.Error).error.code)
         val holder = pg.accounts.find(holderId)!!
         assertEquals(AccountStatus.ACTIVE, holder.status)
         assertEquals(number, holder.phone)
         assertNull(holder.deleteAfter)
-        assertEquals(SessionStatus.ACTIVE, pg.sessions.find(sessionId)!!.status)
+        assertEquals(session, pg.sessions.find(sessionId)!!.status)
         assertEquals(
             0,
             count("SELECT count(*) FROM identity.outbox WHERE type = '${AccountStatusChanged.TYPE}'"),
@@ -181,6 +186,45 @@ class PhoneTakeOverTest {
             val result = ownership().confirm(requester, number, DeviceId.new())
 
             assertHolderKeepsAccount(result, holderId, sessionId)
+        }
+
+    @Test
+    fun `an account whose session was refreshed after the notice began and has ended since is not closed`() =
+        runBlocking<Unit> {
+            val (holderId, requester, sessionId) = abandonedAndRequester(lastUsed = now.minus(Duration.ofDays(6)))
+            assertNotNull(pg.sessions.revoke(sessionId))
+
+            val result = ownership().confirm(requester, number, DeviceId.new())
+
+            assertHolderKeepsAccount(result, holderId, sessionId, session = SessionStatus.REVOKED)
+        }
+
+    private suspend fun suspendedThenGivenBack(holderId: UserId, givenBackAt: Instant) {
+        val event =
+            SecurityEvent(holderId, Uuid7.generate(givenBackAt), SecurityEventType.UNSUSPENDED, null, null)
+        pg.store.commit(Changes(securityEvents = listOf(event)))
+    }
+
+    @Test
+    fun `an account staff gave back after the notice began is not closed`() =
+        runBlocking<Unit> {
+            val (holderId, requester, sessionId) = abandonedAndRequester()
+            suspendedThenGivenBack(holderId, now.minus(Duration.ofDays(6)))
+
+            val result = ownership().confirm(requester, number, DeviceId.new())
+
+            assertHolderKeepsAccount(result, holderId, sessionId)
+        }
+
+    @Test
+    fun `an account staff gave back before the notice began, and nobody used since, is closed`() =
+        runBlocking<Unit> {
+            val (holderId, requester, _) = abandonedAndRequester()
+            suspendedThenGivenBack(holderId, now.minus(Duration.ofDays(8)))
+
+            assertTrue(ownership().confirm(requester, number, DeviceId.new()) is Resource.Success)
+
+            assertEquals(AccountStatus.DELETED, pg.accounts.find(holderId)!!.status)
         }
 
     @Test

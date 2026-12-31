@@ -51,7 +51,7 @@ class PostgresIdentity(val clock: Clock = Clock.systemUTC()) {
         )
     val expired = ExpiredRows(database)
 
-    fun ports() = IdentityPorts(transactor, accounts, providers, devices, sessions, store, vaults, keyBackups)
+    fun ports() = IdentityPorts(transactor, accounts, providers, devices, sessions, log, store, vaults, keyBackups)
 
     companion object {
         fun reset() = TestPostgres.truncate("identity")
