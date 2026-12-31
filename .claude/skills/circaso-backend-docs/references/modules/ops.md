@@ -51,8 +51,8 @@ Built 2026-11-08 (Pasaka's decisions of that day; details made by the backend se
 | fees and limits: change, fee bounds (`fees.manage`) | ✓ | | |
 | fee wallets: balances, destinations, withdrawals (`fees.wallet.read`) | ✓ | | ✓ |
 | fee wallets: add or remove a destination, withdraw (`fees.withdraw`) | ✓ | | |
-| payments: settings, preview list, partner check (`payments.read`) | ✓ | | ✓ |
-| payments: change settings and preview list (`payments.manage`) | ✓ | | |
+| payments: settings, preview list, partner check, orders (`payments.read`) | ✓ | | ✓ |
+| payments: change settings and preview list, check an order now (`payments.manage`) | ✓ | | |
 
 ## Endpoints (all under `/v1/ops`, on the ops gateway only)
 
@@ -230,10 +230,13 @@ The off-ramp's staff side (ramp.md → "As built: the off-ramp"), on the same ro
 
 ## Payments (decision 2026-12-31)
 
-Payment partners' staff routes, under `/v1/ops/payments` inside `networkFiltered { }`, tag `Ops · Payments`, through `payments:api`'s `PaymentsAdmin` ([payments.md](payments.md)). `?network=` is required on each. FINANCE and ADMIN read (`payments.read`); ADMIN changes (`payments.manage`), with a reason and an `Idempotency-Key`.
+Payment partners' staff routes, under `/v1/ops/payments` inside `networkFiltered { }`, tag `Ops · Payments`, through `payments:api`'s `PaymentsAdmin` and `PaymentOrdersAdmin` ([payments.md](payments.md)). `?network=` is required on each. FINANCE and ADMIN read (`payments.read`); ADMIN changes (`payments.manage`), with a reason and an `Idempotency-Key`.
 
-- **`GET /payments/settings`** → `{ network, offRampState, offRampPartners, offered: [{ name, available }], version, updatedBy, updatedAt }`. `available`: the ops server has the partner's keys and the partner works on the network.
-- **`PUT /payments/settings`** `{ offRampState, offRampPartners, version, reason }` → the same shape. The whole settings; a partner not in `offered` or named twice is `payments.settings_invalid`, an old `version` is `payments.settings_changed`. Audit `payments_settings.update` (target `payments_settings`, the network), with what changed.
+- **`GET /payments/settings`** → `{ network, offRampState, offRampPartners, ordersAllowed, offered: [{ name, available }], version, updatedBy, updatedAt }`. `available`: the ops server has the partner's keys and the partner works on the network.
+- **`PUT /payments/settings`** `{ offRampState, offRampPartners, version, reason, ordersAllowed? }` → the same shape. The whole settings; `ordersAllowed` left out stays as it is. A partner not in `offered` is `payments.settings_invalid`, except when turning `OFF`, which is always accepted, an old `version` is `payments.settings_changed`. Audit `payments_settings.update` (target `payments_settings`, the network), with what changed.
 - **`GET /payments/preview`** → `{ network, people: [{ userId, grantedBy, at }] }`, newest first, at most 500.
 - **`PUT /payments/preview/{userId}`** `{ enabled, reason }` → the list afterwards. The person must exist (`ops.user_not_found`). Audit `user.payments_preview_access` (target the user).
-- **`GET /payments/partners/{name}/check`** → `{ name, network, available, problem, routes: [{ blockchain, asset, kind, countryIso, currency, operator, carrier, tokenAddress, contract, closed, limits, problem }] }`. Asks the partner live and only reads: no quote, no order, nobody named. `contract` is `MATCHES`, `DIFFERS` or `NOT_SET`. `operator` is ours (`SAFARICOM`, `AIRTEL`), null when the partner's `carrier` code is unknown to us. `closed` says why a route is never used: `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS` or `CONTRACT_NOT_SET`; null when none of these holds. Without keys, nothing is asked. `payments.partner_unknown` for a name not offered.
+- **`GET /payments/partners/{name}/check`** → `{ name, network, available, problem, routes: [{ blockchain, asset, kind, countryIso, currency, operator, carrier, tokenAddress, contract, closed, limits, problem }] }`. Asks the partner live and only reads: no quote, no order, nobody named. `contract` is `MATCHES`, `DIFFERS` or `NOT_SET`. `operator` is ours (`SAFARICOM`, `AIRTEL`), null when the partner's `carrier` code is unknown to us. `closed` says why a route is never used: `NOT_USDC_TO_KES`, `CHAIN_NOT_USED`, `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`, `LISTED_TWICE` or `LIMITS_UNUSABLE`; null when none of these holds. Without keys, nothing is asked. `payments.partner_unknown` for a name not offered.
+- **`GET /payments/orders?state=&cursor=&limit=`** (E3) → `{ network, ordersAtRisk, atRiskMinor, items, nextCursor }`, newest first. `atRiskMinor` is the USDC people have sent that is neither paid out nor back, on the whole network. An item is `{ orderId, userId, network, partner, state, failureReason, blockchain, payMinor, receiveMinor, currency, maskedDestination, depositAddress, partnerOrderId, partnerStatus, walletTransferId, fundingTxHash, fundedAt, receipt, refundTxHash, payBy, createdAt, updatedAt }`.
+- **`GET /payments/orders/{orderId}`** (the order's network is its own; no `?network=`) → `{ order, events: [{ from, to, partnerStatus, reason, source, at }], calls: [{ kind, outcome, refusal, at, settledAt }] }`.
+- **`POST /payments/orders/{orderId}/check`** (`payments.manage`, no body) → the order as it is now. The app's server reads it from the partner within about ten seconds. Audit `payments_order.check`. `payments.order_over` when it has ended for good. There is no route that settles an order by hand: only the partner's own answer does.

@@ -1,8 +1,8 @@
 # Payments module
 
-How does a user's USDC become shillings through a company that pays out for us? Schema `payments`, Redis prefix `pay:` (nothing stored yet), no stream until E3.
+How does a user's USDC become shillings through a company that pays out for us? Schema `payments`, Redis prefix `pay:` (nothing stored yet), stream `events:payments`.
 
-**Status (2026-12-31):** E2 is built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, and the staff routes. There are no app routes, quotes or orders yet (E3), and no identity check for partners (E4). Everything starts `OFF`, with no partner and an empty preview list.
+**Status (2026-12-31):** E2 and E3 are built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, people's cash-outs, and the staff routes. No real order has been made. The app's routes are the ramp's. There is no identity check for partners yet (E4). Everything starts `OFF`, with no partner, no orders allowed and an empty preview list.
 
 ## Overview
 
@@ -11,13 +11,17 @@ How does a user's USDC become shillings through a company that pays out for us? 
 - Each network's switch (`OFF`, `PREVIEW`, `ON`), its partners in the order tried, and who may try it in `PREVIEW`.
 - Which partner takes a payout.
 - One row per create, confirm and cancel sent to a partner, and finding out how it ended.
+- The prices given, the cash-out orders and their history, and who agreed to share their details.
 
 It never holds USDC and never signs for it. It knows no partner's name in code.
 
 ### Contract (`payments:api`)
 
 - `PaymentOrderId`: one payout. Also the reference the partner echoes.
-- `PaymentsAdmin`: settings, preview list and the partner check, for ops only.
+- `PartnerCashOut`: offer, consent, quote, order, list and cancel, for the ramp's routes.
+- `CashOutPolicy` (may this person trade; do they have a merchant's order open) and `CashOutOrderListener` (an order moved): declared here, **bound by the ramp**, looked up when needed. Without a ramp everybody is refused.
+- `PaymentsAdmin`: settings, preview list and the partner check, for ops only. `PaymentOrdersAdmin`: the orders, for ops only.
+- `CashOutMoved` on `events:payments`: ids and state, no amount.
 
 ### Integrations used
 
@@ -27,13 +31,23 @@ It never holds USDC and never signs for it. It knows no partner's name in code.
 
 ### Depends on
 
-Nothing yet. Ramp will call `payments:api`; payments never depends on ramp.
+- `identity:api`: `AccountDirectory` (the number is the account's own) and `SignInEmails` (the email for the partner).
+- `wallet:api`: `Wallets` (the proof of a payment), and `RampSaleDeposits`, bound here as `payments.sale-deposits`.
+- It hears `wallet.transfer.confirmed` as group `payments`.
+
+Ramp calls `payments:api`; payments never depends on ramp.
 
 ## Settings
 
 `SettingsBook` keeps the rows for at most 10 seconds. A network without a row is seeded once, closed. If the table can't be read, the last values stay in force; if nothing was ever read, payments are `OFF`.
 
 `PaymentGate.open(userId, network)` is asked before a **new** quote or order: `OFF` refuses everyone, `PREVIEW` lets the list through, `ON` everyone. A refusal is `payments.unavailable`. The switch never stops an order already made: reading back and the doorbell don't look at it.
+
+`orders_allowed` is how many more orders may be made on the network, whatever the state. Each takes one, in the transaction that writes the order, and it isn't given back. At 0 nobody can start, and R1 says so. Taking one doesn't change the row's version, so an order never makes a staff change fail.
+
+**Turning payments `OFF` is always accepted**, even when a chosen partner is no longer offered. `PREVIEW` and `ON` refuse a partner this server doesn't offer.
+
+**`ON` can't mislead people.** They are told they can cash out only while a partner is offered, orders are allowed and its live limits were just read. Without a partner that has a consent wording, everybody stays with the merchants.
 
 ## Choosing a partner
 
@@ -88,11 +102,73 @@ A failed read changes nothing; staff are alerted at 30 minutes, and at once when
 
 The same job alerts, once per order, on a confirmation still `NOT_SENT` five minutes after its **first** try (`first_claimed_at`): the USDC may already be at the partner.
 
-The orders hear the outcome through `PartnerCallOutcomes` **before** the row is closed, so they may hear it twice, and the second may differ (`ABSENT`, then `ACCEPTED`): the last one stands. Until E3 binds it, nothing is sent and an open row would stay open.
+The orders (`CashOutAnswers`) hear the outcome through `PartnerCallOutcomes` **before** the row is closed, so they may hear it twice, and the second may differ (`ABSENT`, then `ACCEPTED`): the last one stands.
+
+## Cash-out (E3)
+
+The person signs an ordinary W4 from their own wallet to the partner's address. Circaso never holds the USDC, so nothing that has left can be called back or refunded by us.
+
+### Who, and before the first order
+
+`CashOutGate.enter` refuses, in this order: account not active, switch, no partner with a wording, barred, identity not verified (both from `CashOutPolicy`). `CashOutPolicy` throwing is a refusal.
+
+The consent wording lives in one place, `PartnerWordings`, by partner and version. Changing the text means a new version, and everybody agrees again. A partner without a wording is never offered. It names the sign-in email, IP address, country, phone number and wallet address.
+
+The email is `SignInEmails`' (verified only). Without one: `payments.email_unconfirmed`; the app signs the person in once more with I1 and I2, which stores it.
+
+### Price
+
+A Safaricom number of the account's own is checked **before** the partner is asked (`SafaricomNumbers`, by prefix: a number carried over from another network is refused). The price holds a minute at most and never past the partner's own. Fees are the partner's, already inside both amounts, and passed on as they are, each in its own unit.
+
+### Order
+
+`StartCashOut`, for one quote:
+
+1. The same quote again answers the order it made.
+2. Gates, consent, email, wallet address, contract, no other open order here or with a merchant.
+3. One transaction: the allowance, then the row as `CREATING`. The unique quote and the unique open place settle two callers.
+4. `PartnerCalls.once` sends the create.
+5. `PartnerWord.created` checks the answer: the partner kept its own quote; pay, receive and deposit amount are the quote's; the reference is ours; it waits for a deposit; the address is a real one that isn't ours or the coin's; at least 3 minutes to pay. Only then is the address stored and shown.
+
+`pay_by` is 15 minutes, or 20 minutes before the partner's own deadline if that is sooner: a W4 prepared at the last moment can still be signed 15 minutes later.
+
+A create whose end isn't known is **never** picked up again, even if the order turns up: a later read can't show which coin or price it was made with. The order ends `FAILED` (`not_started`) and the person takes a new quote.
+
+### Payment
+
+W4 accepts only the order's exact payment ([wallet.md](wallet.md)). `wallet.transfer.confirmed` is a bell: the transfer is read from the wallet, and payer, signer, chain, contract, address, coin and amount must all be the order's. Then `FUNDED`, and the partner is told the hash **once**. A confirmation that provably never left goes again; one that may have arrived never does, and after 2 minutes of the partner still waiting, the order goes to `REVIEW`.
+
+### What the partner says
+
+`PartnerWord.applied` takes a read made just now. Only that moves an order to `PAYING_OUT`, `COMPLETED`, `REFUNDING` or `REFUNDED`; no staff route, webhook or timer does. A read older than the one held is ignored, a final state never moves, and without the wallet's proof a status is only noted.
+
+| Goes to `REVIEW` | Reason |
+| --- | --- |
+| The partner's order expired or was cancelled after the USDC left | `sent_after_expiry` |
+| The payment isn't the order's | `transfer_mismatch` |
+| Told of the deposit, it still waits | `confirm_unresolved` |
+| It says the deposit is invalid | `deposit_invalid` |
+| Its amounts, address, hash or reference aren't ours, or it goes backwards | `partner_mismatch` |
+
+A later clear word from the partner takes an order out of `REVIEW`. Like a merchant's, an order in `REVIEW` doesn't stop its person from starting another.
+
+### Jobs (the app's processes)
+
+- **`payments.cash-outs`**, every 10 seconds: takes each order whose `next_check_at` is due as far as it can go (`CashOutDriver`), whatever the switch says. It makes up for lost events, lost webhooks and stopped servers. Unpaid orders past `pay_by` become `EXPIRED`; `EXPIRED` and `CANCELLED` are looked at for 72 hours more, for a late payment. A `Retry-After` is obeyed.
+- **`payments.compare-cash-outs`**, every 6 hours, so also at least daily on servers that are restarted: reads each order of the last 7 days, and each older one that may still hold USDC, from the wallet and the partner. Differences are alerted once a process as `DIFFERS`: `payment_missing`, `payment_hash`, `refund_hash`, `unfinished` (24 hours), `status`, `missing_at_partner`, `paid_at_partner` (ended here unpaid, but the partner has USDC), or the first of `reference`, `pay`, `receive`, `deposit_amount`, `deposit_address`, `deposit_hash`. It moves nothing. It goes by our orders: the partner's contract can't list its own by date, so an order we have no record of isn't found.
+- **`payments.purge-expired`**, every 10 minutes: old quotes and outbox partitions.
+
+### The partner on a developer's machine
+
+`local` ("Test partner") calls nobody and pays nobody. Only `CIRCASO_ENV=local` offers it; no setting can bring it to staging or production. It works on testnet, `BASE-SEPOLIA`, with the custody settings' own USDC contract, and keeps its orders in memory. The last two digits of the whole shillings choose the story: `01` payout delayed two minutes, `02` refunded, `03` expired before it sees the USDC, anything else paid within half a minute.
+
+With `INTEGRATIONS_CUSTODY_PROVIDER=log` the USDC side runs by itself too, on testnet of a developer's machine only (`LocalTransfers`): every wallet always holds 1 000 USDC and a prepared W4 is confirmed after 3 seconds, as nobody can sign there. `PartnerCashOutWiringTest` walks the whole of it.
+
+To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `PREVIEW` or `ON`, `offRampPartners` `["local"]` and `ordersAllowed` above 0. The person needs a verified email, and identity where the ramp asks for it.
 
 ## A partner's doorbell
 
-`PaymentPartnerNotifications.onOrderChanged` carries ids only. If the reference is an order we asked that partner for, on that network, `PartnerOrderBell` (E3) is rung and reads the order itself; its error makes the partner ring again. An unknown order is acknowledged and logged by the partner's id. A ring without our reference is passed on for the orders to judge.
+`PaymentPartnerNotifications.onOrderChanged` carries ids only. If the reference is an order we asked that partner for, on that network, `PartnerOrderBell` (`CashOutAnswers`) is rung and reads the order itself; its error makes the partner ring again. An unknown order is acknowledged and logged by the partner's id. A ring without our reference is passed on for the orders to judge.
 
 ## Staff routes
 
@@ -102,13 +178,23 @@ The orders hear the outcome through `PartnerCallOutcomes` **before** the row is 
 
 `V1__payments.sql`:
 
-- `payments.settings`: one row per network: `off_ramp_state`, `off_ramp_partners` (comma separated), `updated_by`, `updated_at`, `version`. No limits.
+- `payments.settings`: one row per network: `off_ramp_state`, `off_ramp_partners` (comma separated), `orders_allowed` (V3), `updated_by`, `updated_at`, `version`. No limits.
 - `payments.preview_access`: primary key `(user_id, network)`; index `(network, created_at DESC)` for the staff list.
 - `payments.partner_calls`: `UNIQUE (order_id, kind)` settles who sends, and stops a second partner; partial index on `claimed_at` where the outcome is `SENDING` or `UNKNOWN`, for the job. V2 adds `first_claimed_at`, kept when an unsent confirmation is claimed again, and a partial index on it for the ones still unsent. `lookups` counts the partner's "no such order" answers. Ids and codes only. Rows are never deleted.
 
+`V3__cash_out.sql`:
+
+- `payments.quotes`: prices given, with the partner's own quote id. Purged a day after they expire.
+- `payments.orders`: `UNIQUE (quote_id)`: a price makes one order. Partial unique index on `user_id` where `holds_slot`: one open order a person. `UNIQUE (wallet_transfer_id)` and `(funding_tx_hash)`: a payment funds one order. A check refuses `FUNDED`, `PAYING_OUT`, `COMPLETED`, `REFUNDING` and `REFUNDED` without the wallet's proof. `next_check_at` is when the job looks next.
+- `payments.order_events`: append only: from, to, the partner's word, reason, who moved it, when.
+- `payments.consents`: `(user_id, partner, version)` and when.
+- `payments.outbox`.
+
+The payee is kept masked. Neither the email nor the IP address is stored.
+
 ## Alerts and metrics
 
-ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person (with the partner's refusal, if any), a confirmation that hasn't left, an order that doesn't carry our reference, several routes for one way, a status we don't know. Steps that will be tried again are WARN.
+ERROR lines with ids and codes only: keys refused, access denied, USDC contract not ours, a call unsettled for 30 minutes, a call that needs a person (with the partner's refusal, if any), a confirmation that hasn't left, an order that doesn't carry our reference, several routes for one way, a status we don't know. Steps that will be tried again are WARN. About one order (`OrderAlert`): what the partner made isn't what was asked, it went to `REVIEW`, no end 30 minutes after the USDC left, payout delayed, unknown status, payer barred after paying, a payment for an order that was over, a refund without its transaction, and `DIFFERS` with a code (below).
 
 - `circaso_payments_calls_total` by `partner`, `kind`, `outcome`.
 - `circaso_payments_unsettled_calls` by `partner`. One node at a time runs the job, and one that stops counting reports 0 after five minutes: take the maximum.
@@ -123,12 +209,6 @@ ERROR lines with ids and codes only: keys refused, access denied, USDC contract 
 | `payments.settings_invalid` | Staff: a state or partner that can't be saved |
 | `payments.settings_changed` | Staff: someone saved meanwhile |
 | `payments.partner_unknown` | Staff: a partner this server doesn't offer |
+| `payments.order_over` | Staff: "check now" on an order that has ended for good |
 
-## Handed to E3
-
-- `PaymentGate`, `PartnerChoice` and `PartnerCalls`; and two interfaces to bind, `PartnerCallOutcomes` and `PartnerOrderBell`.
-- Write the order's row before calling `once`: an order without a `partner_calls` row was never sent.
-- **Its sweep must call `once` again for a confirmation that is `NOT_SENT`.** Nothing here does that; staff are only alerted.
-- **Its sweep must recover settled rows itself.** If the server stops after `once` settled a row and before the order was saved, nothing tells the orders again: `PartnerCallOutcomes` hears only of calls that were open. Calling `once` again answers `AlreadyMade` with the whole row, and `ACCEPTED`, `REFUSED` and `NOT_SENT` must each be handled from it. For an accepted create, read the order from the partner by the row's `partner_order_id`.
-- Treat `BeingChecked`, and `AlreadyMade` with an open outcome, as "being checked", never as a failure.
-- Work out the payee's `MobileOperator` before asking for a partner.
+The rest (`PaymentErrorCodes`: consent, email, phone, price, quote, order, identity, block) reach the app in the ramp's words: see [ramp.md](ramp.md) → "As built: selling through a payment partner".
