@@ -41,9 +41,10 @@ class SignInEmailsTest {
         provider: SocialProvider,
         email: String?,
         linkedAt: Instant = now,
+        verified: Boolean = email != null,
     ) {
-        val subject = "$provider-$userId"
-        pg.transactor.run("test.link") { pg.providers.claim(ProviderLink(userId, provider, subject, email, linkedAt)) }
+        val link = ProviderLink(userId, provider, "$provider-$userId", email, linkedAt, verified)
+        pg.transactor.run("test.link") { pg.providers.claim(link) }
     }
 
     private suspend fun emailOf(userId: UserId): String? =
@@ -101,6 +102,28 @@ class SignInEmailsTest {
             assertEquals("amina@example.com", emailOf(both))
             assertNull(emailOf(withoutEmail))
             assertNull(emailOf(withoutLogin))
+        }
+
+    @Test
+    fun `an unverified email is never handed out, and a verified one linked later is`() =
+        runBlocking<Unit> {
+            val alone = account()
+            link(alone, SocialProvider.GOOGLE, "amina@example.com", verified = false)
+            val both = account()
+            link(both, SocialProvider.GOOGLE, "unverified@example.com", now.minusSeconds(60), verified = false)
+            link(both, SocialProvider.APPLE, "verified@example.com", now)
+
+            assertNull(emailOf(alone))
+            assertEquals("verified@example.com", emailOf(both))
+        }
+
+    @Test
+    fun `a verified Apple relay address is handed out as it is`() =
+        runBlocking<Unit> {
+            val amina = account()
+            link(amina, SocialProvider.APPLE, "x7k2@privaterelay.appleid.com")
+
+            assertEquals("x7k2@privaterelay.appleid.com", emailOf(amina))
         }
 
     @Test

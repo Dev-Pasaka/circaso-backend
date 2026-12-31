@@ -11,7 +11,7 @@ import com.circaso.shared.UserId
 
 /**
  * For other modules: the email to give a payment partner the user agreed to (decision 2026-12-31). Null unless the
- * account is an active person's with an email on a linked sign-in.
+ * account is an active person's with a linked sign-in whose email the provider verified.
  */
 class GetSignInEmail(private val accounts: AccountRepository, private val providers: ProviderRepository) {
     suspend operator fun invoke(userId: UserId): Resource<SignInEmail?> {
@@ -21,7 +21,7 @@ class GetSignInEmail(private val accounts: AccountRepository, private val provid
         val email =
             providers
                 .links(userId)
-                .filterNot { it.email.isNullOrBlank() }
+                .filter { it.emailVerified && !it.email.isNullOrBlank() }
                 .minWithOrNull(EARLIEST_LINKED)
                 ?.email
         return Resource.success(email?.let(::SignInEmail))

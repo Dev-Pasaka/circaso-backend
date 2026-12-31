@@ -126,9 +126,19 @@ class DatabaseLogsTest {
             pg.transactor.run("test.sign-up") {
                 pg.accounts.create(account)
                 pg.providers.claim(
-                    ProviderLink(account.userId, SocialProvider.GOOGLE, "g-log", email, Instant.now()),
+                    ProviderLink(
+                        account.userId,
+                        SocialProvider.GOOGLE,
+                        "g-log",
+                        email,
+                        Instant.now(),
+                        emailVerified = true,
+                    ),
                 )
             }
+
+            pg.providers.recordEmailVerified(SocialProvider.GOOGLE, "g-log", email, false)
+            pg.providers.recordEmailVerified(SocialProvider.GOOGLE, "g-log", email, true)
 
             val answer = GetSignInEmail(pg.accounts, pg.providers)(account.userId)
             root().info("handed out {}", answer)

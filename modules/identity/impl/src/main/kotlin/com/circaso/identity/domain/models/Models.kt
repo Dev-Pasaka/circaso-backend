@@ -3,6 +3,7 @@ package com.circaso.identity.domain.models
 import com.circaso.identity.api.AccountKind
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.SessionId
+import com.circaso.integrations.api.SocialIdentity
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.DeviceId
 import com.circaso.shared.PhoneNumber
@@ -42,7 +43,25 @@ data class ProviderLink(
     val subject: String,
     val email: String?,
     val linkedAt: Instant,
-)
+    /** Whether the provider said [email] is verified; false for a login without an email. */
+    val emailVerified: Boolean = false,
+) {
+    companion object {
+        /** The login [identity] proves, as an account's link made at [linkedAt]. */
+        fun of(
+            userId: UserId,
+            identity: SocialIdentity,
+            linkedAt: Instant,
+        ) = ProviderLink(
+            userId = userId,
+            provider = identity.provider,
+            subject = identity.subject,
+            email = identity.email,
+            linkedAt = linkedAt,
+            emailVerified = identity.email != null && identity.emailVerified,
+        )
+    }
+}
 
 enum class DeviceStatus { ACTIVE, REPLACED, REMOVED }
 

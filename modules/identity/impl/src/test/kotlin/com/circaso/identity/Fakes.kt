@@ -181,10 +181,24 @@ class MemoryStore :
 
     override suspend fun claim(link: ProviderLink): Boolean {
         val owner = ownerOf(link.provider, link.subject)
-        if (owner != null) return owner == link.userId
+        if (owner != null && owner != link.userId) return false
+        if (owner != null) {
+            link.email?.let { recordEmailVerified(link.provider, link.subject, it, link.emailVerified) }
+            return true
+        }
         links.removeAll { it.userId == link.userId && it.provider == link.provider }
         links += link
         return true
+    }
+
+    override suspend fun recordEmailVerified(
+        provider: SocialProvider,
+        subject: String,
+        email: String,
+        verified: Boolean,
+    ) = links.replaceAll {
+        val same = it.provider == provider && it.subject == subject && it.email.equals(email, ignoreCase = true)
+        if (same) it.copy(emailVerified = verified) else it
     }
 
     override suspend fun links(userId: UserId) = links.filter { it.userId == userId }

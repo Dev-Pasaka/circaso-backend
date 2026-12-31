@@ -48,7 +48,7 @@ class LinkProvider(
                 }
             }
         val userId = command.principal.userId
-        val link = ProviderLink(userId, command.provider, identity.subject, identity.email, clock.instant())
+        val link = ProviderLink.of(userId, identity, clock.instant())
         val event = SecurityEvent(userId, null, SecurityEventType.PROVIDER_LINKED, null, command.provider.name)
         return transactor.attempt("providers.link") {
             accounts.lock(userId)

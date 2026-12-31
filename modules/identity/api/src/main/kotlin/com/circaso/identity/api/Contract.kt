@@ -88,8 +88,9 @@ interface AccountDirectory {
  */
 interface SignInEmails {
     /**
-     * Null unless the account is an `ACTIVE` [AccountKind.PERSON] with an email on a linked sign-in. With several, the
-     * earliest linked one that has an email, so linking another login later doesn't change the answer.
+     * Null unless the account is an `ACTIVE` [AccountKind.PERSON] with a linked sign-in whose email Google or Apple
+     * verified. With several, the earliest linked of those. A person who last signed in before this was recorded has
+     * none until they sign in again. It may be an Apple private relay address, handed out as it is.
      */
     suspend fun of(userId: UserId): SignInEmail?
 }
