@@ -1,6 +1,7 @@
 package com.circaso.identity.domain.support
 
 import com.circaso.identity.api.SessionId
+import com.circaso.identity.api.SessionReplaced
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.Account
 import com.circaso.identity.domain.models.Session
@@ -12,7 +13,10 @@ import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.repositories.SessionRepository
 import com.circaso.shared.DeviceId
 import com.circaso.shared.DomainException
+import com.circaso.shared.EventBus
+import com.circaso.shared.EventEnvelope
 import com.circaso.shared.Scope
+import com.circaso.shared.envelope
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Clock
@@ -39,7 +43,14 @@ data class IssuedSession(
 }
 
 /** A new session and the older session of the same phone it replaces, which must end with it. */
-data class OpenedSession(val issued: IssuedSession, val ended: List<Session>)
+data class OpenedSession(val issued: IssuedSession, val ended: List<Session>) {
+    /**
+     * For the transaction that ends them, and to publish once the deny-list has them: their sockets are closed, so that
+     * whoever still holds an old token hears nothing more.
+     */
+    fun replacedEvents(bus: EventBus): List<EventEnvelope> =
+        ended.map { bus.envelope(SessionReplaced(it.userId, it.sessionId)) }
+}
 
 /**
  * The rule every way of getting an app session shares: the user token and the agent token are issued together
@@ -139,7 +150,8 @@ class SessionOpener(
 sealed interface RefreshOutcome {
     data class Rotated(val issued: IssuedSession) : RefreshOutcome
 
-    data class Reused(val session: Session) : RefreshOutcome
+    /** [events], written with it, close the session's socket. */
+    data class Reused(val session: Session, val events: List<EventEnvelope>) : RefreshOutcome
 
     data class Refused(val error: IdentityError) : RefreshOutcome
 }

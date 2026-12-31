@@ -57,6 +57,7 @@ private const val AUTH_REQUIRED = "auth required"
 private const val INVALID_LAST = "invalid last"
 private const val UNAUTHORIZED = "unauthorized"
 private const val SESSION_REVOKED = "session revoked"
+private const val SESSION_REPLACED = "session replaced"
 
 /**
  * `rt:conn:{userId}` holds the node's id, followed by this when the phone said Circaso is in the background
@@ -101,6 +102,10 @@ internal sealed interface NodeMessage {
     @Serializable
     data class Revoke(val userId: UserId, val deviceId: DeviceId? = null, val sessionId: SessionId? = null) :
         NodeMessage
+
+    /** On `rt:fanout`: close the sockets of [sessionId], which a new session on the same phone took over. */
+    @Serializable
+    data class CloseReplaced(val userId: UserId, val sessionId: SessionId) : NodeMessage
 }
 
 /**
@@ -199,6 +204,7 @@ class SocketHub(
             is NodeMessage.Frame -> sendLocal(message.userId, message.frame)
             is NodeMessage.Frames -> message.userIds.forEach { sendLocal(it, message.frame) }
             is NodeMessage.Revoke -> revokeLocal(message)
+            is NodeMessage.CloseReplaced -> closeReplacedLocal(message)
         }
     }
 
@@ -281,6 +287,23 @@ class SocketHub(
                 sessionId,
             )
         redis.publish(FANOUT_CHANNEL, CircasoJson.encodeToString(NodeMessage.serializer(), message))
+    }
+
+    /**
+     * Closes the sockets of a session its own phone replaced by signing in again, on every node. Nothing is sent first:
+     * `session.revoked` makes the app sign the person out, and it may not have the answer with its new session yet. Its
+     * next connection needs the new token, since the old one is on the deny-list already.
+     */
+    suspend fun closeReplaced(userId: UserId, sessionId: SessionId) {
+        val message = NodeMessage.CloseReplaced(userId, sessionId)
+        redis.publish(FANOUT_CHANNEL, CircasoJson.encodeToString(NodeMessage.serializer(), message))
+    }
+
+    private suspend fun closeReplacedLocal(message: NodeMessage.CloseReplaced) {
+        val reason = CloseReason(CloseReason.Codes.VIOLATED_POLICY, SESSION_REPLACED)
+        connections[message.userId]
+            ?.filter { it.sessionId == message.sessionId }
+            ?.forEach { runCatching { it.session.close(reason) } }
     }
 
     /** The next `seq` for the gateway's own `system` frames, which are not replayed. */

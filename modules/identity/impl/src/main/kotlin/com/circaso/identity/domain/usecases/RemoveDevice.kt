@@ -1,6 +1,7 @@
 package com.circaso.identity.domain.usecases
 
 import com.circaso.identity.api.Principal
+import com.circaso.identity.api.SignedOut
 import com.circaso.identity.domain.models.DeviceStatus
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
@@ -12,10 +13,15 @@ import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.repositories.DeviceRepository
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.SessionRepository
+import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
+import com.circaso.shared.envelope
 
-/** I10: forgets this phone. The next sign-in anywhere, this phone included, verifies the number again. */
+/**
+ * I10: forgets this phone. The next sign-in anywhere, this phone included, verifies the number again. Its session ends
+ * like a sign-out's: `SignedOut` closes its socket.
+ */
 class RemoveDevice(
     private val transactor: Transactor,
     private val accounts: AccountRepository,
@@ -23,14 +29,16 @@ class RemoveDevice(
     private val sessions: SessionRepository,
     private val store: IdentityStore,
     private val cache: IdentityCache,
+    private val bus: EventBus,
 ) {
     suspend operator fun invoke(principal: Principal): Resource<Unit> {
-        val removed =
+        val events =
             transactor.run("devices.remove") {
-                val account = accounts.lock(principal.userId) ?: return@run false
-                val device = devices.find(principal.userId, principal.deviceId) ?: return@run false
+                val account = accounts.lock(principal.userId) ?: return@run null
+                val device = devices.find(principal.userId, principal.deviceId) ?: return@run null
                 val session = sessions.find(principal.sessionId)?.takeIf { it.status == SessionStatus.ACTIVE }
                 val activeDeviceId = account.activeDeviceId.takeIf { it != device.deviceId }
+                val events = listOfNotNull(session?.let { bus.envelope(SignedOut(it.userId, it.sessionId)) })
                 store.write(
                     Changes(
                         accounts = listOf(account.copy(activeDeviceId = activeDeviceId)),
@@ -46,12 +54,13 @@ class RemoveDevice(
                                     null,
                                 ),
                             ),
+                        events = events,
                     ),
                 )
-                true
-            }
-        if (!removed) return Resource.error(SharedError.NotFound)
+                events
+            } ?: return Resource.error(SharedError.NotFound)
         cache.revoke(principal.sessionId)
+        store.publish(Changes(events = events))
         return Resource.success(Unit)
     }
 }

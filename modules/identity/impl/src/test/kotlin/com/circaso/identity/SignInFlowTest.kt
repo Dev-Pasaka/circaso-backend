@@ -1,6 +1,7 @@
 package com.circaso.identity
 
 import com.circaso.identity.api.AccountStatus
+import com.circaso.identity.api.SessionReplaced
 import com.circaso.identity.api.SignedOut
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.DeviceProof
@@ -178,6 +179,79 @@ class SignInFlowTest {
             val signedOut = h.store.events.filter { it.type == SignedOut.TYPE }
             assertEquals(1, signedOut.size, "a session that already ended is not announced again")
             assertEquals(SignedOut(principal.userId, principal.sessionId), signedOut.single().decode<SignedOut>())
+        }
+
+    @Test
+    fun `signing in again on the same phone tells the gateway once which session it replaced`() =
+        runTest {
+            val h = Harness()
+            val phone = Phone()
+            val old = h.principalOf(h.signUp("amina", phone, number).session.accessToken)
+            assertTrue(h.store.events.none { it.type == SessionReplaced.TYPE }, "a first session replaces none")
+
+            val again = h.signIn("amina", phone, proofFor = phone)
+            assertEquals(NextStep.DONE, again.next)
+
+            val replaced =
+                h.store.events
+                    .single { it.type == SessionReplaced.TYPE }
+                    .decode<SessionReplaced>()
+            assertEquals(SessionReplaced(old.userId, old.sessionId), replaced, "the old one, never the new")
+            assertTrue(h.store.events.none { it.type == SignedOut.TYPE }, "the person isn't signed out")
+
+            h.signOut(h.principalOf(again.session.accessToken))
+            h.signIn("amina", phone, proofFor = phone)
+            assertEquals(1, h.store.events.count { it.type == SessionReplaced.TYPE }, "that one had ended already")
+        }
+
+    @Test
+    fun `registering the same phone again replaces its session too`() =
+        runTest {
+            val h = Harness()
+            val phone = Phone()
+            val old = h.principalOf(h.signUp("amina", phone, number).session.accessToken)
+
+            h.signUp("amina", phone, number)
+
+            val replaced =
+                h.store.events
+                    .single { it.type == SessionReplaced.TYPE }
+                    .decode<SessionReplaced>()
+            assertEquals(old.sessionId, replaced.sessionId)
+        }
+
+    @Test
+    fun `removing the phone or using an old refresh token ends the session's socket like a sign-out`() =
+        runTest {
+            val h = Harness()
+            val phone = Phone()
+            val removed = h.principalOf(h.signUp("amina", phone, number).session.accessToken)
+            h.removeDevice(removed).data()
+            val first =
+                h.store.events
+                    .single { it.type == SignedOut.TYPE }
+                    .decode<SignedOut>()
+            assertEquals(SignedOut(removed.userId, removed.sessionId), first)
+
+            val copied = Harness()
+            val session = copied.signUp("amina", phone, number).session
+            val sessionId = copied.principalOf(session.accessToken).sessionId
+            val refresh = session.refreshToken!!
+
+            suspend fun use(token: String) {
+                val stamp = DeviceProof(Instant.now(), ByteArray(0))
+                val proof = DeviceProof(stamp.timestamp, phone.sign(DeviceProofs.refreshPayload(token, stamp)))
+                copied.refresh(RefreshCommand(token, phone.deviceId, proof))
+            }
+            use(refresh)
+            assertTrue(copied.store.events.none { it.type == SignedOut.TYPE }, "a refresh keeps the session")
+            use(refresh)
+            use(refresh)
+            val ended =
+                copied.store.events
+                    .single { it.type == SignedOut.TYPE }
+                    .decode<SignedOut>()
+            assertEquals(sessionId, ended.sessionId)
         }
 
     @Test
