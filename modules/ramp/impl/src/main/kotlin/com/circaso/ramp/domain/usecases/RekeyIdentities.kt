@@ -1,8 +1,8 @@
 package com.circaso.ramp.domain.usecases
 
+import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycProviders
-import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.PersonClaim
 import com.circaso.ramp.domain.models.RekeyCandidate
@@ -14,7 +14,7 @@ import com.circaso.ramp.domain.ports.IdentityKeys
 import com.circaso.ramp.domain.ports.Transactor
 import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
-import com.circaso.shared.Resource
+import com.circaso.ramp.domain.support.ApprovedDocuments
 import com.circaso.shared.UserId
 import java.time.Clock
 import java.util.UUID
@@ -31,11 +31,13 @@ import java.util.UUID
 class RekeyIdentities(
     private val rows: VerificationRepository,
     private val blocks: BlockRepository,
-    private val providers: KycProviders,
+    providers: KycProviders,
     private val identities: IdentityKeys,
     private val transactor: Transactor,
     private val clock: Clock,
 ) {
+    private val documents = ApprovedDocuments(providers, identities)
+
     suspend operator fun invoke(apply: Boolean): RekeyReport {
         val read = mutableListOf<RekeyCandidate>()
         val withoutNumber = mutableListOf<Subject>()
@@ -130,13 +132,8 @@ class RekeyIdentities(
     }
 
     /** The approved document [row]'s key was made from, or null when the provider doesn't show that very one now. */
-    private suspend fun documentOf(row: Verification) =
-        row.sessionId
-            ?.let { providers.named(row.provider)?.decision(row.environment, it) }
-            ?.let { (it as? Resource.Success)?.data }
-            ?.takeIf { it.status == KycStatus.APPROVED && it.subject in setOf(null, row.subject.reference) }
-            ?.document
-            ?.takeIf { identities.of(it) == row.identityKey }
+    private suspend fun documentOf(row: Verification): KycDocument? =
+        (documents.of(row) as? ApprovedDocuments.Read.Found)?.document
 
     private companion object {
         const val PAGE = 100

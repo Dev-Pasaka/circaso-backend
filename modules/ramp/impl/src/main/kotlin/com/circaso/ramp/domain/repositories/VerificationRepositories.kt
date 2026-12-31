@@ -48,7 +48,8 @@ interface VerificationRepository {
      * environment): the unique indexes let one identity verify one subject of each kind, so a second account of the
      * same document, or the same person, loses the claim and nothing is written. When two claim it at the very same
      * moment the loser gets `IdentityClaimLost`, which ends its transaction. Clears the session's link and stamps
-     * `verified_at`.
+     * `verified_at`. Keys the subject already holds are replaced only by the same person's
+     * ([Verification.mayBecome]); anything else is [VerifiedOutcome.IdentityChanged] and nothing is written.
      */
     suspend fun verify(
         subject: Subject,
@@ -67,7 +68,8 @@ interface VerificationRepository {
 
     /**
      * Holds an approved row for staff under the same guard (`IN_REVIEW`, `identity_unconfirmed`), claiming
-     * [identityKey] as [verify] does, so that barring the subject bars their document.
+     * [identityKey] as [verify] does, so that barring the subject bars their document. A subject that already holds
+     * an identity key keeps it: this document can't show it is the same person's.
      */
     suspend fun hold(
         subject: Subject,
@@ -90,7 +92,10 @@ interface VerificationRepository {
         personKey: String,
     ): Verification?
 
-    /** Gives [row] its person key while it still holds the same identity key and has none. */
+    /**
+     * Gives [row] its person key while it still holds the same identity key and has none. A claim lost to another
+     * account at the same moment is `IdentityClaimLost`, as in [verify].
+     */
     suspend fun claimPerson(row: Verification, personKey: String): PersonClaim
 
     /** Notes that the provider was asked about the row's session just now. */

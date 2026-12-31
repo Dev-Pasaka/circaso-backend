@@ -42,10 +42,9 @@ data class OrderUpdatedFrame(
  *
  * [status]: `NONE` | `PENDING` | `IN_REVIEW` | `VERIFIED` | `DECLINED` | `EXPIRED`. [reason] is a code the app words
  * (`document`, `document_expired`, `document_unreadable`, `liveness`, `face_match`, `not_approved`, `declined`,
- * `identity_in_use`, `blocked`, `identity_unconfirmed`, `session_expired`, `resubmission_requested`), never the
- * provider's text. Pushed when
- * it is `VERIFIED` ("You're verified. You can add money now."), `DECLINED`, asked to be redone, or expired with the
- * document. Sent, never pushed, when [submitted] flips.
+ * `identity_in_use`, `blocked`, `identity_unconfirmed`, `identity_changed`, `session_expired`,
+ * `resubmission_requested`), never the provider's text. Pushed when it is `VERIFIED` ("You're
+ * verified. You can add money now."), `DECLINED`, asked to be redone, or expired with the document. Sent, never pushed, when [submitted] flips.
  */
 @Serializable
 data class KycUpdatedFrame(

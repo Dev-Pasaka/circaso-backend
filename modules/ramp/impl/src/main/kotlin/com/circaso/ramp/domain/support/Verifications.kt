@@ -66,6 +66,11 @@ import java.time.Instant
  * the same kind refuses this one (`identity_in_use`). In the sandbox no key is kept at all: its checks read the same
  * sample document for everybody, so a key there would make every tester the same person.
  *
+ * **An account keeps the person it was verified as.** Verifying again (an expired document) replaces the keys only
+ * when it is the same person; otherwise the account is held for staff (`identity_changed`) with the keys it had, so
+ * whoever holds an unlocked phone can't make somebody's account their own. An account from before the person key is
+ * given it from its old approval as the new check starts ([keepPerson]), so its owner may change document too.
+ *
  * **The verified badge** (2026-11-24). Every move of a user's **live** row writes `ramp.UserVerificationChanged`
  * ([announcement]), which identity keeps as the account's verification and users shows as the badge. A move's event
  * is written in the move's own transaction; an approval's right after it commits, since the identity claim's unique
@@ -85,6 +90,8 @@ class Verifications(
     private val bus: EventBus,
     private val clock: Clock,
 ) : KycGate {
+    private val documents = ApprovedDocuments(providers, identities)
+
     /** How asking the provider about a session went. */
     enum class Asked {
         /** The provider answered, and what it said was applied. */
@@ -168,6 +175,7 @@ class Verifications(
         if (!startsAgain || row?.reason?.canRetry == false) return Resource.success(before)
         if (!before.canStart) return Resource.error(RampError.KycAttemptsExceeded(secondsUntil(before.retryAt, now)))
 
+        row?.let { keepPerson(it) }
         val session =
             when (val opened = open(subject, current, callbackUrl)) {
                 is Resource.Error -> return opened
@@ -226,6 +234,23 @@ class Verifications(
         val sessionId = row.sessionId ?: return row
         val expired = VerificationChange(VerificationStatus.EXPIRED, VerificationReason.SESSION_EXPIRED)
         return moved(row, sessionId, expired, clock.instant())
+    }
+
+    /**
+     * Learns who [row]'s account was verified as while its approved session is still the row's: the new session
+     * replaces it, and with it the only way to tell the same person's other document from a stranger's. When it
+     * can't be read nothing changes here, and another document than the one kept goes to staff.
+     */
+    private suspend fun keepPerson(row: Verification) {
+        val isOlder = row.identityKey != null && row.personKey == null && row.approvedSessionId != null
+        if (row.environment != KycEnvironment.LIVE || !isOlder) return
+        val document = (documents.of(row) as? ApprovedDocuments.Read.Found)?.document ?: return
+        val personKey = identities.ofPerson(document) ?: return
+        try {
+            rows.claimPerson(row, personKey)
+        } catch (_: IdentityClaimLost) {
+            // Another account of the same person claimed it first: the approval will find it in use.
+        }
     }
 
     private suspend fun open(
@@ -402,8 +427,10 @@ class Verifications(
             is Settled.Moved -> {
                 val isVerified = settled.row.status == VerificationStatus.VERIFIED
                 if (isVerified) announceAfter(settled.row) else settled.event?.let { bus.publish(it) }
-                if (settled.row.reason == VerificationReason.IDENTITY_UNCONFIRMED) {
-                    alerts.stuck("kyc.identity", "no_id_number")
+                when (settled.row.reason) {
+                    VerificationReason.IDENTITY_UNCONFIRMED -> alerts.stuck("kyc.identity", "no_id_number")
+                    VerificationReason.IDENTITY_CHANGED -> alerts.stuck("kyc.identity", "identity_changed")
+                    else -> Unit
                 }
                 settled.row.also { tell(it) }
             }
@@ -432,7 +459,8 @@ class Verifications(
      * A live approval, inside its transaction. A barred identity is refused. Without a [personKey] nothing says who
      * the person is across documents, so a barred one couldn't be told from anybody else: they wait for staff, their
      * document's key kept so that barring them bars it. Somebody barred while their check was open is verified as
-     * they would have been, and every key they turn out to have is barred with them.
+     * they would have been, and every key they turn out to have is barred with them. An account that holds another
+     * person's keys keeps them and waits for staff.
      */
     private suspend fun settle(
         row: Verification,
@@ -449,9 +477,18 @@ class Verifications(
             } else {
                 rows.verify(row.subject, row.environment, sessionId, identityKey, personKey, now)
             }
+        if (outcome != VerifiedOutcome.IdentityInUse) {
+            row.subject.userId
+                ?.let { blocks.ofUser(it) }
+                ?.let { bar(keys, it, now) }
+        }
         return when (outcome) {
             VerifiedOutcome.AlreadyThere -> {
                 Settled.Unchanged
+            }
+
+            VerifiedOutcome.IdentityChanged -> {
+                review(row, sessionId, now)
             }
 
             VerifiedOutcome.IdentityInUse -> {
@@ -459,14 +496,22 @@ class Verifications(
             }
 
             is VerifiedOutcome.Moved -> {
-                row.subject.userId
-                    ?.let { blocks.ofUser(it) }
-                    ?.let { bar(keys, it, now) }
                 val isHeld = outcome.verification.status != VerificationStatus.VERIFIED
                 val event = if (isHeld) announcement(outcome.verification)?.also { outbox.write(it) } else null
                 Settled.Moved(outcome.verification, event)
             }
         }
+    }
+
+    /** Holds the account for staff with the keys it had: the approval was somebody else's, or can't be told apart. */
+    private suspend fun review(
+        row: Verification,
+        sessionId: String,
+        now: Instant,
+    ): Settled {
+        val changed = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_CHANGED)
+        val moved = rows.move(row.subject, row.environment, sessionId, changed, now) ?: return Settled.Unchanged
+        return Settled.Moved(moved, announcement(moved)?.also { outbox.write(it) })
     }
 
     /**

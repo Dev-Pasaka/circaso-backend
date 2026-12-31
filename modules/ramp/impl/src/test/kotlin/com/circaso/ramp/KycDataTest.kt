@@ -349,6 +349,77 @@ class KycDataTest {
             assertEquals("person-1", rows.find(amina.subject, KycEnvironment.LIVE)!!.personKey)
         }
 
+    /** [subject] verified, and then started again on a new session. */
+    private suspend fun verifiedAgain(
+        subject: Subject,
+        identityKey: String,
+        personKey: String?,
+    ): Verification {
+        val first = started(subject)
+        rows.verify(subject, first.environment, first.sessionId!!, identityKey, personKey, now)
+        return started(subject)
+    }
+
+    @Test
+    fun `an account keeps the keys it holds unless the same person verifies it again`() =
+        runBlocking<Unit> {
+            suspend fun again(
+                row: Verification,
+                document: String,
+                person: String?,
+            ) = rows.verify(row.subject, row.environment, row.sessionId!!, document, person, now)
+
+            suspend fun keys(row: Verification) =
+                rows.find(row.subject, KycEnvironment.LIVE)!!.let { it.identityKey to it.personKey }
+
+            val amina = verifiedAgain(user(), "card-1", "person-1")
+            assertEquals(VerifiedOutcome.IdentityChanged, again(amina, "card-2", "person-2"))
+            assertEquals(VerifiedOutcome.IdentityChanged, again(amina, "card-1", "person-2"))
+            assertEquals("card-1" to "person-1", keys(amina))
+            assertEquals(VerificationStatus.PENDING, rows.find(amina.subject, KycEnvironment.LIVE)!!.status)
+            assertIs<VerifiedOutcome.Moved>(again(amina, "passport-1", "person-1"))
+            assertEquals("passport-1" to "person-1", keys(amina))
+            assertEquals(VerifiedOutcome.AlreadyThere, again(amina, "card-2", "person-2"), "verified already")
+
+            val older = verifiedAgain(user(), "card-3", null)
+            assertEquals(VerifiedOutcome.IdentityChanged, again(older, "card-4", "person-3"))
+            assertIs<VerifiedOutcome.Moved>(again(older, "card-3", "person-3"))
+            assertEquals("card-3" to "person-3", keys(older))
+        }
+
+    @Test
+    fun `holding an account keeps the document it was verified with, and takes one where it has none`() =
+        runBlocking<Unit> {
+            val amina = verifiedAgain(user(), "card-1", "person-1")
+            rows.hold(amina.subject, amina.environment, amina.sessionId!!, "unnumbered", now)
+            val held = rows.find(amina.subject, KycEnvironment.LIVE)!!
+            assertEquals("card-1" to "person-1", held.identityKey to held.personKey)
+            assertEquals(VerificationReason.IDENTITY_UNCONFIRMED, held.reason)
+
+            val bob = started(user())
+            rows.hold(bob.subject, bob.environment, bob.sessionId!!, "unnumbered", now)
+            assertEquals("unnumbered", rows.find(bob.subject, KycEnvironment.LIVE)!!.identityKey)
+        }
+
+    @Test
+    fun `two people approved on one account at the same moment - the first is kept, never replaced`() =
+        runBlocking<Unit> {
+            repeat(20) { turn ->
+                val row = started(user())
+                val outcomes =
+                    List(6) { index ->
+                        async(Dispatchers.Default) {
+                            val person = "person-$turn-$index"
+                            rows.verify(row.subject, row.environment, row.sessionId!!, "card-$person", person, now)
+                        }
+                    }.awaitAll()
+
+                val winner = outcomes.filterIsInstance<VerifiedOutcome.Moved>().single().verification
+                val kept = rows.find(row.subject, KycEnvironment.LIVE)!!
+                assertEquals(winner.identityKeys, kept.identityKeys)
+            }
+        }
+
     @Test
     fun `an older row is given its person key once, and only while it is still the row that was read`() =
         runBlocking<Unit> {

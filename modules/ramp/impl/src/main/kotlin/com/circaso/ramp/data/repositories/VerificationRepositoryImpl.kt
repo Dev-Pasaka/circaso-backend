@@ -23,6 +23,7 @@ import com.circaso.shared.UserId
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
+import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -36,6 +37,8 @@ import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
+import org.jetbrains.exposed.v1.core.stringParam
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.deleteReturning
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
@@ -139,16 +142,14 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         identityKey: String?,
         personKey: String?,
         at: Instant,
-    ): VerifiedOutcome =
-        claim(
-            subject,
-            environment,
-            sessionId,
-            identityKey,
-            personKey,
-            VerificationChange(VerificationStatus.VERIFIED),
-            at,
-        )
+    ): VerifiedOutcome {
+        val verified = VerificationChange(VerificationStatus.VERIFIED)
+        val mayBecome = mayBecome(identityKey, personKey)
+        return claim(subject, environment, sessionId, identityKey, personKey, verified, at, mayBecome) {
+            if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
+            if (personKey != null) it[VerificationsTable.personKey] = personKey
+        }
+    }
 
     override suspend fun hold(
         subject: Subject,
@@ -158,13 +159,17 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         at: Instant,
     ): VerifiedOutcome {
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
-        return claim(subject, environment, sessionId, identityKey, null, held, at)
+        return claim(subject, environment, sessionId, identityKey, null, held, at, Op.TRUE) {
+            it[VerificationsTable.identityKey] = Coalesce(VerificationsTable.identityKey, stringParam(identityKey))
+        }
     }
 
     /**
-     * Moves the row to [change] and claims its keys. A key another subject of the kind holds is looked for first,
-     * because a unique violation would end the transaction this may be part of; the indexes stay the guarantee when
-     * two claims race (`verifications_identity_key`, `verifications_person_key`).
+     * Moves the row to [change] and claims its keys with [write], where [mayBecome] lets it: that is part of the
+     * update itself, so no approval that runs beside this one can slip another person's keys in between. A key
+     * another subject of the kind holds is looked for first, because a unique violation would end the transaction
+     * this may be part of; the indexes stay the guarantee when two claims race (`verifications_identity_key`,
+     * `verifications_person_key`).
      */
     private suspend fun claim(
         subject: Subject,
@@ -174,19 +179,21 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         personKey: String?,
         change: VerificationChange,
         at: Instant,
+        mayBecome: Op<Boolean>,
+        write: (UpdateBuilder<*>) -> Unit,
     ): VerifiedOutcome =
         try {
             database.tx("verifications.claim") {
                 if (isTaken(subject, environment, identityKey, personKey)) {
                     VerifiedOutcome.IdentityInUse
                 } else {
+                    val current = onSession(subject, environment, sessionId)
                     VerificationsTable
-                        .updateReturning(where = { onSession(subject, environment, sessionId) and isNot(change) }) {
+                        .updateReturning(where = { current and isNot(change) and mayBecome }) {
                             it[status] = change.status.name
                             it[reason] = change.reason?.code
                             it[submitted] = false
-                            if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
-                            if (personKey != null) it[VerificationsTable.personKey] = personKey
+                            write(it)
                             it[checkedAt] = at
                             it[updatedAt] = at
                             if (change.status == VerificationStatus.VERIFIED) {
@@ -198,12 +205,36 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                         }.map { it.toVerification() }
                         .singleOrNull()
                         ?.let { VerifiedOutcome.Moved(it) }
-                        ?: VerifiedOutcome.AlreadyThere
+                        ?: refusedBy(one { current }, identityKey, personKey, change)
                 }
             }
         } catch (e: DatabaseException) {
             throw if (e.isUniqueViolation) IdentityClaimLost(e) else e
         }
+
+    /** Why a claim moved nothing: the row (null: another session's now) is there already, or is somebody else's. */
+    private fun refusedBy(
+        row: Verification?,
+        identityKey: String?,
+        personKey: String?,
+        change: VerificationChange,
+    ): VerifiedOutcome {
+        val isVerifying = change.status == VerificationStatus.VERIFIED && row?.status != VerificationStatus.VERIFIED
+        val isAnother = isVerifying && row != null && !row.mayBecome(identityKey, personKey)
+        return if (isAnother) VerifiedOutcome.IdentityChanged else VerifiedOutcome.AlreadyThere
+    }
+
+    /** [Verification.mayBecome], decided by the database on the row as it is when it is written. */
+    private fun mayBecome(identityKey: String?, personKey: String?): Op<Boolean> {
+        val heldDocument = VerificationsTable.identityKey
+        val heldPerson = VerificationsTable.personKey
+        val sameDocument = heldDocument.isNull() or (heldDocument eq identityKey)
+        return when {
+            identityKey == null && personKey == null -> Op.TRUE
+            personKey == null -> sameDocument
+            else -> (heldPerson eq personKey) or (heldPerson.isNull() and sameDocument)
+        }
+    }
 
     private suspend fun isTaken(
         subject: Subject,
@@ -279,18 +310,22 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         }
 
     override suspend fun claimPerson(row: Verification, personKey: String): PersonClaim =
-        database.tx("verifications.claim-person") {
-            if (isTaken(row.subject, row.environment, null, personKey)) {
-                PersonClaim.TAKEN
-            } else {
-                val claimed =
-                    VerificationsTable.update({
-                        row(row.subject, row.environment) and
-                            (VerificationsTable.identityKey eq row.identityKey) and
-                            VerificationsTable.personKey.isNull()
-                    }) { it[VerificationsTable.personKey] = personKey }
-                if (claimed > 0) PersonClaim.CLAIMED else PersonClaim.CHANGED
+        try {
+            database.tx("verifications.claim-person") {
+                if (isTaken(row.subject, row.environment, null, personKey)) {
+                    PersonClaim.TAKEN
+                } else {
+                    val claimed =
+                        VerificationsTable.update({
+                            row(row.subject, row.environment) and
+                                (VerificationsTable.identityKey eq row.identityKey) and
+                                VerificationsTable.personKey.isNull()
+                        }) { it[VerificationsTable.personKey] = personKey }
+                    if (claimed > 0) PersonClaim.CLAIMED else PersonClaim.CHANGED
+                }
             }
+        } catch (e: DatabaseException) {
+            throw if (e.isUniqueViolation) IdentityClaimLost(e) else e
         }
 
     override suspend fun touch(

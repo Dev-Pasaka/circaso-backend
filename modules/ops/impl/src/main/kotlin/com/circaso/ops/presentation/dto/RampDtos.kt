@@ -9,9 +9,9 @@ data class RampMerchantWalletDto(val network: String, val blockchain: String, va
  * An identity verification in one provider environment (`environment`: SANDBOX | LIVE; a network's settings name the
  * one it trusts). `status`: PENDING | IN_REVIEW | VERIFIED | DECLINED | EXPIRED. `reason` is the ramp's own code
  * (`document`, `document_expired`, `document_unreadable`, `liveness`, `face_match`, `not_approved`, `declined`,
- * `identity_in_use`, `blocked`, `identity_unconfirmed`, `session_expired`, `resubmission_requested`). `hasIdentity`
- * says an identity key is
- * held (a live approval); no document, name or key is ever shown.
+ * `identity_in_use`, `blocked`, `identity_unconfirmed`, `identity_changed`, `session_expired`,
+ * `resubmission_requested`). `hasIdentity` says an identity key is held (a live approval); no document,
+ * name or key is ever shown.
  */
 @Serializable
 data class RampVerificationDto(

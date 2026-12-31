@@ -1417,6 +1417,7 @@ class MemoryVerifications : VerificationRepository {
                     it.subject != subject
             }
         if (taken) return VerifiedOutcome.IdentityInUse
+        if (!row.mayBecome(identityKey, personKey)) return VerifiedOutcome.IdentityChanged
         val verified =
             row.copy(
                 status = VerificationStatus.VERIFIED,
@@ -1505,7 +1506,7 @@ class MemoryVerifications : VerificationRepository {
         if (taken) return VerifiedOutcome.IdentityInUse
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
         val moved = move(subject, environment, sessionId, held, at) ?: return VerifiedOutcome.AlreadyThere
-        val kept = moved.copy(identityKey = identityKey, personKey = row.personKey)
+        val kept = moved.copy(identityKey = row.identityKey ?: identityKey)
         rows[subject to environment] = kept
         return VerifiedOutcome.Moved(kept)
     }

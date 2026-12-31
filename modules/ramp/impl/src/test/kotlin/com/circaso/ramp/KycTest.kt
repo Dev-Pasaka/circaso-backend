@@ -949,6 +949,127 @@ class KycTest {
             }
         }
 
+    // An account keeps the person it was verified as (recovery checks, 2026-12-31)
+
+    private val stranger = KycDocument("KEN", "Identity Card", "200000066", "10000032")
+
+    private fun liveRow(userId: UserId = amina) = row(userId, KycEnvironment.LIVE)!!
+
+    /** Didit says the approved document has passed its own date, so the account may be verified again. */
+    private suspend fun documentExpires(document: KycDocument? = null) {
+        ramp.didit.set(session(), KycStatus.DOCUMENT_EXPIRED, document)
+        ramp.webhook(session(), KycEnvironment.LIVE)
+        assertTrue(status().verification.canStart)
+    }
+
+    @Test
+    fun `verifying an account again as somebody else goes to review, and the owner's keys stay`() =
+        runTest {
+            live()
+            approve(amina, card)
+            val owner = liveRow().identityKeys
+            documentExpires()
+
+            approve(amina, stranger)
+
+            val held = status().verification
+            assertEquals(KycState.IN_REVIEW to "identity_changed", held.state to held.reason?.code)
+            assertFalse(held.canStart || held.isVerified)
+            assertEquals(owner, liveRow().identityKeys)
+            assertTrue("identity_changed" in ramp.alerts.stuck)
+
+            ramp.webhook(session(), KycEnvironment.LIVE)
+            ramp.clock.advance(3_600)
+            ramp.sweepVerifications()
+            assertEquals(owner, liveRow().identityKeys, "said again, still held")
+            assertEquals(1, ramp.alerts.stuck.count { it == "identity_changed" })
+        }
+
+    @Test
+    fun `the same person verifies again with another document, as before`() =
+        runTest {
+            live()
+            approve(amina, card)
+            val person = liveRow().personKey
+            for (document in listOf(passport, newCard)) {
+                documentExpires()
+                approve(amina, document)
+                assertEquals(KycState.VERIFIED, status().verification.state)
+                assertEquals(listOf(ramp.identities.of(document), person), liveRow().identityKeys)
+            }
+        }
+
+    @Test
+    fun `an account from before the person key verifies again with the same document and gets its person key`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            documentExpires()
+
+            approve(amina, card)
+
+            assertEquals(KycState.VERIFIED, status().verification.state)
+            assertEquals(ramp.identities.ofPerson(card), liveRow().personKey)
+        }
+
+    @Test
+    fun `an account from before the person key may change document while the old approval can still be read`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            documentExpires(card)
+
+            approve(amina, passport)
+
+            assertEquals(KycState.VERIFIED, status().verification.state)
+            assertEquals(ramp.identities.ofPerson(card), liveRow().personKey)
+        }
+
+    @Test
+    fun `when the old approval can't be read, a changed document on such an account is for staff`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            documentExpires()
+
+            approve(amina, passport)
+
+            assertEquals("identity_changed", status().verification.reason?.code)
+            assertEquals(listOf(ramp.identities.of(card)), liveRow().identityKeys)
+        }
+
+    @Test
+    fun `a document without an ID number never replaces the one an account was verified with`() =
+        runTest {
+            live()
+            approve(amina, card)
+            val owner = liveRow().identityKeys
+            documentExpires()
+
+            approve(amina, KycDocument("UGA", "Passport", "ZZ0000009", null))
+
+            assertEquals("identity_unconfirmed", status().verification.reason?.code)
+            assertEquals(owner, liveRow().identityKeys)
+        }
+
+    @Test
+    fun `barring an account under review bars whoever tried to take it over as well`() =
+        runTest {
+            live()
+            approve(amina, card)
+            documentExpires()
+            approve(amina, stranger)
+            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            ramp.webhook(session(), KycEnvironment.LIVE)
+
+            val again = ramp.user("+254700000021")
+            approve(again, stranger)
+            assertEquals("blocked", status(again).verification.reason?.code)
+        }
+
     @Test
     fun `the person key is the same on every document and never falls back to the document's number`() {
         val keys = HmacIdentityKeys { EnvelopeVault.masterKey(MASTER_KEY) }

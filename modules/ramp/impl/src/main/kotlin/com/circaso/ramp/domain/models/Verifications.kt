@@ -83,6 +83,9 @@ enum class VerificationReason(val code: String, val canRetry: Boolean = true) {
     /** Approved, but the document gives no national ID number to know the person by: held for staff. */
     IDENTITY_UNCONFIRMED("identity_unconfirmed", canRetry = false),
 
+    /** Approved, but as somebody else than the account was verified as, or nothing says who that was: for staff. */
+    IDENTITY_CHANGED("identity_changed", canRetry = false),
+
     /** The check wasn't finished in time. */
     SESSION_EXPIRED("session_expired"),
 
@@ -132,6 +135,29 @@ data class Verification(
     /** Every key this verification is known by: a block on any of them bars it. */
     val identityKeys: List<String> get() = listOfNotNull(identityKey, personKey)
 
+    /**
+     * The session this account was last approved in, while nothing has replaced it or taken it back: the one a face or
+     * a document may be compared with. An approval whose document has since expired still counts.
+     */
+    val approvedSessionId: String?
+        get() {
+            val hasExpired = status == VerificationStatus.EXPIRED && reason == VerificationReason.DOCUMENT_EXPIRED
+            val stands = verifiedAt != null && (status == VerificationStatus.VERIFIED || hasExpired)
+            return sessionId.takeIf { stands }
+        }
+
+    /**
+     * Whether an approval that gives these keys may write them here: nothing was kept yet, or they are the same
+     * person's. Without a person key on the row only the same document says so.
+     */
+    fun mayBecome(identityKey: String?, personKey: String?): Boolean =
+        when {
+            identityKey == null && personKey == null -> true
+            this.personKey != null && personKey != null -> this.personKey == personKey
+            this.identityKey != null -> this.identityKey == identityKey
+            else -> true
+        }
+
     /** How many sessions were started on [day]. */
     fun attemptsOn(day: LocalDate): Int = if (attemptDay == day) attemptsOnDay else 0
 
@@ -172,6 +198,12 @@ sealed interface VerifiedOutcome {
 
     /** Already verified, or the row names another session now: nothing to do and nobody to tell. */
     data object AlreadyThere : VerifiedOutcome
+
+    /**
+     * The account holds another person's keys, or a document nobody can say is the same person's: nothing was
+     * written, and staff decide.
+     */
+    data object IdentityChanged : VerifiedOutcome
 
     /** The identity already verified another subject of the same kind: one identity, one account. */
     data object IdentityInUse : VerifiedOutcome

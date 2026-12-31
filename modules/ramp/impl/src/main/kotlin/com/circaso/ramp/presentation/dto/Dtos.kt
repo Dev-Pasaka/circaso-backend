@@ -122,8 +122,7 @@ data class LimitsDto(
  *   `canStart` is false and R0 hands out no `session`.
  * - `reason`: a code to word, never the provider's text: `document`, `document_expired`, `document_unreadable`,
  *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `identity_unconfirmed`,
- *   `session_expired`,
- *   `resubmission_requested`.
+ *   `identity_changed`, `session_expired`, `resubmission_requested`.
  */
 @Serializable
 data class VerificationDto(
