@@ -32,6 +32,7 @@ class LogLevelsTest {
             "LOG_LEVEL_INTEGRATIONS",
             "LOG_LEVEL_CIRCLE",
             "LOG_LEVEL_EXCHANGERATE",
+            "LOG_LEVEL_FONBNK",
             "LOG_LEVEL_EVENTS",
             "LOG_LEVEL_SCHEDULER",
             "LOG_LEVEL_DATABASE",
@@ -159,6 +160,16 @@ class LogLevelsTest {
 
         configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL_INTEGRATIONS" to "ERROR", "LOG_LEVEL_EXCHANGERATE" to "DEBUG")
         assertEquals(Level.DEBUG, levelOf("com.circaso.integrations.impl.exchangerate.OpenErApiRates"))
+        assertEquals(Level.ERROR, levelOf("com.circaso.integrations.impl.circle.CircleCustody"))
+    }
+
+    @Test
+    fun `LOG_LEVEL_FONBNK moves the payment partner alone and otherwise follows LOG_LEVEL_INTEGRATIONS`() {
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL_INTEGRATIONS" to "ERROR")
+        assertEquals(Level.ERROR, levelOf("com.circaso.integrations.impl.fonbnk.FonbnkPartner"))
+
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL_INTEGRATIONS" to "ERROR", "LOG_LEVEL_FONBNK" to "DEBUG")
+        assertEquals(Level.DEBUG, levelOf("com.circaso.integrations.impl.fonbnk.FonbnkPartner"))
         assertEquals(Level.ERROR, levelOf("com.circaso.integrations.impl.circle.CircleCustody"))
     }
 

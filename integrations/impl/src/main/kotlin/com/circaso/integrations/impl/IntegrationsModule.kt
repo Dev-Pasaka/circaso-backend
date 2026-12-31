@@ -31,6 +31,9 @@ import com.circaso.integrations.api.LiveTranscription
 import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.MobileCollections
 import com.circaso.integrations.api.NoVendorVerification
+import com.circaso.integrations.api.PaymentPartner
+import com.circaso.integrations.api.PaymentPartnerNotifications
+import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PhoneVerificationGateway
 import com.circaso.integrations.api.ProviderFees
 import com.circaso.integrations.api.PushGateway
@@ -102,6 +105,10 @@ import com.circaso.integrations.impl.didit.DiditWebhook
 import com.circaso.integrations.impl.exchangerate.OpenErApiRates
 import com.circaso.integrations.impl.fcm.FcmPush
 import com.circaso.integrations.impl.fcm.ServiceAccount
+import com.circaso.integrations.impl.fonbnk.FonbnkClient
+import com.circaso.integrations.impl.fonbnk.FonbnkPartner
+import com.circaso.integrations.impl.fonbnk.FonbnkSigner
+import com.circaso.integrations.impl.fonbnk.FonbnkWebhook
 import com.circaso.integrations.impl.googlemaps.GoogleStaticMaps
 import com.circaso.integrations.impl.payhero.PayHeroCollections
 import com.circaso.integrations.impl.payhero.PayHeroFees
@@ -424,6 +431,19 @@ fun integrationsModule(config: Config, secrets: Secrets) =
                     }.toMap()
             DiditWebhook(secrets = webhookSecrets, notifications = { getOrNull<KycNotifications>() })
         }
+        // Payment partners: companies that take a person's USDC and pay shillings out. Which are used, and in what order,
+        // is a setting staff change, so every one is bound at once. Without its keys a partner is unavailable and the
+        // server starts all the same.
+        single<PaymentPartners> {
+            OfferedPartners(mapOf(FonbnkPartner.NAME to FonbnkPartner(fonbnkClient(secrets, get()))))
+        }
+        // Fonbnk's callback is always served; with no secret it refuses everything.
+        single<WebhookVendor>(named("fonbnk.webhook")) {
+            FonbnkWebhook(
+                secret = fonbnkSecret(secrets, "webhook-secret"),
+                notifications = { getOrNull<PaymentPartnerNotifications>() },
+            )
+        }
         // The wallet's fiat balance (decision 2026-10-28). The open endpoint needs no key; its table is kept in Redis
         // under `fx:` so every node shares one fetch a day.
         single<ExchangeRates> {
@@ -666,6 +686,28 @@ class OfferedKyc(
 
     override fun named(name: String): KycProvider? = real[name] ?: local[name]
 }
+
+/** The payment partners a server offers ([PaymentPartners]), by name. Tests build one with a partner of their own. */
+class OfferedPartners(private val partners: Map<String, PaymentPartner>) : PaymentPartners {
+    override val names: List<String> = partners.keys.toList()
+
+    override fun named(name: String): PaymentPartner? = partners[name]
+}
+
+/** Null, and so unavailable, without `FONBNK_CLIENT_ID` and a `FONBNK_API_SECRET` that can be read. */
+private fun fonbnkClient(secrets: Secrets, clients: HttpClients): FonbnkClient? {
+    val clientId = fonbnkSecret(secrets, "client-id") ?: return null
+    val apiSecret = fonbnkSecret(secrets, "api-secret") ?: return null
+    val signer = FonbnkSigner.of(apiSecret)
+    if (signer == null) {
+        LoggerFactory.getLogger(FonbnkPartner::class.java).warn("fonbnk unavailable: its API secret isn't base64")
+        return null
+    }
+    return FonbnkClient.of(clients, clientId, signer)
+}
+
+private fun fonbnkSecret(secrets: Secrets, what: String): String? =
+    secrets.get("fonbnk.$what")?.trim()?.takeIf { it.isNotEmpty() }
 
 /**
  * A Didit secret, named per Didit environment (decision 2026-11-22): `DIDIT_SANDBOX_API_KEY`,

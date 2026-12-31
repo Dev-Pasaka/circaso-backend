@@ -71,6 +71,7 @@ circaso-backend/
 │     ├─ circle/                 user-controlled (StablecoinCustody) and developer-controlled (TreasuryCustody: fee wallets, ramp merchant float)
 │     ├─ payhero/                M-Pesa collections and payouts (MobileCollections; ramp, draft)
 │     ├─ didit/                  KYC (KycProvider, the signed webhook; built 2026-11-22)
+│     ├─ fonbnk/                 payment partner: USDC out to M-Pesa (PaymentPartner, the signed webhook)
 │     ├─ exchangerate/           open.er-api.com (ExchangeRates)
 │     ├─ coingecko/              api.coingecko.com (CryptoPrices, CryptoMarkets)
 │     ├─ tavily/                 Tavily search API (WebSearch, Asha)
