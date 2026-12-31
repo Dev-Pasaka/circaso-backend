@@ -19,8 +19,10 @@ import com.circaso.ramp.domain.ports.RampOutbox
 import com.circaso.ramp.domain.ports.Transactor
 import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.shared.EventBus
@@ -99,15 +101,18 @@ class StartMerchantKyc(
  * The provider's webhook rang for [sessionId] in [environment]. It carries no decision we trust: a session the ramp
  * never started is ignored, and so is one whose row belongs to the other environment (a delivery signed with one
  * environment's secret can't speak for the other). For one that is ours the provider itself is asked. When it can't
- * be reached the answer is an error, so the provider delivers again.
+ * be reached the answer is an error, so the provider delivers again. A recovery check's session is told apart from a
+ * verification's by which table knows it, and only ever answers its own case.
  */
 class HandleKycNotification(
     private val rows: VerificationRepository,
     private val verifications: Verifications,
     private val alerts: RampAlerts,
+    private val recoveries: RecoveryCheckRepository,
+    private val recoveryBook: RecoveryCheckBook,
 ) {
     suspend operator fun invoke(environment: KycEnvironment, sessionId: String): Resource<Unit> {
-        val row = rows.bySession(sessionId) ?: return Resource.success(Unit)
+        val row = rows.bySession(sessionId) ?: return recovery(environment, sessionId)
         if (row.environment != environment) {
             alerts.stuck("kyc.webhook", "wrong_environment")
             return Resource.success(Unit)
@@ -115,6 +120,16 @@ class HandleKycNotification(
         val refreshed = verifications.refresh(row)
         val isDown = refreshed.asked == Verifications.Asked.DOWN
         return if (isDown) Resource.error(RampError.KycUnavailable) else Resource.success(Unit)
+    }
+
+    private suspend fun recovery(environment: KycEnvironment, sessionId: String): Resource<Unit> {
+        val check = recoveries.bySession(sessionId) ?: return Resource.success(Unit)
+        if (environment != RecoveryCheckBook.LIVE) {
+            alerts.stuck("kyc.webhook", "wrong_environment")
+            return Resource.success(Unit)
+        }
+        val isAnswered = recoveryBook.refresh(check).isAnswered
+        return if (isAnswered) Resource.success(Unit) else Resource.error(RampError.KycUnavailable)
     }
 }
 

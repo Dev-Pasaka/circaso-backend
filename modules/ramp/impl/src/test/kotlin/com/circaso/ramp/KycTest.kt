@@ -1534,6 +1534,7 @@ class KycTest {
             val mainnet = server.of(Network.MAINNET)
             assertEquals(DIDIT to KycEnvironment.LIVE, mainnet.kycProvider to mainnet.kycEnvironment)
             assertEquals("" to "", mainnet.kycWorkflowUser to mainnet.kycWorkflowMerchant)
+            assertEquals(listOf("", ""), listOf(testnet, mainnet).map { it.kycWorkflowRecovery })
             assertTrue(mainnet.kycRequired)
 
             val local = FakeKycProviders(mapOf(DIDIT to ramp.didit, "log" to InstantKycProvider()))
@@ -1556,6 +1557,7 @@ class KycTest {
             assertEquals("kycProvider", field { it.copy(kycProvider = "log") }, "not offered on a server")
             assertEquals("kycWorkflowUser", field { it.copy(kycWorkflowUser = "not an id") })
             assertEquals("kycWorkflowMerchant", field { it.copy(kycWorkflowMerchant = "x") })
+            assertEquals("kycWorkflowRecovery", field { it.copy(kycWorkflowRecovery = "not an id") })
             assertEquals("merchantPortalUrl", field { it.copy(merchantPortalUrl = "merchants.circaso.com") })
             assertEquals("merchantPortalUrl", field { it.copy(merchantPortalUrl = "https://merchants.circaso.com/") })
             assertEquals("kycAttemptsPerDay", field { it.copy(kycAttemptsPerDay = 0) })

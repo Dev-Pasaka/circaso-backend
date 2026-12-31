@@ -27,6 +27,7 @@ object SettingsTable : Table("ramp.settings") {
     val kycEnvironment = text("kyc_environment")
     val kycWorkflowUser = text("kyc_workflow_user")
     val kycWorkflowMerchant = text("kyc_workflow_merchant")
+    val kycWorkflowRecovery = text("kyc_workflow_recovery").default("")
     val merchantPortalUrl = text("merchant_portal_url")
     val kycAttemptsPerDay = integer("kyc_attempts_per_day")
     val kycPendingHours = integer("kyc_pending_hours")
@@ -383,6 +384,24 @@ object VerificationsTable : Table("ramp.verifications") {
     val createdAt = timestamp("created_at")
     val updatedAt = timestamp("updated_at")
     override val primaryKey = PrimaryKey(subjectKind, subjectId, environment)
+}
+
+/** One identity check per account-recovery case (V22). Never a verification: it verifies nobody. */
+object RecoveryChecksTable : Table("ramp.recovery_checks") {
+    val caseId = javaUUID("case_id")
+    val accountId = javaUUID("account_id")
+    val answer = text("answer")
+    val reason = text("reason").nullable()
+    val provider = text("provider")
+    val sessionId = text("session_id").nullable()
+    val sessionExpiresAt = timestamp("session_expires_at").nullable()
+    val attempts = integer("attempts")
+    val matchedKey = text("matched_key").nullable()
+    val checkedAt = timestamp("checked_at")
+    val decidedAt = timestamp("decided_at").nullable()
+    val createdAt = timestamp("created_at")
+    val updatedAt = timestamp("updated_at")
+    override val primaryKey = PrimaryKey(caseId)
 }
 
 /** Who is barred from the ramp: a user, or a KYC identity key. Exactly one of the two is set on a row. */

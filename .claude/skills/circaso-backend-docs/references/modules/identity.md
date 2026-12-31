@@ -51,6 +51,15 @@ interface SupportProfiles {
 interface GroupMembership {
     suspend fun isMember(chatId: UUID, userId: UserId): Boolean   // false for a chat that doesn't exist
 }
+
+// Implemented by the ramp, wired in app (account recovery, 2026-12-31; nothing calls it yet). Who an account was
+// verified as is the ramp's, which sits above identity. Rules: ramp.md, "Recovery checks".
+interface RecoveryChecks {
+    suspend fun canBeChecked(account: UserId): Boolean                    // a live identity key is held
+    suspend fun start(caseId: UUID, account: UserId): Resource<RecoveryCheckLink>   // token, url: never stored; ramp.* codes
+    suspend fun result(caseId: UUID): RecoveryCheckResult?                // PENDING | SAME | DIFFERENT | UNSURE | FAILED, reason, flags
+    suspend fun stillMatches(caseId: UUID): Boolean                       // asked again just before the swap; false when unsure
+}
 ```
 
 The contract never hands out a user's phone number, and events carry only `phoneHmac`: HMAC-SHA256 of the E.164 number under the phone-HMAC key in `Secrets`, the same key users uses for waiting contacts. A module can match a number it already holds, but never learns one it doesn't.

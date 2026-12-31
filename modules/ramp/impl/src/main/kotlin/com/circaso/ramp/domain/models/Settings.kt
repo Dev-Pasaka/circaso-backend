@@ -55,6 +55,11 @@ data class RampSettings(
     val kycWorkflowUser: String = "",
     /** The provider's workflow for a merchant ("ID, selfie and AML"); empty means merchants can't be verified yet. */
     val kycWorkflowMerchant: String = "",
+    /**
+     * The provider's workflow for an account-recovery check, used only where [kycEnvironment] is live; empty means
+     * none can be started. It must report people seen before, never decline them: an owner always is one.
+     */
+    val kycWorkflowRecovery: String = "",
     /** The merchant portal's origin: where the provider's hosted page sends a merchant back to. */
     val merchantPortalUrl: String = DEFAULT_MERCHANT_PORTAL_URL,
     /** How many checks one person may start in a day (a declined or expired one may be tried again). */

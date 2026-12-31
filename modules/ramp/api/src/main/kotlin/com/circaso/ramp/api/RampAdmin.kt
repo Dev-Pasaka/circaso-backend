@@ -128,6 +128,8 @@ data class OpsRampSettings(
     val kycWorkflowUser: String? = null,
     /** The provider's workflow for a merchant; empty: merchants can't be verified on this network yet. */
     val kycWorkflowMerchant: String? = null,
+    /** The provider's workflow for an account-recovery check (live only); empty: none can be started. */
+    val kycWorkflowRecovery: String? = null,
     /** The merchant portal's origin: where the provider's hosted page sends a merchant back to. */
     val merchantPortalUrl: String? = null,
     /** How many checks one person may start in a day (1 to 20). */

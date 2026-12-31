@@ -259,6 +259,10 @@ class UpdateSettings(
                 "kycWorkflowMerchant" to "must be a workflow id, or empty"
             }
 
+            !isWorkflowId(s.kycWorkflowRecovery) -> {
+                "kycWorkflowRecovery" to "must be a workflow id, or empty"
+            }
+
             !isOrigin(s.merchantPortalUrl) -> {
                 "merchantPortalUrl" to "must be an origin only (https://merchants.circaso.com)"
             }

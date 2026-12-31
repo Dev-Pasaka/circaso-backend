@@ -64,6 +64,7 @@ import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
 import com.circaso.ramp.domain.support.ProviderBalancesReader
 import com.circaso.ramp.domain.support.PurchaseRouting
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.Releases
 import com.circaso.ramp.domain.support.RoutingSimulator
 import com.circaso.ramp.domain.support.SaleFlow
@@ -84,8 +85,10 @@ import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
+import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -101,6 +104,7 @@ import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
+import com.circaso.ramp.domain.usecases.GetRecoveryResult
 import com.circaso.ramp.domain.usecases.GetRoutingDecision
 import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetStatement
@@ -150,10 +154,12 @@ import com.circaso.ramp.domain.usecases.StartOffRamp
 import com.circaso.ramp.domain.usecases.StartOnRamp
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
+import com.circaso.ramp.domain.usecases.StartRecoveryCheck
 import com.circaso.ramp.domain.usecases.StartStepUp
 import com.circaso.ramp.domain.usecases.StartUserKyc
 import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
+import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
 import com.circaso.ramp.domain.usecases.UnblockUser
@@ -161,7 +167,9 @@ import com.circaso.ramp.domain.usecases.UpdateEngineSettings
 import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.ramp.domain.usecases.VerifySignInCode
 import com.circaso.ramp.domain.usecases.WithdrawKes
+import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.services.KesWithdrawalService
+import com.circaso.ramp.presentation.services.RecoveryCheckService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.shared.Asset
 import com.circaso.shared.Money
@@ -436,7 +444,26 @@ class Harness {
     val startKyc = StartUserKyc(gates, accounts, verifications)
     val getKyc = GetUserKyc(gates, verificationRows, verifications)
     val startMerchantKyc = StartMerchantKyc(merchants, book, verifications)
-    val kycNotification = HandleKycNotification(verificationRows, verifications, alerts)
+    val recoveryRows = MemoryRecoveryChecks()
+    val recoveryBook =
+        RecoveryCheckBook(recoveryRows, verificationRows, kycProviders, identities, book, alerts, clock)
+    val startRecovery = StartRecoveryCheck(recoveryBook, recoveryRows, kycProviders, identities, alerts, clock)
+    val recoveryResult = GetRecoveryResult(recoveryBook, recoveryRows, blocks)
+    val confirmRecovery = ConfirmRecoveryMatch(recoveryBook, recoveryRows)
+    val sweepRecoveries = SweepRecoveryChecks(recoveryBook, recoveryRows, clock)
+
+    /** Recovery as identity sees it. */
+    val recoveryChecks =
+        RecoveryChecksImpl(
+            RecoveryCheckService(
+                CanCheckRecovery(recoveryBook),
+                startRecovery,
+                recoveryResult,
+                confirmRecovery,
+            ),
+        )
+    val kycNotification =
+        HandleKycNotification(verificationRows, verifications, alerts, recoveryRows, recoveryBook)
     val sweepVerifications = SweepVerifications(verificationRows, verifications, book, clock)
     val userVerifications = GetUserVerifications(verificationRows, blocks)
     val listBlocks = ListBlocks(blocks)

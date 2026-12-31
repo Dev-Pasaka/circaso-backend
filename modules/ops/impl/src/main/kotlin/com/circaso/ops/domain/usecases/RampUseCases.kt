@@ -123,6 +123,7 @@ class UpdateRampSettings(private val ramp: RampAdmin, private val trail: AuditTr
         changed("kycEnvironment", before.kycEnvironment, after.kycEnvironment)
         changed("kycWorkflowUser", before.kycWorkflowUser, after.kycWorkflowUser)
         changed("kycWorkflowMerchant", before.kycWorkflowMerchant, after.kycWorkflowMerchant)
+        changed("kycWorkflowRecovery", before.kycWorkflowRecovery, after.kycWorkflowRecovery)
         changed("merchantPortalUrl", before.merchantPortalUrl, after.merchantPortalUrl)
         changed("kycAttemptsPerDay", before.kycAttemptsPerDay, after.kycAttemptsPerDay)
         changed("kycPendingHours", before.kycPendingHours, after.kycPendingHours)

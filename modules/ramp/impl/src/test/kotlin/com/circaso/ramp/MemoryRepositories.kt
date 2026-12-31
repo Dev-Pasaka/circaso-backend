@@ -1,5 +1,6 @@
 package com.circaso.ramp
 
+import com.circaso.identity.api.RecoveryAnswer
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.QuoteId
@@ -41,6 +42,8 @@ import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.PricingSettings
 import com.circaso.ramp.domain.models.Quote
 import com.circaso.ramp.domain.models.RampSettings
+import com.circaso.ramp.domain.models.RecoveryCheck
+import com.circaso.ramp.domain.models.RecoveryVerdict
 import com.circaso.ramp.domain.models.RevenueWallet
 import com.circaso.ramp.domain.models.RoutingDecision
 import com.circaso.ramp.domain.models.RoutingFilter
@@ -90,6 +93,7 @@ import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.ReservationRepository
 import com.circaso.ramp.domain.repositories.RevenueWalletRepository
 import com.circaso.ramp.domain.repositories.RoutingLogRepository
@@ -1876,5 +1880,169 @@ class MemorySecuritySettings : SecuritySettingsRepository {
         if (version != row.version) return false
         row = settings.copy(version = version + 1, updatedAt = at)
         return true
+    }
+}
+
+class MemoryRecoveryChecks : RecoveryCheckRepository {
+    val rows = mutableMapOf<UUID, RecoveryCheck>()
+
+    override suspend fun find(caseId: UUID) = rows[caseId]
+
+    override suspend fun bySession(sessionId: String) = rows.values.firstOrNull { it.sessionId == sessionId }
+
+    override suspend fun reserve(
+        caseId: UUID,
+        account: UserId,
+        provider: String,
+        at: Instant,
+        abandonedBefore: Instant,
+    ): RecoveryCheck? {
+        val row = rows[caseId]
+        val reserved =
+            when {
+                row == null -> fresh(caseId, account, provider, at)
+
+                row.account != account -> null
+
+                row.answer == RecoveryAnswer.FAILED && !row.isLast -> again(row, provider, at)
+
+                row.isStarting &&
+                    row.updatedAt.isBefore(
+                        abandonedBefore,
+                    )
+                -> row.copy(provider = provider, updatedAt = at)
+
+                else -> null
+            }
+        return reserved?.also { rows[caseId] = it }
+    }
+
+    private val RecoveryCheck.isStarting: Boolean get() = isOpen && sessionId == null
+
+    private fun fresh(
+        caseId: UUID,
+        account: UserId,
+        provider: String,
+        at: Instant,
+    ) = RecoveryCheck(
+        caseId = caseId,
+        account = account,
+        answer = RecoveryAnswer.PENDING,
+        reason = null,
+        provider = provider,
+        sessionId = null,
+        sessionExpiresAt = null,
+        attempts = 1,
+        matchedKey = null,
+        checkedAt = at,
+        decidedAt = null,
+        createdAt = at,
+        updatedAt = at,
+    )
+
+    private fun again(
+        row: RecoveryCheck,
+        provider: String,
+        at: Instant,
+    ) = row.copy(
+        attempts = row.attempts + 1,
+        answer = RecoveryAnswer.PENDING,
+        provider = provider,
+        sessionId = null,
+        sessionExpiresAt = null,
+        decidedAt = null,
+        updatedAt = at,
+    )
+
+    override suspend fun attach(
+        reserved: RecoveryCheck,
+        sessionId: String,
+        expiresAt: Instant?,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[reserved.caseId]?.takeIf { it == reserved } ?: return null
+        val attached =
+            row.copy(
+                sessionId = sessionId,
+                sessionExpiresAt = expiresAt,
+                reason = null,
+                checkedAt = at,
+                updatedAt = at,
+            )
+        rows[row.caseId] = attached
+        return attached
+    }
+
+    override suspend fun release(reserved: RecoveryCheck, at: Instant) {
+        if (rows[reserved.caseId] != reserved) return
+        if (reserved.attempts == 1) {
+            rows.remove(reserved.caseId)
+        } else {
+            rows[reserved.caseId] =
+                reserved.copy(
+                    attempts = reserved.attempts - 1,
+                    answer = RecoveryAnswer.FAILED,
+                    decidedAt = at,
+                    updatedAt = at,
+                )
+        }
+    }
+
+    override suspend fun replaceSession(
+        check: RecoveryCheck,
+        sessionId: String,
+        expiresAt: Instant?,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[check.caseId]?.takeIf { it.sessionId == check.sessionId && it.isOpen && !it.isLast }
+        val replaced =
+            row?.copy(
+                attempts = row.attempts + 1,
+                sessionId = sessionId,
+                sessionExpiresAt = expiresAt,
+                updatedAt = at,
+            )
+        return replaced?.also { rows[check.caseId] = it }
+    }
+
+    override suspend fun settle(
+        caseId: UUID,
+        sessionId: String,
+        verdict: RecoveryVerdict,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[caseId]?.takeIf { it.sessionId == sessionId } ?: return null
+        if (row.answer == verdict.answer && row.reason == verdict.reason) return null
+        val settled =
+            row.copy(
+                answer = verdict.answer,
+                reason = verdict.reason,
+                matchedKey = verdict.matchedKey,
+                decidedAt = at.takeUnless { verdict.answer == RecoveryAnswer.PENDING },
+                checkedAt = at,
+                updatedAt = at,
+            )
+        rows[caseId] = settled
+        return settled
+    }
+
+    override suspend fun touch(caseId: UUID, at: Instant) {
+        rows[caseId]?.let { rows[caseId] = it.copy(checkedAt = at) }
+    }
+
+    override suspend fun open(
+        checkedBefore: Instant,
+        createdAfter: Instant,
+        limit: Int,
+    ) = rows.values
+        .filter { it.isOpen && it.sessionId != null }
+        .filter { it.checkedAt.isBefore(checkedBefore) && it.createdAt.isAfter(createdAfter) }
+        .sortedBy { it.checkedAt }
+        .take(limit)
+
+    override suspend fun forgetKeys(decidedBefore: Instant): Int {
+        val old = rows.values.filter { it.matchedKey != null && it.decidedAt?.isBefore(decidedBefore) == true }
+        old.forEach { rows[it.caseId] = it.copy(matchedKey = null) }
+        return old.size
     }
 }

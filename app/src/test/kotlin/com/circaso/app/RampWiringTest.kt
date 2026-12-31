@@ -1,5 +1,6 @@
 package com.circaso.app
 
+import com.circaso.identity.api.RecoveryChecks
 import com.circaso.infrastructure.api.DatabaseModuleSpec
 import com.circaso.infrastructure.api.OpsJob
 import com.circaso.infrastructure.api.ScheduledJob
@@ -178,6 +179,9 @@ class RampWiringTest {
             assertEquals(listOf("didit", "log"), seeded.kycProviders, "what a local server offers")
             assertEquals("a3cb5782-d5c1-4c35-832d-ed373d80a0ea", seeded.kycWorkflowUser)
             assertEquals("dabdb52a-b4bc-435a-b2bf-a636bb17bad6", seeded.kycWorkflowMerchant)
+            assertEquals("", seeded.kycWorkflowRecovery, "nobody has named one")
+            val recovery = koin!!.get<RecoveryChecks>().start(UUID.randomUUID(), UserId.new())
+            assertEquals("ramp.kyc_not_configured", (recovery as Resource.Error).error.code)
             val opened = admin.updateSettings(seeded.copy(state = "ON", kycRequired = true), UUID.randomUUID())
             assertIs<Resource.Success<*>>(opened)
 

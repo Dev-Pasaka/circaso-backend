@@ -48,6 +48,27 @@ sealed class RampError(
         ErrorKind.UNAVAILABLE,
     )
 
+    /** A recovery check of an account that was never verified for real, or whose verification staff have reset. */
+    data object RecoveryNothingToCompare : RampError(
+        "ramp.recovery_nothing_to_compare",
+        "This account was never verified, so we can't check that it's yours.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The person has done their part of the recovery check, or it is answered: there is nothing to start. */
+    data object RecoveryCheckClosed : RampError(
+        "ramp.recovery_check_closed",
+        "This check is finished. There's nothing more to do for now.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Every attempt of the recovery case is used. */
+    data object RecoveryAttemptsExceeded : RampError(
+        "ramp.recovery_attempts_exceeded",
+        "You've used every try for this request.",
+        ErrorKind.RATE_LIMITED,
+    )
+
     class KycAttemptsExceeded(retryAfterSeconds: Long) :
         RampError(
             "ramp.kyc_attempts_exceeded",

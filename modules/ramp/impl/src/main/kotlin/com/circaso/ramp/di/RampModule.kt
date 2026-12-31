@@ -1,5 +1,6 @@
 package com.circaso.ramp.di
 
+import com.circaso.identity.api.RecoveryChecks
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.DatabaseModuleSpec
 import com.circaso.infrastructure.api.Databases
@@ -48,6 +49,7 @@ import com.circaso.ramp.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.ramp.data.repositories.PricingRepositoryImpl
 import com.circaso.ramp.data.repositories.QuoteRepositoryImpl
 import com.circaso.ramp.data.repositories.RampOutboxImpl
+import com.circaso.ramp.data.repositories.RecoveryCheckRepositoryImpl
 import com.circaso.ramp.data.repositories.ReservationRepositoryImpl
 import com.circaso.ramp.data.repositories.RevenueWalletRepositoryImpl
 import com.circaso.ramp.data.repositories.RoutingLogRepositoryImpl
@@ -93,6 +95,7 @@ import com.circaso.ramp.data.tables.PayoutNumbersTable
 import com.circaso.ramp.data.tables.PreviewAccessTable
 import com.circaso.ramp.data.tables.QuotesTable
 import com.circaso.ramp.data.tables.RealtimeTable
+import com.circaso.ramp.data.tables.RecoveryChecksTable
 import com.circaso.ramp.data.tables.ReservationsTable
 import com.circaso.ramp.data.tables.RevenueWalletsTable
 import com.circaso.ramp.data.tables.RoutingDecisionsTable
@@ -146,6 +149,7 @@ import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.ReservationRepository
 import com.circaso.ramp.domain.repositories.RevenueWalletRepository
 import com.circaso.ramp.domain.repositories.RoutingLogRepository
@@ -183,6 +187,7 @@ import com.circaso.ramp.domain.support.Presence
 import com.circaso.ramp.domain.support.PricingBook
 import com.circaso.ramp.domain.support.ProviderBalancesReader
 import com.circaso.ramp.domain.support.PurchaseRouting
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.Releases
 import com.circaso.ramp.domain.support.RoutingSimulator
 import com.circaso.ramp.domain.support.SaleFlow
@@ -204,8 +209,10 @@ import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
+import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -226,6 +233,7 @@ import com.circaso.ramp.domain.usecases.GetPricingSettings
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
 import com.circaso.ramp.domain.usecases.GetRates
+import com.circaso.ramp.domain.usecases.GetRecoveryResult
 import com.circaso.ramp.domain.usecases.GetRoutingDecision
 import com.circaso.ramp.domain.usecases.GetSecuritySettings
 import com.circaso.ramp.domain.usecases.GetSettings
@@ -291,12 +299,14 @@ import com.circaso.ramp.domain.usecases.StartOffRamp
 import com.circaso.ramp.domain.usecases.StartOnRamp
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
+import com.circaso.ramp.domain.usecases.StartRecoveryCheck
 import com.circaso.ramp.domain.usecases.StartStepUp
 import com.circaso.ramp.domain.usecases.StartTestPayout
 import com.circaso.ramp.domain.usecases.StartTopUp
 import com.circaso.ramp.domain.usecases.StartUserKyc
 import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
+import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
 import com.circaso.ramp.domain.usecases.UnblockUser
@@ -317,6 +327,7 @@ import com.circaso.ramp.presentation.api.RampRatesAdminImpl
 import com.circaso.ramp.presentation.api.RampRealtimeReplay
 import com.circaso.ramp.presentation.api.RampSaleDepositsImpl
 import com.circaso.ramp.presentation.api.RampSecurityAdminImpl
+import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.controllers.merchantController
 import com.circaso.ramp.presentation.controllers.rampController
 import com.circaso.ramp.presentation.events.WalletEventHandler
@@ -330,6 +341,7 @@ import com.circaso.ramp.presentation.services.RampOpsJobsService
 import com.circaso.ramp.presentation.services.RampRatesService
 import com.circaso.ramp.presentation.services.RampSecurityService
 import com.circaso.ramp.presentation.services.RampService
+import com.circaso.ramp.presentation.services.RecoveryCheckService
 import com.circaso.ramp.presentation.services.SaleDepositService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.ramp.presentation.services.WithdrawalService
@@ -371,6 +383,7 @@ internal val rampDatabaseSpec =
                 RealtimeTable,
                 VerificationsTable,
                 BlocksTable,
+                RecoveryChecksTable,
                 OrderEventsTable,
                 EngineSettingsTable,
                 EngineSettingsHistoryTable,
@@ -473,6 +486,7 @@ fun rampModule(config: Config): Module =
         single<StatementRepository> { StatementRepositoryImpl(get(named("ramp.database"))) }
         single<InsightRepository> { InsightRepositoryImpl(get(named("ramp.database"))) }
         single<VerificationRepository> { VerificationRepositoryImpl(get(named("ramp.database"))) }
+        single<RecoveryCheckRepository> { RecoveryCheckRepositoryImpl(get(named("ramp.database"))) }
         single<BlockRepository> { BlockRepositoryImpl(get(named("ramp.database"))) }
         single<OrderEventRepository> { OrderEventRepositoryImpl(get(named("ramp.database"))) }
         single<EngineSettingsRepository> { EngineSettingsRepositoryImpl(get(named("ramp.database"))) }
@@ -542,6 +556,7 @@ fun rampModule(config: Config): Module =
             )
         }
         single<KycGate> { get<Verifications>() }
+        single { RecoveryCheckBook(get(), get(), get(), get(), get(), get(), clock) }
         single { Gates(get(), get(), get()) }
         single { EngineBook(get(), get(), clock) }
         single { PricingBook(get(), get(), clock) }
@@ -717,8 +732,13 @@ fun rampModule(config: Config): Module =
         single { StartUserKyc(get(), get(), get()) }
         single { GetUserKyc(get(), get(), get()) }
         single { StartMerchantKyc(get(), get(), get()) }
-        single { HandleKycNotification(get(), get(), get()) }
+        single { HandleKycNotification(get(), get(), get(), get(), get()) }
         single { SweepVerifications(get(), get(), get(), clock) }
+        single { CanCheckRecovery(get()) }
+        single { StartRecoveryCheck(get(), get(), get(), get(), get(), clock) }
+        single { GetRecoveryResult(get(), get(), get()) }
+        single { ConfirmRecoveryMatch(get(), get()) }
+        single { SweepRecoveryChecks(get(), get(), clock) }
         single { GetUserVerifications(get(), get()) }
         single { GetMerchantVerification(get(), get()) }
         single { ListBlocks(get()) }
@@ -893,6 +913,7 @@ fun rampModule(config: Config): Module =
                 get(),
                 get(),
                 get(),
+                get(),
             )
         }
         single { RampOpsJobsService(get(), get()) }
@@ -946,6 +967,9 @@ fun rampModule(config: Config): Module =
         single { RampRatesService(get(), get(), get()) }
         single<RampRatesAdmin> { RampRatesAdminImpl(get()) }
         single<CollectionNotifications> { RampCollectionNotifications(get()) }
+        // identity:api's RecoveryChecks, for account recovery (2026-12-31)
+        single { RecoveryCheckService(get(), get(), get(), get()) }
+        single<RecoveryChecks> { RecoveryChecksImpl(get()) }
         single<KycNotifications> { RampKycNotifications(get()) }
         single(named("ramp.replay")) { RealtimeModule(RampFrames.MODULE, RampRealtimeReplay(get())) }
         // The off-ramp: a confirmed W4 transfer that names a ramp order funds a sale (decision 2026-11-23).

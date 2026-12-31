@@ -795,6 +795,7 @@ class KycDataTest {
                     kycRequired = true,
                     kycEnvironment = KycEnvironment.LIVE,
                     kycWorkflowUser = "wf-live-user",
+                    kycWorkflowRecovery = "wf-live-recovery",
                     kycWorkflowMerchant = "",
                     merchantPortalUrl = "https://merchants.test",
                     kycAttemptsPerDay = 5,

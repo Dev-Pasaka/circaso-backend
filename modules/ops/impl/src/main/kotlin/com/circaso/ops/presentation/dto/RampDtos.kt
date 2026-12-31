@@ -107,7 +107,8 @@ data class RampMerchantsResponse(val merchants: List<RampMerchantDto>, val nextC
  * Identity: `kycRequired` (never false on MAINNET), `kycProvider` (one of `kycProviders`, read-only: what this server
  * offers), `kycEnvironment` (SANDBOX | LIVE: which side of the provider this network's checks run in and whose
  * approvals it trusts), `kycWorkflowUser` and `kycWorkflowMerchant` (the provider's workflow ids; empty: that kind
- * can't be verified here yet), `merchantPortalUrl` (where the provider's hosted page sends a merchant back to),
+ * can't be verified here yet), `kycWorkflowRecovery` (the same for an account-recovery check, live only; empty: none
+ * can be started), `merchantPortalUrl` (where the provider's hosted page sends a merchant back to),
  * `kycAttemptsPerDay` (1 to 20) and `kycPendingHours` (1 to 672: how long a started check may stay unfinished).
  */
 @Serializable
@@ -137,6 +138,7 @@ data class RampSettingsDto(
     val kycEnvironment: String = "",
     val kycWorkflowUser: String = "",
     val kycWorkflowMerchant: String = "",
+    val kycWorkflowRecovery: String = "",
     val merchantPortalUrl: String = "",
     val kycAttemptsPerDay: Int = 0,
     val kycPendingHours: Int = 0,
@@ -237,8 +239,8 @@ data class RampProviderFeeBandDto(
 /**
  * `PUT /ops/ramp/settings?network=`: the settings and why they change. Read-only fields are ignored when sent.
  * `providerFeeFloorMinor` and each identity setting (`kycProvider`, `kycEnvironment`, `kycWorkflowUser`,
- * `kycWorkflowMerchant`, `merchantPortalUrl`, `kycAttemptsPerDay`, `kycPendingHours`) left out keeps that one as it
- * is (a form from before the setting existed).
+ * `kycWorkflowMerchant`, `kycWorkflowRecovery`, `merchantPortalUrl`, `kycAttemptsPerDay`, `kycPendingHours`) left out
+ * keeps that one as it is (a form from before the setting existed).
  */
 @Serializable
 data class UpdateRampSettingsRequest(
@@ -268,6 +270,7 @@ data class UpdateRampSettingsRequest(
     val kycEnvironment: String? = null,
     val kycWorkflowUser: String? = null,
     val kycWorkflowMerchant: String? = null,
+    val kycWorkflowRecovery: String? = null,
     val merchantPortalUrl: String? = null,
     val kycAttemptsPerDay: Int? = null,
     val kycPendingHours: Int? = null,
