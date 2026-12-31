@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.fonbnk
 
 import com.circaso.infrastructure.api.CircuitOpenException
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.PartnerCoinFee
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerNeed
 import com.circaso.integrations.api.PartnerOrderStatus
@@ -246,7 +247,67 @@ class FonbnkReadsTest {
             assertEquals(Money(4_012_345, Asset.USDC), quote.pay)
             assertEquals(FiatAmount(49_999, "KES"), quote.receive)
             assertEquals(listOf(PartnerFee("service_fee", FiatAmount(1_251, "KES"))), quote.fees)
+            assertEquals(listOf(PartnerCoinFee("gas", Money(10_000, Asset.USDC))), quote.coinFees)
             assertEquals(setOf(PartnerNeed.PAYEE_PHONE), quote.needs)
+        }
+
+    @Test
+    fun `fees are listed in the money they are taken in, rounded up, and change neither amount`() =
+        runTest {
+            val coinFees = """[{"id":"gas","amount":0.0100001},{"id":"provider_fee","amount":"0.25"}]"""
+            val quote = answering(samples.quote(coinFees = coinFees)).quote(main, samples.receive500).value()
+
+            val expected =
+                listOf(
+                    PartnerCoinFee("gas", Money(10_001, Asset.USDC)),
+                    PartnerCoinFee("provider_fee", Money(250_000, Asset.USDC)),
+                )
+            assertEquals(expected, quote.coinFees)
+            assertEquals(listOf("service_fee"), quote.fees.map { it.label }, "a coin's fee is not among the shillings'")
+            assertEquals(Money(4_012_345, Asset.USDC), quote.pay, "the fees are inside it already")
+            assertEquals(FiatAmount.ofWholeUnits(500, "KES"), quote.receive)
+        }
+
+    @Test
+    fun `a fee that can't be read is left out with a warning, and the quote stands`() =
+        runTest {
+            val gas = """{"id":"gas","amount":0.01}"""
+            val unreadable =
+                mapOf(
+                    """[$gas,{"id":"x","amount":"lots"}]""" to listOf("gas"),
+                    """[$gas,{"id":"x"}]""" to listOf("gas"),
+                    """[$gas,{"id":"x","amount":-7.77}]""" to listOf("gas"),
+                    """[$gas,{"amount":7.77}]""" to listOf("gas"),
+                    """[$gas,{"id":"x","amount":{"value":7.77}}]""" to emptyList(),
+                    """{"gas":7.77}""" to emptyList(),
+                )
+            for ((fees, labels) in unreadable) {
+                val logs =
+                    samples.logsOf {
+                        val coin = answering(samples.quote(coinFees = fees)).quote(main, samples.receive500).value()
+                        assertEquals(labels, coin.coinFees.map { it.label }, fees)
+                        assertEquals(listOf("service_fee"), coin.fees.map { it.label }, "the other side keeps its own")
+                        val fiat = answering(samples.quote(fees = fees)).quote(main, samples.receive500).value()
+                        assertEquals(labels, fiat.fees.map { it.label }, fees)
+                        assertEquals(listOf("gas"), fiat.coinFees.map { it.label })
+                    }
+                assertEquals(2, Regex("a fee that can't be read").findAll(logs).count(), logs)
+                assertFalse("7.77" in logs || "lots" in logs, logs)
+            }
+        }
+
+    @Test
+    fun `a quote without fees has none, and nothing to warn about`() =
+        runTest {
+            val logs =
+                samples.logsOf {
+                    for (none in listOf("[]", "null")) {
+                        val body = samples.quote(coinFees = none, fees = none)
+                        val quote = answering(body).quote(main, samples.receive500).value()
+                        assertTrue(quote.coinFees.isEmpty() && quote.fees.isEmpty())
+                    }
+                }
+            assertFalse("fee" in logs, logs)
         }
 
     @Test

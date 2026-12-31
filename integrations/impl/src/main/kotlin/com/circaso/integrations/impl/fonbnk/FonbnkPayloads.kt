@@ -158,16 +158,26 @@ internal data class QuoteLeg(
 internal data class Cashout(
     @Serializable(with = ExactDecimal::class) val amountBeforeFees: BigDecimal? = null,
     @Serializable(with = ExactDecimal::class) val amountAfterFees: BigDecimal? = null,
-    val chargedFees: List<ChargedFee> = emptyList(),
 ) {
     override fun toString(): String = "Cashout(***)"
 }
 
+/** A quote read once more for its deposit's fees alone: they are only shown, so they never make a price unreadable. */
 @Serializable
-internal data class ChargedFee(
-    val id: String = "",
-    @Serializable(with = ExactDecimal::class) val amount: BigDecimal? = null,
-) {
+internal data class DepositFees(val deposit: FeeLeg? = null)
+
+/** The same for its payout's. Apart from the deposit's, so that one side's shape never costs the other its lines. */
+@Serializable
+internal data class PayoutFees(val payout: FeeLeg? = null)
+
+@Serializable
+internal data class FeeLeg(val cashout: FeeCashout? = null)
+
+@Serializable
+internal data class FeeCashout(val chargedFees: List<ChargedFee> = emptyList())
+
+@Serializable
+internal data class ChargedFee(val id: String = "", val amount: String? = null) {
     override fun toString(): String = "ChargedFee($id, ***)"
 }
 

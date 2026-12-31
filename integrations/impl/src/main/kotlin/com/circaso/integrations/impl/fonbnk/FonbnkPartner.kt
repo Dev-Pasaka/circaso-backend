@@ -83,13 +83,17 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val answer = fonbnk.price("quote", "/api/v2/quote", encode(QuoteBody.serializer(), legs))
         return answer.toResource("quote") { text ->
             readOrNull(QuoteReply.serializer(), text)?.let {
-                priced(it, ask.route.tokenAddress)
+                priced(it, feesOf(text), ask.route.tokenAddress)
             }
         }
     }
 
     /** A quote we could not turn into an order is no price at all: the route is closed instead. */
-    private fun priced(reply: QuoteReply, tokenAddress: String): Resource<PartnerQuote>? {
+    private fun priced(
+        reply: QuoteReply,
+        fees: FeeLines,
+        tokenAddress: String,
+    ): Resource<PartnerQuote>? {
         val currencies = checkCurrencies(reply, tokenAddress)
         if (currencies != CurrencyCheck.MATCHES) {
             log.warn("fonbnk quote not used: currencies={}", currencies)
@@ -101,7 +105,8 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
             log.warn("fonbnk route closed: field={} transferType={}", fieldWord(unknownField), statusWord(transferType))
             return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         }
-        return quoteOf(reply)?.let { Resource.success(it) }
+        if (!fees.isComplete) log.warn("fonbnk quote has a fee that can't be read: left out")
+        return quoteOf(reply, fees)?.let { Resource.success(it) }
     }
 
     override suspend fun order(network: Network, partnerOrderId: String): Resource<PartnerOrder> {

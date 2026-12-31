@@ -1,5 +1,6 @@
 package com.circaso.integrations.impl.fonbnk
 
+import com.circaso.integrations.api.PartnerCoinFee
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerNeed
@@ -91,8 +92,8 @@ internal object Rail {
 }
 
 /**
- * A USDC figure, or null when it doesn't fit six decimals exactly: a rounded one would be a wrong deposit. Only a limit,
- * which is never paid, gives a [rounding].
+ * A USDC figure, or null when it doesn't fit six decimals exactly: a rounded one would be a wrong deposit. Only a
+ * figure that is never paid, a limit or a fee line, gives a [rounding].
  */
 internal fun usdcOrNull(value: BigDecimal, rounding: RoundingMode = RoundingMode.UNNECESSARY): Money? =
     runCatching { Money(value.setScale(Asset.USDC.decimals, rounding).unscaledValue(), Asset.USDC) }.getOrNull()
@@ -248,12 +249,44 @@ private fun stepOf(leg: LegLimits): BigDecimal? {
 internal fun unknownFieldOf(reply: QuoteReply): String? =
     askedFields(reply).firstOrNull { it.required && it.fieldName !in KNOWN_FIELDS }?.fieldName
 
+/** A quote's fee lines, each side's in its own money. [isComplete] is false when one was there and couldn't be read. */
+internal class FeeLines(val coin: List<PartnerCoinFee>, val shillings: List<PartnerFee>, val isComplete: Boolean)
+
 /**
- * A quote's fee lines are those on the shilling side. One taken on the USDC side is inside [PartnerQuote.pay] but has
- * no line of its own: [PartnerFee] is an amount of ordinary money, and turning USDC into shillings here would be a
- * rate of our own making.
+ * The fees as Fonbnk lists them. They are inside the quote's amounts already and are only shown, so they round up,
+ * nothing is added or converted, and one that can't be read is left out instead of spoiling a good price.
  */
-internal fun quoteOf(reply: QuoteReply): PartnerQuote? {
+internal fun feesOf(text: String): FeeLines {
+    val paid =
+        readOrNull(DepositFees.serializer(), text)?.let {
+            it.deposit
+                ?.cashout
+                ?.chargedFees
+                .orEmpty()
+        }
+    val received =
+        readOrNull(PayoutFees.serializer(), text)?.let {
+            it.payout
+                ?.cashout
+                ?.chargedFees
+                .orEmpty()
+        }
+    val coin =
+        paid.orEmpty().mapNotNull { fee ->
+            amountOf(fee)?.let { usdcOrNull(it, RoundingMode.UP) }?.let { PartnerCoinFee(fee.id, it) }
+        }
+    val shillings =
+        received.orEmpty().mapNotNull { fee ->
+            amountOf(fee)?.let { shillingsOrNull(it, RoundingMode.UP) }?.let { PartnerFee(fee.id, it) }
+        }
+    return FeeLines(coin, shillings, isComplete = coin.size == paid?.size && shillings.size == received?.size)
+}
+
+/** Null for a fee without a name or a figure, and for one below zero. */
+private fun amountOf(fee: ChargedFee): BigDecimal? =
+    fee.amount?.let(::exactDecimalOrNull)?.takeIf { it.signum() >= 0 && fee.id.isNotBlank() }
+
+internal fun quoteOf(reply: QuoteReply, fees: FeeLines): PartnerQuote? {
     val pay = payOf(reply.deposit?.cashout) ?: return null
     val receive = receiveOf(reply.payout?.cashout) ?: return null
     val needs = askedFields(reply).mapNotNull { KNOWN_FIELDS[it.fieldName] }.toSet()
@@ -264,11 +297,9 @@ internal fun quoteOf(reply: QuoteReply): PartnerQuote? {
         expiresAt = instantOrNull(reply.quoteExpiresAt) ?: return null,
         pay = pay,
         receive = receive,
-        fees =
-            reply.payout?.cashout?.chargedFees.orEmpty().map { fee ->
-                PartnerFee(fee.id, fee.amount?.let { shillingsOrNull(it, RoundingMode.UP) } ?: return null)
-            },
+        fees = fees.shillings,
         needs = needs,
+        coinFees = fees.coin,
     )
 }
 

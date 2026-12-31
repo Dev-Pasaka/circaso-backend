@@ -100,15 +100,17 @@ internal object FonbnkSamples {
         receive: String = "500",
         fields: String = """[{"key":"phoneNumber","type":"phone","required":true}]""",
         transferType: String = "manual",
+        coinFees: String = """[{"id":"gas","recipient":"platform","type":"flat","amount":0.01}]""",
+        fees: String = """[{"id":"service_fee","recipient":"platform","type":"percentage","amount":12.501}]""",
         coin: String = """"currencyCode":"BASE_USDC","currencyDetails":{"contractAddress":"$CONTRACT"},""",
     ) = """
         {"quoteId":"quote-1","quoteExpiresAt":"2025-12-31T05:50:00.000Z",
          "deposit":{$coin"transferType":"$transferType","fieldsToCreateOrder":[],
            "cashout":{"amountBeforeFees":$pay,"amountAfterFees":3.9,
-             "chargedFees":[{"id":"gas","recipient":"platform","type":"flat","amount":0.01}]}},
+             "chargedFees":$coinFees}},
          "payout":{"currencyCode":"KES","fieldsToCreateOrder":$fields,
            "cashout":{"amountBeforeFees":512.5,"amountAfterFees":$receive,
-             "chargedFees":[{"id":"service_fee","recipient":"platform","type":"percentage","amount":12.501}]}}}
+             "chargedFees":$fees}}}
         """.trimIndent()
 
     fun order(
