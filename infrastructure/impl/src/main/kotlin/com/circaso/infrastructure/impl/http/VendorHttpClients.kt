@@ -64,6 +64,7 @@ class VendorHttpClients(
 
         return HttpClient(engine(config)) {
             expectSuccess = false // vendor errors are answers to translate, not exceptions
+            followRedirects = config.followRedirects
             install(outsideTransactions(vendor))
             install(ContentNegotiation) { json(CircasoJson) }
             install(HttpTimeout) {

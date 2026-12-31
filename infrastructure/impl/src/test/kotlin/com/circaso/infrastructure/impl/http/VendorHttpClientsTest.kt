@@ -485,6 +485,21 @@ class VendorHttpClientsTest {
         }
 
     @Test
+    fun `a GET follows a redirect unless its client is told not to`() =
+        runBlocking<Unit> {
+            val moved: MockRequestHandleScope.(HttpRequestData) -> Any =
+                { status(HttpStatusCode.Found, HttpHeaders.Location to "http://elsewhere/x") }
+
+            assertEquals("ok", clients(moved, { ok() }).named("v").get("http://vendor/x").text())
+            assertEquals(listOf("vendor", "elsewhere"), calls.map { it.url.host })
+
+            calls.clear()
+            val client = clients(moved, { ok() }).named("v") { followRedirects = false }
+            assertEquals(HttpStatusCode.Found, client.get("http://vendor/x").status)
+            assertEquals(listOf("vendor"), calls.map { it.url.host })
+        }
+
+    @Test
     fun `the base url is applied to relative paths, and a name always gives the same client`() =
         runBlocking<Unit> {
             val clients = clients({ ok() })
