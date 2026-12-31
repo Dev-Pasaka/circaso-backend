@@ -42,6 +42,7 @@ fun Route.phoneController(phones: PhoneService) {
                     "identity.sms_unavailable",
                     "request.rate_limited",
                     "identity.support_account_not_on_mobile",
+                    "identity.session_revoked",
                 ),
                 notes = "Scope: `onboarding`. 3 codes per number per 10 minutes, 10 per phone per day.",
             )
@@ -59,6 +60,7 @@ fun Route.phoneController(phones: PhoneService) {
                     "identity.phone_taken",
                     "identity.phone_mismatch",
                     "identity.support_account_not_on_mobile",
+                    "identity.session_revoked",
                 ),
                 notes = "Scope: `onboarding`. Five wrong codes lock the account for 10 minutes.",
             )
@@ -74,6 +76,7 @@ fun Route.phoneController(phones: PhoneService) {
                     "identity.phone_taken",
                     "identity.phone_mismatch",
                     "identity.support_account_not_on_mobile",
+                    "identity.session_revoked",
                 ),
                 notes = "Scope: `onboarding`.",
             )
@@ -84,7 +87,7 @@ fun Route.phoneController(phones: PhoneService) {
             }.docs<ReleaseRequest, ReleaseResponse>(
                 "I16 · Free a number held by a lost, unverified account after a 7-day notice",
                 TAG,
-                listOf("identity.release_not_allowed", "identity.code_expired"),
+                listOf("identity.release_not_allowed", "identity.code_expired", "identity.session_revoked"),
                 notes = "Scope: `onboarding`. Needs a verification that proved the SIM (I3 and I4).",
             )
         }

@@ -1,5 +1,6 @@
 package com.circaso.identity.domain.usecases
 
+import com.circaso.identity.api.Principal
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.ReleaseCommand
 import com.circaso.identity.domain.models.SecurityEvent
@@ -8,15 +9,18 @@ import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.PhoneRelease
+import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.repositories.Changes
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.identity.domain.support.IdentityConfig
+import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
+import com.circaso.shared.UserId
 import java.time.Clock
 import java.time.Instant
 
@@ -30,6 +34,7 @@ import java.time.Instant
  * TODO(decision: how the old phone cancels the release) there is no route to do it without using the account.
  */
 class RequestPhoneRelease(
+    private val transactor: Transactor,
     private val cache: IdentityCache,
     private val accounts: AccountRepository,
     private val providers: ProviderRepository,
@@ -46,6 +51,8 @@ class RequestPhoneRelease(
             )
         }
         val userId = command.principal.userId
+        val requester = accounts.find(userId) ?: return Resource.error(SharedError.TokenInvalid)
+        if (!command.principal.isCurrentFor(requester)) return Resource.error(IdentityError.SessionRevoked)
         val otp = cache.otp(command.verificationId)
         if (otp == null || !otp.proven || otp.userId != userId) return Resource.error(IdentityError.CodeExpired)
 
@@ -63,17 +70,11 @@ class RequestPhoneRelease(
             return Resource.error(SharedError.RateLimited(config.phoneReleaseNotice.seconds))
         }
 
+        val logged = logRequest(command.principal, owner.userId)
+        if (logged is Resource.Error) return logged
         val releaseAt = clock.instant().plus(config.phoneReleaseNotice)
         cache.savePhoneRelease(otp.phoneHmac, PhoneRelease(owner.userId, userId, releaseAt.toEpochMilli()))
         cache.deleteOtp(command.verificationId)
-        store.commit(
-            Changes(
-                securityEvents =
-                    listOf(
-                        SecurityEvent(owner.userId, null, SecurityEventType.PHONE_RELEASE_REQUESTED, null, null),
-                    ),
-            ),
-        )
         providers
             .links(
                 owner.userId,
@@ -81,4 +82,21 @@ class RequestPhoneRelease(
             ?.let { email.send(it, Email.RecoveryStarted) }
         return Resource.success(releaseAt)
     }
+
+    /**
+     * Before the release is saved, since it lives in Redis: the requester's lock settles whether their token still
+     * counts, and a refusal leaves no release behind.
+     */
+    private suspend fun logRequest(principal: Principal, ownerId: UserId): Resource<Unit> =
+        transactor.attempt("accounts.request-phone-release") {
+            val requester = accounts.lock(principal.userId) ?: return@attempt Resource.error(SharedError.TokenInvalid)
+            if (!principal.isCurrentFor(requester)) return@attempt Resource.error(IdentityError.SessionRevoked)
+            store.write(
+                Changes(
+                    securityEvents =
+                        listOf(SecurityEvent(ownerId, null, SecurityEventType.PHONE_RELEASE_REQUESTED, null, null)),
+                ),
+            )
+            Resource.success(Unit)
+        }
 }

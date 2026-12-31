@@ -12,6 +12,7 @@ import com.circaso.identity.domain.models.GroupKeyPosition
 import com.circaso.identity.domain.models.KeyBackupRoot
 import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
+import com.circaso.identity.domain.models.RecoveryStatus
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
@@ -153,12 +154,20 @@ class MemoryStore :
         val due =
             accounts.values
                 .filter { it.status == AccountStatus.PENDING_PHONE && it.createdAt < createdBefore }
+                .filterNot { hasOpenRecovery(it.userId) }
                 .take(limit)
         due.forEach { account ->
             accounts.remove(account.userId)
             links.removeAll { it.userId == account.userId }
         }
         return due.size
+    }
+
+    private fun hasOpenRecovery(userId: UserId): Boolean {
+        val open = recoveries.values.filter { it.status in RecoveryStatus.OPEN }
+        return links.any { link ->
+            link.userId == userId && open.any { it.newProvider == link.provider && it.newSubject == link.subject }
+        }
     }
 
     override suspend fun dueForDeletion(now: Instant, limit: Int) =

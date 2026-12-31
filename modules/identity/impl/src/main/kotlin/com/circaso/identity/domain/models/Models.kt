@@ -130,7 +130,20 @@ data class SecurityEvent(
     val detail: String?,
 )
 
-enum class RecoveryStatus { RECEIVED, VERIFYING, NOTICE_SENT, RELINKED, REJECTED, CANCELLED }
+enum class RecoveryStatus {
+    RECEIVED,
+    VERIFYING,
+    NOTICE_SENT,
+    RELINKED,
+    REJECTED,
+    CANCELLED,
+    ;
+
+    companion object {
+        /** Still being decided: the person who asked must keep the account that holds their new login. */
+        val OPEN = setOf(RECEIVED, VERIFYING, NOTICE_SENT)
+    }
+}
 
 data class SupportRecovery(
     val userId: UserId,

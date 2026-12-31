@@ -51,7 +51,7 @@ Every token is a JWT that lives 15 minutes. What a token can reach depends on it
 | `agent` | Issued together with the `app` token, shares its session, rotates with it | Only `GET` routes under `/v1/agent/`, for your own data. It is how Asha reads without ever being able to change anything. |
 | `ops` | Never issued to the app | Internal support tools (support accounts, `/v1/ops/…`), and this documentation outside local runs. |
 
-A route that needs a scope your token does not have answers `403` with `auth.scope_insufficient`. A missing or bad token answers `401` with `auth.token_missing` or `auth.token_invalid`. An ended session answers `401` with `identity.session_revoked`: sign in again.
+A route that needs a scope your token does not have answers `403` with `auth.scope_insufficient`. A missing or bad token answers `401` with `auth.token_missing` or `auth.token_invalid`. An ended session, or an `onboarding` token from before the account's sign-ins were ended, answers `401` with `identity.session_revoked`: sign in again.
 
 ## The response envelope
 

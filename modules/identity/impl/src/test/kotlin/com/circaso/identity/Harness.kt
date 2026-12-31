@@ -313,8 +313,9 @@ class Harness(
         DeletionScheduler(p.transactor, p.accounts, p.sessions, guards, p.store, cache, bus, config, clock)
     val delete = RequestAccountDeletion(p.accounts, deletions)
     val webDelete = RequestWebAccountDeletion(cache, FakeSocial(), p.providers, p.accounts, deletions, clock)
-    val recovery = RequestSupportRecovery(p.accounts, p.providers, p.store, cache, phones, email)
-    val release = RequestPhoneRelease(cache, p.accounts, p.providers, phones, p.store, email, config, clock)
+    val recovery = RequestSupportRecovery(p.transactor, p.accounts, p.providers, p.store, cache, phones, email)
+    val release =
+        RequestPhoneRelease(p.transactor, cache, p.accounts, p.providers, phones, p.store, email, config, clock)
     val vaultService =
         VaultService(
             GetVaultStatus(p.vaults),

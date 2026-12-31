@@ -31,6 +31,11 @@ data class Principal(
     val deviceId: DeviceId,
     val sessionId: SessionId,
     val scope: Scope,
+    /**
+     * The account's session version when the token was issued. An `onboarding` token has no session to revoke, so
+     * identity compares this with the account instead. The default is a new account's.
+     */
+    val sessionVersion: Int = 1,
 )
 
 /** The gateway, on every request. */

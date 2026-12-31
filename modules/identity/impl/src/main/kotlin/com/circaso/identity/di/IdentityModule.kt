@@ -341,9 +341,9 @@ fun identityModule(config: Config): Module =
         }
         single { RequestAccountDeletion(get(), get()) }
         single { RequestWebAccountDeletion(get(), get(), get(), get(), get(), clock) }
-        single { RequestSupportRecovery(get(), get(), get(), get(), get(), get()) }
-        single { RequestPhoneRelease(get(), get(), get(), get(), get(), get(), get(), clock) }
-        single { GetRecoveryCase(get(), get()) }
+        single { RequestSupportRecovery(get(), get(), get(), get(), get(), get(), get()) }
+        single { RequestPhoneRelease(get(), get(), get(), get(), get(), get(), get(), get(), clock) }
+        single { GetRecoveryCase(get(), get(), get()) }
         single { GetPublicKeys(get()) }
         single { VerifyAccessToken(get(), get()) }
         single { VerifyAccessTokenAlongside(get(), get()) }

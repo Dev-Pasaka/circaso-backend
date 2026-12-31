@@ -5,6 +5,7 @@ import com.circaso.identity.domain.models.PhoneVerifiedResult
 import com.circaso.identity.domain.models.VerifyCarrierCommand
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.support.PhoneOwnership
+import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.integrations.api.CarrierPhoneVerification
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.shared.Resource
@@ -17,6 +18,9 @@ class VerifyCarrierToken(
     private val ownership: PhoneOwnership,
 ) {
     suspend operator fun invoke(command: VerifyCarrierCommand): Resource<PhoneVerifiedResult> {
+        val account = accounts.find(command.principal.userId) ?: return Resource.error(SharedError.TokenInvalid)
+        if (!command.principal.isCurrentFor(account)) return Resource.error(IdentityError.SessionRevoked)
+        if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
         val phone =
             when (val verified = carrier.verify(command.carrierToken)) {
                 is Resource.Success -> {
@@ -33,8 +37,6 @@ class VerifyCarrierToken(
                     }
                 }
             }
-        val account = accounts.find(command.principal.userId) ?: return Resource.error(SharedError.TokenInvalid)
-        if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
-        return ownership.confirm(account, phone, command.principal.deviceId)
+        return ownership.confirm(account, phone, command.principal)
     }
 }

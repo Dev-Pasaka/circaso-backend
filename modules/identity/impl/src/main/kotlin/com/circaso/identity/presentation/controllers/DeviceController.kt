@@ -48,6 +48,7 @@ fun Route.deviceController(devices: DeviceService) {
                     "request.malformed",
                     "request.in_progress",
                     "identity.support_account_not_on_mobile",
+                    "identity.session_revoked",
                 ),
                 notes =
                     "Scope: `onboarding`. Send `X-Client-Version` (`android/1.0.0`): it carries the platform and " +

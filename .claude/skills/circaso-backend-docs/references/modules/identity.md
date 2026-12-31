@@ -19,7 +19,7 @@ Identity answers "is this really the person behind this account, and is this req
 
 ```kotlin
 interface TokenVerifier {            // the gateway, on every request
-    suspend fun verify(accessToken: String): Resource<Principal>   // userId, deviceId, scopes; also checks the revoked-session deny-list
+    suspend fun verify(accessToken: String): Resource<Principal>   // userId, deviceId, scopes, sessionVersion; also checks the revoked-session deny-list
 }
 
 interface AccountDirectory {         // users (contact matching) and later modules
@@ -72,6 +72,7 @@ Identity owns everything around these calls: generating and hashing codes, expir
 - **Access tokens:** JWTs signed with an Ed25519 key held by identity, 15 minutes, claims `sub` (userId), `did` (deviceId), `sid` (sessionId), `scp` (scope), `ver` (session version). An app session always carries two: the **user token** (`app`) and the **agent token** (`agent`).
 - **Agent token:** issued with the user token whenever an app session is issued (I2 with `next: DONE`, I6) and re-issued with it on every refresh (I7), so the two always expire and rotate together. It shares the session's `sid`, has no refresh token of its own, and dies with the session (sign-out, new phone, suspension, recovery), because the gateway's deny-list is keyed on `sid`. It reaches only the read-only routes under `/v1/agent/`; the gateway refuses it everywhere else.
 - **Refresh token:** `rt_<sessionId>.<secret>`, only its hash stored, rotated on every use, and accepted only with a signature from the phone it was issued to. Reuse of an old one revokes the whole session.
+- **Session version (2026-12-31):** every token carries the account's `session_version` from when it was issued. An `onboarding` token (15 minutes) has no session row, so the version is what ends it: a suspension, a deletion and a phone take-over move it on, and I3–I6 and I15–I17 refuse a token of another version with `identity.session_revoked`, before any vendor call and again under the account's lock where they write (`domain/support/SessionVersions.kt`). An `app` or `agent` token ends with its session instead; its version isn't compared.
 - **Key rotation:** public keys are published at `/v1/.well-known/jwks.json` with a key id, so a new key can be introduced without signing anyone out.
 
 ### Depends on
@@ -142,13 +143,13 @@ Decision 2026-11-08. Staff reach identity only through these two `identity:api` 
 | `newest(cursor, limit)` | `ListNewestAccounts` | Keyset on `(created_at, user_id) DESC` (`accounts_newest_idx`), opaque base64url cursor; `request.malformed` for a bad one |
 | `devices` | `ListAccountDevices` | Newest first, the active one marked |
 | `sessions` | `ListAccountSessions` | Not expired, revoked ones included, newest first (`sessions_user_idx`) |
-| `suspend` | `SuspendAccount` | Under the account's lock in one transaction: `ACTIVE` → `SUSPENDED`, every session revoked, a `SUSPENDED` log line, `AccountStatusChanged`; after the commit the event is published and every revoked session is put on the deny-list. Errors `identity.account_not_found`, `identity.account_not_active` |
+| `suspend` | `SuspendAccount` | Under the account's lock in one transaction: `ACTIVE` → `SUSPENDED`, `session_version` + 1, every session revoked, a `SUSPENDED` log line, `AccountStatusChanged`; after the commit the event is published and every revoked session is put on the deny-list. Errors `identity.account_not_found`, `identity.account_not_active` |
 | `unsuspend` | `UnsuspendAccount` | `SUSPENDED` → `ACTIVE`, an `UNSUSPENDED` log line, `AccountStatusChanged`; the revoked sessions stay revoked, so the person signs in again. Errors `identity.account_not_found`, `identity.account_not_suspended` |
 | `signUps(from, to)` | `CountSignUps` | Person accounts not `PENDING_PHONE` or `DELETED`, by UTC day of `created_at`, every day of the range (zeros too); at most 366 days, else `request.malformed` (thrown as a `DomainException`, since the contract returns the stats) |
 | `activeUsers(now)` | `CountActiveUsers` | Distinct accounts with an `ACTIVE` device whose `last_seen_at` is within 1, 7 and 30 days (`devices_seen_idx`). I7 moves the phone's `last_seen_at` (at most once an hour), so the count reflects use, not registration |
 | `SupportAccounts.create`, `list` | `CreateSupportAccount`, `ListSupportAccounts` | OPS1–OPS2 |
 
-While an account is suspended every way back in is refused: I2 answers `identity.account_suspended`, I6 the same (an `onboarding` token from before the suspension can't register a phone and reactivate it), I7 answers `identity.session_revoked`, and the deny-list stops the access tokens already handed out. The other modules act on `AccountStatusChanged`: the gateway closes the sockets, users hides the profile, the wallet's sender rule answers `wallet.account_restricted`.
+While an account is suspended every way back in is refused: I2 answers `identity.account_suspended`, I6 the same (an `onboarding` token from before the suspension can't register a phone and reactivate it, and stays refused with `identity.session_revoked` once the account is given back), I7 answers `identity.session_revoked`, and the deny-list stops the access tokens already handed out. The other modules act on `AccountStatusChanged`: the gateway closes the sockets, users hides the profile, the wallet's sender rule answers `wallet.account_restricted`.
 
 ### I1 Nonce and I2 social sign-in
 
@@ -253,6 +254,8 @@ Debug builds are compiled with the staging API address, so they can't reach prod
 
 Recovery requests only proceed for accounts with `verification = VERIFIED`; the agent checks ID and a live selfie, then the relink happens 48 h after the old phone and email are notified. The user id doesn't change, so the Circle user and its wallets carry over.
 
+The case keeps the requester's new login (`new_provider`, `new_subject`), not their account id. It is written under the lock of the requester's account, so a clean-up of unfinished sign-ups either deletes the account first (I15 then answers `auth.token_invalid`) or sees the case and spares it. Nothing closes a case yet, so for now a spared account stays.
+
 **Phone release, as built.** I16 checks that the caller proved the SIM, that another account holds the number and that it isn't verified, at most once per number per 7 days. It sends one email to the holder's sign-in address (`RECOVERY_STARTED`) and writes `PHONE_RELEASE_REQUESTED` in their security log; no push or SMS goes out, and none when the number moves. The number moves when the requester next verifies it (I4 or I5), after the 7 days and before the release expires 14 days after the request.
 
 At that moment `PhoneOwnership` asks again whether the account is still abandoned (decision 2026-12-31), and otherwise closes nothing and answers `identity.phone_taken`:
@@ -293,7 +296,7 @@ After verifying the Google/Apple token, `SignInWithProvider` looks up the provid
 - On sign-up, `VerifyPhoneCode` claims the number through the unique index on `accounts.phone`. A number already claimed by another account returns `identity.phone_taken`.
 - The account turns `ACTIVE` and `AccountActivated` is written to the outbox when the first device is registered (I6), so every active account has a device and a session.
 - Registering a new phone on an active account marks the old device `REPLACED`, ends its sessions (the gateway deny-list picks this up within one access-token lifetime), and writes `DeviceReplaced`.
-- Pending accounts that never finish are deleted after 30 days by a scheduled sweep (`identity.sweep-pending-accounts`, hourly), with their logins and security log, which frees the number and the login. Such an account was never activated, so nothing is published.
+- Pending accounts that never finish are deleted after 30 days by a scheduled sweep (`identity.sweep-pending-accounts`, hourly), with their logins and security log, which frees the number and the login. Such an account was never activated, so nothing is published. One whose Google or Apple login an open support case (I15: `RECEIVED`, `VERIFYING` or `NOTICE_SENT`) is waiting to move is spared until the case is closed (decision 2026-12-31); staff's clean-up spares it too and leaves it out of the count.
 - A deleted account stays recoverable for 30 days (`identity.deletion-grace-days`; decision 2026-10-27). At its `delete_after`, `identity.complete-deletions` (every 15 minutes) deletes the account and every identity row of it (logins, devices, sessions, security log, support cases) and writes `AccountDeleted` to the outbox in the same transaction, one account per transaction; every module then deletes that user's data. A second run, or a second node, finds nothing to do.
 
 ## Data
@@ -312,7 +315,7 @@ CREATE TABLE identity.accounts (
     -- V10 (2026-11-24): verified_at timestamptz (set while VERIFIED), verification_changed_at timestamptz (orders ramp's reports)
     -- V11 (2026-11-24): accounts_verified_idx (created_at DESC, user_id DESC) WHERE verification = 'VERIFIED', for the
     --   admin's "Verified" filter (AccountAdmin.newest(verifiedOnly); AdminAccount carries verifiedAt)
-    session_version  int         NOT NULL DEFAULT 1,    -- bump to invalidate every token at once
+    session_version  int         NOT NULL DEFAULT 1,    -- in every token; + 1 ends the onboarding tokens handed out so far
     delete_after     timestamptz,                       -- DELETED: when the grace period ends and deletion completes
     created_at       timestamptz NOT NULL,
     updated_at       timestamptz NOT NULL,
@@ -447,7 +450,7 @@ CREATE TABLE identity.saved_names (                    -- V8 (2026-11-12): a per
 
 | Table | Expiry | How the race is settled |
 | --- | --- | --- |
-| `accounts` | — (a `DELETED` account is removed by `identity.complete-deletions` at `delete_after`, 30 days after the request; a `PENDING_PHONE` one by the 30-day sweep) | The number is claimed by `AccountRepository.claimPhone` (setting `phone`) inside the verifying transaction (one `Transactor.attempt`); the unique index refuses a second account's write, `claimPhone` answers false, the transaction is rolled back and the answer is `identity.phone_taken`. A take-over after an I16 release checks again, under the holder's lock, that the account is still abandoned (see I16), then closes it in the same transaction, like a deletion (I14): `DELETED`, `delete_after` set, its sessions ended and `AccountStatusChanged` written; a lost claim rolls that back too. A repeated I14 changes nothing. Every write checks the `version` it read, and every operation that changes an account, its devices, sessions or logins locks the account row first (`SELECT … FOR UPDATE`), so two requests for one person run one after the other |
+| `accounts` | — (a `DELETED` account is removed by `identity.complete-deletions` at `delete_after`, 30 days after the request; a `PENDING_PHONE` one by the 30-day sweep, unless its recovery case is open) | The number is claimed by `AccountRepository.claimPhone` (setting `phone`) inside the verifying transaction (one `Transactor.attempt`); the unique index refuses a second account's write, `claimPhone` answers false, the transaction is rolled back and the answer is `identity.phone_taken`. A take-over after an I16 release checks again, under the holder's lock, that the account is still abandoned (see I16), then closes it in the same transaction, like a deletion (I14): `DELETED`, `delete_after` set, its sessions ended and `AccountStatusChanged` written; a lost claim rolls that back too. A repeated I14 changes nothing. Every write checks the `version` it read, and every operation that changes an account, its devices, sessions or logins locks the account row first (`SELECT … FOR UPDATE`), so two requests for one person run one after the other |
 | `provider_links` | — | A new login claims the link with `insertIgnore` and inserts the account in the same transaction only when it won; `insertedCount = 0` means another tap won, so nothing is written and the winner's account is read |
 | `devices` | — | Under the account's lock |
 | `sessions` | `expires_at`, purged by `identity.purge-expired` | Sign-out is `UPDATE … WHERE status = 'ACTIVE' RETURNING`, so one caller ends a session; a refresh checks and rotates under the account's lock, so a second refresh with the same token is a reuse |
@@ -532,7 +535,7 @@ Identity's own codes; the shared `request.*`, `auth.*` and `internal.error` code
 | `identity.carrier_unsupported` | INVALID → 400 | Carrier token refused; app falls back to SMS |
 | `identity.device_attestation_failed` | FORBIDDEN → 403 | Play Integrity / App Attest rejected (production) |
 | `identity.device_proof_invalid` | UNAUTHORIZED → 401 | Bad device signature on refresh |
-| `identity.session_revoked` | UNAUTHORIZED → 401 | Session ended (replaced, signed out, suspended) |
+| `identity.session_revoked` | UNAUTHORIZED → 401 | Session ended (replaced, signed out, suspended); on the `onboarding` routes, the account's sign-ins were ended since the token was issued |
 | `identity.provider_last` | CONFLICT → 409 | Unlinking the only sign-in provider |
 | `identity.provider_in_use` | CONFLICT → 409 | That Google/Apple login belongs to another account |
 | `identity.recovery_not_eligible` | FORBIDDEN → 403 | Support recovery for an unverified account |
