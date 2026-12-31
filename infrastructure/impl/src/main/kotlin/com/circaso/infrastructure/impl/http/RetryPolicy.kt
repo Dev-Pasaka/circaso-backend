@@ -28,13 +28,14 @@ import java.net.SocketTimeoutException as JdkSocketTimeoutException
  * | `POST` with an idempotency key that times out | yes, with the same key |
  * | `POST` without one that times out | no: the caller decides |
  * | A WebSocket upgrade, whatever happened | no: the caller decides |
+ * | Anything, once the client's whole request timeout has run out | no: the request has ended |
  */
 object RetryPolicy {
     private val idempotentMethods =
         setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Options)
 
     fun retryAfterException(request: HttpRequestBuilder, cause: Throwable): Boolean {
-        if (request.isWebSocketUpgrade()) return false
+        if (request.isWebSocketUpgrade() || !request.executionContext.isActive) return false
         val chain = generateSequence(cause) { it.cause }.take(8).toList()
         if (chain.any(::failedBeforeSending)) return true
         if (chain.any(::timedOut)) return safeToRepeat(request)
