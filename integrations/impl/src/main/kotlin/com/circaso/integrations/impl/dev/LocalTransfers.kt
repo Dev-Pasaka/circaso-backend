@@ -26,11 +26,12 @@ import java.util.UUID
  * What a phone and a chain would do for [LogCustody] on a developer's machine, where there is neither: every wallet
  * always holds 1 000 USDC, and a prepared payment counts as signed and is confirmed after [settledAfter], with a made
  * up hash. So a sale goes from its order to its payout by itself. Only where `INTEGRATIONS_CUSTODY_LOG_PAYS` asks for
- * it, on testnet, with `CIRCASO_ENV` set to `local`.
+ * it, on testnet, with `CIRCASO_ENV` set to `local`. `INTEGRATIONS_CUSTODY_LOG_PAYS_AFTER_SECONDS` is [settledAfter]:
+ * nobody can sign or cancel there, so a long one is how an order that still waits is tried in the app.
  */
 class LocalTransfers(
     private val clock: Clock = Clock.systemUTC(),
-    private val settledAfter: Duration = Duration.ofSeconds(3),
+    private val settledAfter: Duration,
     private val notifications: () -> CustodyNotifications? = { null },
 ) {
     private val log = LoggerFactory.getLogger(LocalTransfers::class.java)

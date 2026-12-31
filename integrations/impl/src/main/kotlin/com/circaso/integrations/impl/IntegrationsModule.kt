@@ -341,9 +341,13 @@ fun integrationsModule(config: Config, secrets: Secrets) =
             // money. Not by itself there, because a wallet that is never empty can't be closed with its account.
             val isSelfPaying = custodySettings.boolean("log-pays", false) && isSetToLocal(config)
 
-            fun localOn(network: Network) =
-                LocalTransfers(notifications = { getOrNull<CustodyNotifications>() })
-                    .takeIf { isSelfPaying && network == Network.TESTNET }
+            fun localOn(network: Network): LocalTransfers? {
+                if (!isSelfPaying || network != Network.TESTNET) return null
+                return LocalTransfers(
+                    settledAfter = Duration.ofSeconds(custodySettings.long("log-pays-after-seconds", 3)),
+                    notifications = { getOrNull<CustodyNotifications>() },
+                )
+            }
 
             fun logOn(network: Network) = LogCustody(fakeOn(network, true), localOn(network))
             pick(

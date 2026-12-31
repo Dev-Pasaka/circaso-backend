@@ -12,6 +12,7 @@ import com.circaso.integrations.api.CarrierPhoneVerification
 import com.circaso.integrations.api.CollectionProviders
 import com.circaso.integrations.api.CryptoMarkets
 import com.circaso.integrations.api.CryptoPrices
+import com.circaso.integrations.api.CustodyTransactionState
 import com.circaso.integrations.api.DEV_TREASURY
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
@@ -45,6 +46,7 @@ import com.circaso.integrations.api.SpeechToText
 import com.circaso.integrations.api.StablecoinCustody
 import com.circaso.integrations.api.TextToSpeech
 import com.circaso.integrations.api.TranscriptionEvent
+import com.circaso.integrations.api.TransferRequest
 import com.circaso.integrations.api.TreasuryCustody
 import com.circaso.integrations.api.VisionModel
 import com.circaso.integrations.api.VoipPushGateway
@@ -88,13 +90,18 @@ import com.circaso.shared.Network
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import io.ktor.client.engine.mock.respondOk
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.core.qualifier.named
+import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import java.math.BigDecimal
 import java.security.KeyPairGenerator
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -845,6 +852,65 @@ class IntegrationsModuleTest {
                 assertTrue(environments.getValue(server).values.all { it == 0L }, "$server")
             }
         }
+
+    @Test
+    fun `log custody confirms a payment after the time asked for, 3 seconds by default, and only where it pays`() =
+        runBlocking<Unit> {
+            val pays = mapOf("circaso.env" to "local", "integrations.custody.log-pays" to "true")
+            val after = "integrations.custody.log-pays-after-seconds"
+            val atOnce = preparedOn(Environment.LOCAL, pays + (after to "0"))
+            val usual = preparedOn(Environment.LOCAL, pays)
+            val late = preparedOn(Environment.LOCAL, pays + (after to "3600"))
+            // The time alone turns nothing on.
+            val others =
+                listOf(
+                    preparedOn(Environment.LOCAL, mapOf("circaso.env" to "local", after to "0")),
+                    preparedOn(Environment.LOCAL, pays - "circaso.env" + (after to "0")),
+                    preparedOn(Environment.STAGING, pays + ("circaso.env" to "staging") + (after to "0")),
+                    preparedOn(Environment.LOCAL, pays + (after to "0"), Network.MAINNET),
+                )
+
+            delay(1_500)
+            assertEquals(listOf(true, false, false), listOf(atOnce, usual, late).map { it.hasConfirmed() })
+            withTimeout(10_000) { while (!usual.hasConfirmed()) delay(100) }
+            assertFalse(late.hasConfirmed())
+            assertTrue(others.none { it.hasConfirmed() })
+        }
+
+    /** The custody such a server has on [network], with one payment prepared for `u-1`. */
+    private suspend fun preparedOn(
+        environment: Environment,
+        settings: Map<String, String>,
+        network: Network = Network.TESTNET,
+    ): StablecoinCustody {
+        val koin =
+            koinApplication {
+                modules(
+                    integrationsModule(MapConfig(settings, environment = environment), noSecrets),
+                    module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                )
+            }.koin
+        val custody = (koin.get<StablecoinCustody>() as NetworkCustody).on(network)!!
+        custody.createUser("u-1")
+        custody.createWallet("u-1", UUID.randomUUID())
+        val wallet = (custody.wallets("u-1") as Resource.Success).data.single()
+        val request =
+            TransferRequest(
+                wallet.blockchain,
+                wallet.walletId,
+                "0x" + "1".repeat(40),
+                Money(1, Asset.USDC),
+                UUID.randomUUID(),
+                "ref-1",
+            )
+        assertIs<Resource.Success<*>>(custody.prepareTransfer("u-1", request))
+        return custody
+    }
+
+    private suspend fun StablecoinCustody.hasConfirmed(): Boolean =
+        (transactions("u-1", Instant.EPOCH, 10) as Resource.Success)
+            .data
+            .any { it.state == CustodyTransactionState.CONFIRMED }
 
     @Test
     fun `the partner that pays nobody is offered on a developer's machine only`() {
