@@ -62,6 +62,7 @@ class PartnerCashOutWiringTest {
             "CIRCASO_ENV" to "local",
             "REDIS_URL" to "redis://${redis.host}:${redis.getMappedPort(6379)}",
             "INTEGRATIONS_SMS_PROVIDER" to "fake",
+            "INTEGRATIONS_CUSTODY_LOG_PAYS" to "true",
             "RAMP_CREDENTIALS_MASTER_KEY" to "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
             "WARMUP_WORKERS" to "1",
             "WARMUP_ROUNDS" to "1",

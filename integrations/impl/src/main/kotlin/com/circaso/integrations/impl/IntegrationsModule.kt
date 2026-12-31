@@ -337,10 +337,13 @@ fun integrationsModule(config: Config, secrets: Secrets) =
                     current = chainsOn(network),
                 )
 
-            // Payments that confirm by themselves: on a developer's machine, and never in real money.
+            // Wallets that hold USDC and pay by themselves: asked for, on a developer's machine, and never in real
+            // money. Not by itself there, because a wallet that is never empty can't be closed with its account.
+            val isSelfPaying = custodySettings.boolean("log-pays", false) && isSetToLocal(config)
+
             fun localOn(network: Network) =
                 LocalTransfers(notifications = { getOrNull<CustodyNotifications>() })
-                    .takeIf { isSetToLocal(config) && network == Network.TESTNET }
+                    .takeIf { isSelfPaying && network == Network.TESTNET }
 
             fun logOn(network: Network) = LogCustody(fakeOn(network, true), localOn(network))
             pick(

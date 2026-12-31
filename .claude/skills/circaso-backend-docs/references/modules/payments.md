@@ -166,7 +166,7 @@ A later clear word from the partner takes an order out of `REVIEW`. Like a merch
 
 `local` ("Test partner") calls nobody and pays nobody. Only `CIRCASO_ENV` **set** to `local` offers it; no other setting can bring it to a server, and neither can leaving the variable out, although unset means local everywhere else. It works on testnet, `BASE-SEPOLIA`, with the custody settings' own USDC contract, and keeps its orders in memory. The last two digits of the whole shillings choose the story: `01` payout delayed two minutes, `02` refunded, `03` expired before it sees the USDC, anything else paid within half a minute.
 
-With `INTEGRATIONS_CUSTODY_PROVIDER=log` the USDC side runs by itself too, on testnet of a developer's machine only, by the same rule (`LocalTransfers`): every wallet always holds 1 000 USDC and a prepared W4 is confirmed after 3 seconds, as nobody can sign there. `PartnerCashOutWiringTest` walks the whole of it.
+With `INTEGRATIONS_CUSTODY_PROVIDER=log` and `INTEGRATIONS_CUSTODY_LOG_PAYS=true` (default `false`) the USDC side runs by itself too, on testnet of a developer's machine only, by the same rule (`LocalTransfers`). Leave it off otherwise: a wallet that is never empty can't be closed, so its account can't be deleted. With it, every wallet always holds 1 000 USDC and a prepared W4 is confirmed after 3 seconds, as nobody can sign there. `PartnerCashOutWiringTest` walks the whole of it.
 
 To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `PREVIEW` or `ON`, `offRampPartners` `["local"]` and `ordersAllowed` above 0. The person needs a verified email, and identity where the ramp asks for it.
 

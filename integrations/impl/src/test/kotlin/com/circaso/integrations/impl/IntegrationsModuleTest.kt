@@ -802,19 +802,20 @@ class IntegrationsModuleTest {
     }
 
     @Test
-    fun `log custody pays by itself on a developer's testnet only`() =
+    fun `log custody pays by itself only where asked, on a developer's testnet`() =
         runTest {
-            // The environment as the server takes it, and whether anybody said so.
+            val asked = "integrations.custody.log-pays" to "true"
+            // The environment as the server takes it, and what its variables say.
             val servers =
                 listOf(
-                    Environment.LOCAL to true,
-                    Environment.LOCAL to false,
-                    Environment.STAGING to true,
-                    Environment.PRODUCTION to true,
+                    Environment.LOCAL to mapOf("circaso.env" to "local", asked),
+                    Environment.LOCAL to mapOf("circaso.env" to "local"),
+                    Environment.LOCAL to mapOf(asked),
+                    Environment.STAGING to mapOf("circaso.env" to "staging", asked),
+                    Environment.PRODUCTION to mapOf("circaso.env" to "production", asked),
                 )
             val environments =
-                servers.associateWith { (environment, isSet) ->
-                    val settings = if (isSet) mapOf("circaso.env" to environment.name.lowercase()) else emptyMap()
+                servers.associateWith { (environment, settings) ->
                     val koin =
                         startKoin {
                             modules(
