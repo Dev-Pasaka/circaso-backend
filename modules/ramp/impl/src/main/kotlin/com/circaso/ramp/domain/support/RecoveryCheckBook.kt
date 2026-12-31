@@ -62,9 +62,9 @@ class RecoveryCheckBook(
             .map { settings.of(it) }
             .firstOrNull { it.kycEnvironment == LIVE && it.kycWorkflowRecovery.isNotBlank() }
 
-    /** The account's live verification, when it holds a key to compare with. */
+    /** The account's live verification, when somebody was verified there and it holds a key to compare with. */
     suspend fun personOf(account: UserId): Verification? =
-        verifications.find(Subject.user(account), LIVE)?.takeIf { it.identityKeys.isNotEmpty() }
+        verifications.find(Subject.user(account), LIVE)?.takeIf { it.wasVerified && it.identityKeys.isNotEmpty() }
 
     /** [refresh], for an open check the provider wasn't asked about in the last few seconds. */
     suspend fun refreshIfDue(check: RecoveryCheck): RecoveryCheck {
@@ -165,18 +165,33 @@ class RecoveryCheckBook(
         val keys = setOfNotNull(identityKey, personKey, accountPerson) + account.identityKeys
         val matched = decision.proofs?.let { it.documentMatches + it.faceMatches }.orEmpty()
         val own =
-            matched.mapNotNull { it.subject }.toSet().filter { isMerchantOf(keys, it) } +
+            matched
+                .mapNotNull { it.subject }
+                .toSet()
+                .filter { isMerchantOf(keys, it) || isEarlierCaseOf(check.account, it) } +
                 listOf(account.subject.reference, check.reference)
-        return RecoveryMatching.judge(
-            RecoveryFacts(
-                account = account,
-                accountPerson = accountPerson,
-                personKey = personKey,
-                identityKey = identityKey,
-                proofs = decision.proofs,
-                ownSubjects = own.toSet(),
-            ),
-        )
+        val verdict =
+            RecoveryMatching.judge(
+                RecoveryFacts(
+                    account = account,
+                    accountPerson = accountPerson,
+                    personKey = personKey,
+                    identityKey = identityKey,
+                    proofs = decision.proofs,
+                    ownSubjects = own.toSet(),
+                ),
+            )
+        return if (verdict.answer == RecoveryAnswer.SAME) confirmed(verdict, account) else verdict
+    }
+
+    /**
+     * An approval another check has replaced on the row is asked about once more: had the provider taken it back
+     * since, no webhook would have found it. Null while it can't be asked.
+     */
+    private suspend fun confirmed(verdict: RecoveryVerdict, account: Verification): RecoveryVerdict? {
+        if (account.sessionId == account.approvedSessionId) return verdict
+        val stands = documents.stillStands(account) ?: return null
+        return if (stands) verdict else RecoveryMatching.unsure(RecoveryReason.FACE_NOT_LINKED)
     }
 
     private fun personKeyOf(document: KycDocument): String? = identities.ofPerson(document)
@@ -196,6 +211,15 @@ class RecoveryCheckBook(
         val merchantId = runCatching { UUID.fromString(id) }.getOrNull() ?: return false
         val merchant = verifications.find(Subject.merchant(MerchantId(merchantId)), LIVE) ?: return false
         return merchant.approvedSessionId != null && merchant.identityKeys.any { it in keys }
+    }
+
+    /**
+     * Whether [reference] is an earlier recovery case of the same account that raised no doubt: an owner who asks a
+     * second time has been seen before. One that did stays a surprise, so a forger's earlier tries still count.
+     */
+    private suspend fun isEarlierCaseOf(account: UserId, reference: String): Boolean {
+        val earlier = RecoveryCheck.caseOf(reference)?.let { checks.find(it) } ?: return false
+        return earlier.account == account && earlier.endedWithoutDoubt
     }
 
     private suspend fun settled(

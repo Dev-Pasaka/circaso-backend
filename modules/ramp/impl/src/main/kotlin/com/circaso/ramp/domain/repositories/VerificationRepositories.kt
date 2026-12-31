@@ -68,8 +68,8 @@ interface VerificationRepository {
 
     /**
      * Holds an approved row for staff under the same guard (`IN_REVIEW`, `identity_unconfirmed`), claiming
-     * [identityKey] as [verify] does, so that barring the subject bars their document. A subject that already holds
-     * an identity key keeps it: this document can't show it is the same person's.
+     * [identityKey] as [verify] does, so that barring the subject bars their document. A subject that was
+     * verified keeps the key it has: this document can't show it is the same person's.
      */
     suspend fun hold(
         subject: Subject,

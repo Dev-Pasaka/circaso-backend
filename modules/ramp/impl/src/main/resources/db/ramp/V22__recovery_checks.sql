@@ -12,6 +12,7 @@ CREATE TABLE ramp.recovery_checks (
     session_expires_at timestamptz,
     attempts           integer     NOT NULL CHECK (attempts BETWEEN 1 AND 3),
     matched_key        text,                             -- the account's key (an HMAC) the person matched; forgotten 30 days on
+    raised_doubt       boolean     NOT NULL DEFAULT false, -- a reading showed somebody else or couldn't tell; never cleared
     checked_at         timestamptz NOT NULL,             -- when the provider was last asked: the sweep's order
     decided_at         timestamptz,
     created_at         timestamptz NOT NULL,
@@ -22,6 +23,19 @@ CREATE UNIQUE INDEX recovery_checks_session_key ON ramp.recovery_checks (session
 -- ramp.sweep-verifications: the open ones, least recently asked first; and the matched keys to forget.
 CREATE INDEX recovery_checks_open_idx ON ramp.recovery_checks (checked_at) WHERE answer = 'PENDING';
 CREATE INDEX recovery_checks_matched_idx ON ramp.recovery_checks (decided_at) WHERE matched_key IS NOT NULL;
+
+-- Who was really verified, and in which session: kept while later checks run, so a new one can't hide whose the
+-- account is. '' says "verified, in a session nobody can name any more". An older server never writes it; the code
+-- reads the row's own session first and takes a person_key as proof too.
+ALTER TABLE ramp.verifications ADD COLUMN approved_session_id text;
+UPDATE ramp.verifications SET approved_session_id = session_id
+    WHERE environment = 'LIVE'
+      AND (status = 'VERIFIED' OR (status = 'EXPIRED' AND reason = 'document_expired'));
+-- Being checked again, or ended since: a key was only ever kept with an approval, but for the ones held for staff.
+UPDATE ramp.verifications SET approved_session_id = ''
+    WHERE environment = 'LIVE' AND approved_session_id IS NULL
+      AND (identity_key IS NOT NULL OR person_key IS NOT NULL)
+      AND reason IS DISTINCT FROM 'identity_unconfirmed';
 
 -- The provider's workflow for a recovery check. Empty: none can be started.
 ALTER TABLE ramp.settings ADD COLUMN kyc_workflow_recovery text NOT NULL DEFAULT '';

@@ -1372,9 +1372,18 @@ class MemoryVerifications : VerificationRepository {
             verification.copy(
                 identityKey = before?.identityKey ?: verification.identityKey,
                 personKey = before?.personKey ?: verification.personKey,
+                approvedIn = if (before == null) verification.approvedIn else approvalKept(before, verification),
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
     }
+
+    private fun approvalKept(before: Verification, next: Verification): String? =
+        when {
+            before.environment != KycEnvironment.LIVE || before.sessionId == next.sessionId -> before.approvedIn
+            before.approvedSessionId != null -> before.approvedSessionId
+            before.approvedIn != null -> Verification.UNKNOWN_SESSION
+            else -> null
+        }
 
     override suspend fun move(
         subject: Subject,
@@ -1429,6 +1438,7 @@ class MemoryVerifications : VerificationRepository {
                 isSubmitted = false,
                 identityKey = identityKey ?: row.identityKey,
                 personKey = personKey ?: row.personKey,
+                approvedIn = if (environment == KycEnvironment.LIVE) sessionId else row.approvedIn,
                 sessionToken = null,
                 sessionUrl = null,
                 sessionExpiresAt = null,
@@ -1510,7 +1520,7 @@ class MemoryVerifications : VerificationRepository {
         if (taken) return VerifiedOutcome.IdentityInUse
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
         val moved = move(subject, environment, sessionId, held, at) ?: return VerifiedOutcome.AlreadyThere
-        val kept = moved.copy(identityKey = row.identityKey ?: identityKey)
+        val kept = moved.copy(identityKey = row.identityKey?.takeIf { row.wasVerified } ?: identityKey)
         rows[subject to environment] = kept
         return VerifiedOutcome.Moved(kept)
     }
@@ -1934,6 +1944,7 @@ class MemoryRecoveryChecks : RecoveryCheckRepository {
         sessionExpiresAt = null,
         attempts = 1,
         matchedKey = null,
+        hasRaisedDoubt = false,
         checkedAt = at,
         decidedAt = null,
         createdAt = at,
@@ -2018,6 +2029,7 @@ class MemoryRecoveryChecks : RecoveryCheckRepository {
                 answer = verdict.answer,
                 reason = verdict.reason,
                 matchedKey = verdict.matchedKey,
+                hasRaisedDoubt = row.hasRaisedDoubt || verdict.raisesDoubt,
                 decidedAt = at.takeUnless { verdict.answer == RecoveryAnswer.PENDING },
                 checkedAt = at,
                 updatedAt = at,

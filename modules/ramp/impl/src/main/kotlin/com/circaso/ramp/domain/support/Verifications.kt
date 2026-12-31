@@ -175,7 +175,7 @@ class Verifications(
         if (!startsAgain || row?.reason?.canRetry == false) return Resource.success(before)
         if (!before.canStart) return Resource.error(RampError.KycAttemptsExceeded(secondsUntil(before.retryAt, now)))
 
-        row?.let { keepPerson(it) }
+        if (row != null && !keepPerson(row)) return Resource.error(RampError.KycUnavailable)
         val session =
             when (val opened = open(subject, current, callbackUrl)) {
                 is Resource.Error -> return opened
@@ -238,19 +238,27 @@ class Verifications(
 
     /**
      * Learns who [row]'s account was verified as while its approved session is still the row's: the new session
-     * replaces it, and with it the only way to tell the same person's other document from a stranger's. When it
-     * can't be read nothing changes here, and another document than the one kept goes to staff.
+     * replaces it, and an older approval may not be readable for ever. It is the only way to tell the same person's
+     * other document from a stranger's. False while the provider can't be asked: starting now would lose it, so the
+     * person tries again in a moment. When the provider answers and no longer shows the document nothing changes
+     * here, and another document than the one kept goes to staff.
      */
-    private suspend fun keepPerson(row: Verification) {
+    private suspend fun keepPerson(row: Verification): Boolean {
         val isOlder = row.identityKey != null && row.personKey == null && row.approvedSessionId != null
-        if (row.environment != KycEnvironment.LIVE || !isOlder) return
-        val document = (documents.of(row) as? ApprovedDocuments.Read.Found)?.document ?: return
-        val personKey = identities.ofPerson(document) ?: return
+        if (row.environment != KycEnvironment.LIVE || !isOlder) return true
+        val document =
+            when (val read = documents.of(row)) {
+                ApprovedDocuments.Read.Down -> return false
+                ApprovedDocuments.Read.Gone -> return true
+                is ApprovedDocuments.Read.Found -> read.document
+            }
+        val personKey = identities.ofPerson(document) ?: return true
         try {
             rows.claimPerson(row, personKey)
         } catch (_: IdentityClaimLost) {
             // Another account of the same person claimed it first: the approval will find it in use.
         }
+        return true
     }
 
     private suspend fun open(
@@ -307,6 +315,7 @@ class Verifications(
             sessionExpiresAt = session.expiresAt ?: now.plus(current.kycPendingFor),
             identityKey = row?.identityKey,
             personKey = row?.personKey,
+            approvedIn = row?.approvedIn,
             attempts = (row?.attempts ?: 0) + count,
             attemptDay = today,
             attemptsOnDay = (row?.attemptsOn(today) ?: 0) + count,

@@ -21,6 +21,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -163,6 +164,17 @@ class RecoveryCheckDataTest {
             assertNotNull(rows.settle(case, check.sessionId!!, same, now))
             val back = assertNotNull(rows.settle(case, check.sessionId!!, RecoveryVerdict(RecoveryAnswer.PENDING), now))
             assertNull(back.matchedKey ?: back.reason ?: back.decidedAt)
+        }
+
+    @Test
+    fun `a doubt once raised stays with the case, whatever its later readings say`() =
+        runBlocking<Unit> {
+            val check = started()
+            assertFalse(fail(check)!!.hasRaisedDoubt)
+            val session = check.sessionId!!
+            assertTrue(rows.settle(case, session, RecoveryVerdict(RecoveryAnswer.DIFFERENT), now)!!.hasRaisedDoubt)
+            assertTrue(fail(check)!!.hasRaisedDoubt)
+            assertTrue(rows.settle(case, session, same, now)!!.hasRaisedDoubt)
         }
 
     @Test

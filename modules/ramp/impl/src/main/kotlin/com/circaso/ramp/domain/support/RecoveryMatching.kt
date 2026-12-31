@@ -16,7 +16,7 @@ class RecoveryFacts(
     val personKey: String?,
     val identityKey: String,
     val proofs: KycProofs?,
-    /** Our references for sessions that are no surprise: the account, this case, the same person's merchant account. */
+    /** Our references for sessions that are no surprise: the account, this case, one before it that raised no doubt, the same person's merchant account. */
     val ownSubjects: Set<String>,
 ) {
     override fun toString(): String = "RecoveryFacts(***)"

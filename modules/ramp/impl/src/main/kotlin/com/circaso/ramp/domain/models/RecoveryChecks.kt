@@ -24,6 +24,8 @@ data class RecoveryCheck(
     val attempts: Int,
     /** With [RecoveryAnswer.SAME]: the account's own key the person matched. Forgotten a while after the answer. */
     val matchedKey: String?,
+    /** Some reading of the case showed somebody else, or couldn't tell. Never taken back, however the case ended. */
+    val hasRaisedDoubt: Boolean,
     val checkedAt: Instant,
     val decidedAt: Instant?,
     val createdAt: Instant,
@@ -37,12 +39,27 @@ data class RecoveryCheck(
     /** No further session may be started for the case. */
     val isLast: Boolean get() = attempts >= MAX_ATTEMPTS
 
+    /**
+     * Whether the case is over and nothing in it spoke against its being the owner: they passed, or simply failed
+     * (a blurred photo, an expired ID, time running out).
+     */
+    val endedWithoutDoubt: Boolean
+        get() = !hasRaisedDoubt && (answer == RecoveryAnswer.SAME || answer == RecoveryAnswer.FAILED)
+
     override fun toString(): String = "RecoveryCheck($caseId, $answer)"
 
     companion object {
         const val MAX_ATTEMPTS = 3
 
-        fun referenceOf(caseId: UUID): String = "recovery:$caseId"
+        private const val REFERENCE = "recovery:"
+
+        fun referenceOf(caseId: UUID): String = "$REFERENCE$caseId"
+
+        /** The case a reference names, or null when it isn't one of ours. */
+        fun caseOf(reference: String): UUID? =
+            reference
+                .takeIf { it.startsWith(REFERENCE) }
+                ?.let { runCatching { UUID.fromString(it.removePrefix(REFERENCE)) }.getOrNull() }
     }
 }
 
@@ -52,5 +69,13 @@ data class RecoveryVerdict(
     val reason: RecoveryReason? = null,
     val matchedKey: String? = null,
 ) {
+    /** Somebody else, perhaps: another person, an unclear answer, or a face or a name the provider wouldn't pass. */
+    val raisesDoubt: Boolean
+        get() =
+            answer == RecoveryAnswer.DIFFERENT ||
+                answer == RecoveryAnswer.UNSURE ||
+                reason == RecoveryReason.FACE_MATCH ||
+                reason == RecoveryReason.NOT_APPROVED
+
     override fun toString(): String = "RecoveryVerdict($answer, $reason)"
 }

@@ -460,17 +460,112 @@ class RecoveryChecksTest {
             assertEquals(same, answerOf(proofs = proofs(faces = known)))
         }
 
+    /** Somebody at the owner's unlocked phone starts verifying the account again, and is approved as themselves. */
+    private suspend fun takenOver(): String {
+        val approved = account().sessionId!!
+        ramp.didit.set(approved, KycStatus.DOCUMENT_EXPIRED)
+        ramp.webhook(approved, KycEnvironment.LIVE)
+        ramp.verified(amina, stranger)
+        assertEquals(VerificationReason.IDENTITY_CHANGED, account().reason)
+        return approved
+    }
+
     @Test
-    fun `an account being verified again has no approved session to link a face to`() =
+    fun `the owner is still the owner after somebody else began verifying their account again`() =
         runTest {
             verified()
-            val approved = account().sessionId
-            ramp.didit.set(approved!!, KycStatus.DOCUMENT_EXPIRED)
-            ramp.webhook(approved, KycEnvironment.LIVE)
-            ramp.startKyc(amina, TESTNET)
+            val approved = takenOver()
+            val theirs = account().sessionId
+
+            assertEquals(same, answerOf(proofs = proofs(faces = listOf(match(sessionId = approved)))))
+            assertTrue(checks.stillMatches(case))
+
+            approve(proofs = proofs(faces = listOf(match(sessionId = theirs))))
+            read()
+            assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answer(), "the thief's own check links nobody")
+        }
+
+    @Test
+    fun `an approval taken back after another check replaced it links nobody`() =
+        runTest {
+            verified()
+            val approved = takenOver()
+            val linked = proofs(faces = listOf(match(sessionId = approved)))
+            start()
+            approve(proofs = linked)
+            ramp.didit.decline(approved)
+            read()
+            assertEquals(unsure(RecoveryReason.FACE_NOT_LINKED), answer())
+        }
+
+    /** An earlier case about [userId] that [end] ended, as the provider would match it. */
+    private suspend fun earlierCase(userId: UserId = amina, end: suspend (String) -> Unit): KycMatch {
+        val earlier = UUID.randomUUID()
+        checks.start(earlier, userId).value()
+        val session =
+            ramp.recoveryRows.rows
+                .getValue(earlier)
+                .sessionId!!
+        end(session)
+        ramp.webhook(session, KycEnvironment.LIVE)
+        return match("recovery:$earlier", session)
+    }
+
+    private fun ended(
+        session: String,
+        document: KycDocument = card,
+        proofs: KycProofs = proofs(),
+    ) {
+        val subject =
+            ramp.recoveryRows.rows.values
+                .first { it.sessionId == session }
+                .reference
+        ramp.didit.set(session, KycStatus.APPROVED, document, subject = subject, proofs = proofs)
+    }
+
+    @Test
+    fun `an earlier case of the same account that showed the owner, or simply failed, is no surprise`() =
+        runTest {
+            verified()
+            val owner = earlierCase { ended(it) }
+            val failed = earlierCase { ramp.didit.decline(it, KycDeclineReason.LIVENESS) }
+            assertEquals(same, answerOf(proofs = proofs(faces = listOf(match(), owner, failed))))
+        }
+
+    @Test
+    fun `an earlier case that showed somebody else, was unclear, isn't over or is another account's is`() =
+        runTest {
+            verified()
+            val other = ramp.user("+254700000033")
+            ramp.verified(other, stranger)
+            val cases =
+                listOf(
+                    earlierCase { ended(it, stranger) },
+                    earlierCase { ended(it, proofs = proofs(faces = emptyList())) },
+                    earlierCase { ramp.didit.decline(it, KycDeclineReason.FACE_MATCH) },
+                    earlierCase { ramp.didit.decline(it, KycDeclineReason.SCREENING) },
+                    earlierCase { },
+                    earlierCase(other) { ramp.didit.decline(it) },
+                    match("recovery:not-an-id"),
+                )
+            start()
+            for (earlier in cases) {
+                approve(proofs = proofs(faces = listOf(match(), earlier)))
+                read()
+                assertEquals(unsure(RecoveryReason.KNOWN_ELSEWHERE), answer())
+            }
+        }
+
+    @Test
+    fun `a case that once showed somebody else is never made good by how it ended`() =
+        runTest {
+            verified()
+            val earlier = earlierCase { ended(it, stranger) }
+            ramp.didit.decline(earlier.sessionId!!)
+            ramp.webhook(earlier.sessionId!!, KycEnvironment.LIVE)
             assertEquals(
-                unsure(RecoveryReason.FACE_NOT_LINKED),
-                answerOf(proofs = proofs(faces = listOf(match(sessionId = approved)))),
+                unsure(RecoveryReason.KNOWN_ELSEWHERE),
+                answerOf(proofs = proofs(faces = listOf(match(), earlier))),
             )
         }
 

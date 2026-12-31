@@ -311,6 +311,9 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
     val available = KycEnvironment.entries.toMutableSet()
     var failure: IntegrationError? = null
 
+    /** Why reading a decision fails while sessions still start. */
+    var decisionFailure: IntegrationError? = null
+
     private class Kept(val request: KycSessionRequest, val session: KycSession, var decision: KycDecision)
 
     private val sessions = mutableListOf<Kept>()
@@ -379,7 +382,7 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> {
-        failure?.let { return Resource.error(it) }
+        (failure ?: decisionFailure)?.let { return Resource.error(it) }
         if (environment !in available) return Resource.error(IntegrationError.NotConfigured("fake"))
         decisionQueries += sessionId
         val found = sessions.firstOrNull { it.session.sessionId == sessionId && it.request.environment == environment }

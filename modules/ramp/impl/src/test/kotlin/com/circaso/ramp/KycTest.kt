@@ -1028,6 +1028,50 @@ class KycTest {
         }
 
     @Test
+    fun `while the old approval can't be asked for no check starts, so its owner can still change document`() =
+        runTest {
+            live()
+            approve(amina, card)
+            forgetPersonKeys()
+            documentExpires(card)
+            val before = liveRow()
+            val asked = ramp.didit.started.size
+
+            ramp.didit.decisionFailure = IntegrationError.Unavailable("fake")
+            assertEquals(RampError.KycUnavailable, ramp.startKyc(amina, TESTNET).error())
+            assertEquals(asked, ramp.didit.started.size, "no session was opened")
+            assertEquals(before, liveRow())
+
+            ramp.didit.decisionFailure = null
+            approve(amina, passport)
+            assertEquals(KycState.VERIFIED, status().verification.state)
+            assertEquals(ramp.identities.ofPerson(card), liveRow().personKey)
+        }
+
+    @Test
+    fun `somebody held before they were ever verified may still verify with another document`() =
+        runTest {
+            live()
+            val foreign = KycDocument("UGA", "Passport", "ZZ0000009", null)
+            approve(amina, foreign)
+            assertEquals("identity_unconfirmed", status().verification.reason?.code)
+            assertEquals(listOf(ramp.identities.of(foreign)), liveRow().identityKeys, "kept, so a block bars it")
+            assertFalse(ramp.recoveryChecks.canBeChecked(amina), "nobody was verified here")
+            ramp.didit.decline(session())
+            ramp.webhook(session(), KycEnvironment.LIVE)
+
+            approve(amina, card)
+
+            assertEquals(KycState.VERIFIED, status().verification.state)
+            assertEquals(
+                listOf(card).flatMap {
+                    listOf(ramp.identities.of(it), ramp.identities.ofPerson(it))
+                },
+                liveRow().identityKeys,
+            )
+        }
+
+    @Test
     fun `when the old approval can't be read, a changed document on such an account is for staff`() =
         runTest {
             live()

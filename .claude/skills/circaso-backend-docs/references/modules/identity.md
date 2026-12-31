@@ -55,7 +55,7 @@ interface GroupMembership {
 // Implemented by the ramp, wired in app (account recovery, 2026-12-31; nothing calls it yet). Who an account was
 // verified as is the ramp's, which sits above identity. Rules: ramp.md, "Recovery checks".
 interface RecoveryChecks {
-    suspend fun canBeChecked(account: UserId): Boolean                    // a live identity key is held
+    suspend fun canBeChecked(account: UserId): Boolean                    // verified live, and a key is held
     suspend fun start(caseId: UUID, account: UserId): Resource<RecoveryCheckLink>   // token, url: never stored; ramp.* codes
     suspend fun result(caseId: UUID): RecoveryCheckResult?                // PENDING | SAME | DIFFERENT | UNSURE | FAILED, reason, flags
     suspend fun stillMatches(caseId: UUID): Boolean                       // asked again just before the swap; false when unsure

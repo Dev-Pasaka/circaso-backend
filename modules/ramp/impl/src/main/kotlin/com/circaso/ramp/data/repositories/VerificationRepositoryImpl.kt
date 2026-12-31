@@ -23,6 +23,7 @@ import com.circaso.shared.UserId
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
+import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -36,6 +37,7 @@ import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.not
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.stringParam
@@ -76,6 +78,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
 
     override suspend fun save(verification: Verification) {
         database.tx("verifications.save") {
+            keepApproval(verification)
             VerificationsTable.upsert(
                 keys =
                     arrayOf(
@@ -88,6 +91,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                     listOf(
                         VerificationsTable.identityKey,
                         VerificationsTable.personKey,
+                        VerificationsTable.approvedSessionId,
                         VerificationsTable.createdAt,
                     ),
             ) {
@@ -104,6 +108,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[sessionExpiresAt] = verification.sessionExpiresAt
                 it[identityKey] = verification.identityKey
                 it[personKey] = verification.personKey
+                it[approvedSessionId] = verification.approvedIn
                 it[attempts] = verification.attempts
                 it[attemptDay] = verification.attemptDay
                 it[attemptsOnDay] = verification.attemptsOnDay
@@ -113,6 +118,28 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[createdAt] = verification.createdAt
                 it[updatedAt] = verification.updatedAt
             }
+        }
+    }
+
+    /**
+     * Before another session replaces the row's: the approval that stands stays known by its session, also one an
+     * older server wrote without naming it, and one that was taken back is known only to have happened. Decided on
+     * the row as it is, so an approval that landed a moment ago isn't lost.
+     */
+    private suspend fun keepApproval(next: Verification) {
+        val approved = VerificationsTable.approvedSessionId
+        val current = VerificationsTable.sessionId
+        val hasExpired =
+            (VerificationsTable.status eq VerificationStatus.EXPIRED.name) and
+                (VerificationsTable.reason eq VerificationReason.DOCUMENT_EXPIRED.code)
+        val stands = (VerificationsTable.status eq VerificationStatus.VERIFIED.name) or hasExpired
+        val isReplaced =
+            row(next.subject, next.environment) and
+                (VerificationsTable.environment eq KycEnvironment.LIVE.name) and
+                (current neq next.sessionId)
+        VerificationsTable.update({ isReplaced and stands }) { it[approved] = current }
+        VerificationsTable.update({ isReplaced and not(stands) and (approved eq current) }) {
+            it[approved] = Verification.UNKNOWN_SESSION
         }
     }
 
@@ -148,6 +175,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         return claim(subject, environment, sessionId, identityKey, personKey, verified, at, mayBecome) {
             if (identityKey != null) it[VerificationsTable.identityKey] = identityKey
             if (personKey != null) it[VerificationsTable.personKey] = personKey
+            if (environment == KycEnvironment.LIVE) it[VerificationsTable.approvedSessionId] = sessionId
         }
     }
 
@@ -160,7 +188,9 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
     ): VerifiedOutcome {
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
         return claim(subject, environment, sessionId, identityKey, null, held, at, Op.TRUE) {
-            it[VerificationsTable.identityKey] = Coalesce(VerificationsTable.identityKey, stringParam(identityKey))
+            val shown = stringParam(identityKey)
+            it[VerificationsTable.identityKey] =
+                Case().When(wasVerified(), Coalesce(VerificationsTable.identityKey, shown)).Else(shown)
         }
     }
 
@@ -231,10 +261,16 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         val sameDocument = heldDocument.isNull() or (heldDocument eq identityKey)
         return when {
             identityKey == null && personKey == null -> Op.TRUE
-            personKey == null -> sameDocument
-            else -> (heldPerson eq personKey) or (heldPerson.isNull() and sameDocument)
+            personKey == null -> not(wasVerified()) or sameDocument
+            else -> not(wasVerified()) or (heldPerson eq personKey) or (heldPerson.isNull() and sameDocument)
         }
     }
+
+    /** [Verification.wasVerified], on the row as it is when it is written. */
+    private fun wasVerified(): Op<Boolean> =
+        VerificationsTable.approvedSessionId.isNotNull() or
+            VerificationsTable.personKey.isNotNull() or
+            VerificationsTable.verifiedAt.isNotNull()
 
     private suspend fun isTaken(
         subject: Subject,
@@ -441,6 +477,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             sessionExpiresAt = this[VerificationsTable.sessionExpiresAt],
             identityKey = this[VerificationsTable.identityKey],
             personKey = this[VerificationsTable.personKey],
+            approvedIn = this[VerificationsTable.approvedSessionId],
             attempts = this[VerificationsTable.attempts],
             attemptDay = this[VerificationsTable.attemptDay],
             attemptsOnDay = this[VerificationsTable.attemptsOnDay],

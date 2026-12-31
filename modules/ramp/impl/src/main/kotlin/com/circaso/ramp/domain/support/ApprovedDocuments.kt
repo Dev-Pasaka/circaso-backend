@@ -26,12 +26,26 @@ class ApprovedDocuments(private val providers: KycProviders, private val identit
         data object Down : Read
     }
 
+    /** From the session the account was approved in, whatever was started since. */
     suspend fun of(row: Verification): Read {
-        val sessionId = row.sessionId ?: return Read.Gone
+        val sessionId = row.approvedSessionId ?: row.sessionId ?: return Read.Gone
         val provider = providers.named(row.provider) ?: return Read.Gone
         return when (val asked = provider.decision(row.environment, sessionId)) {
             is Resource.Success -> documentIn(asked.data, row)?.let { Read.Found(it) } ?: Read.Gone
             is Resource.Error -> if (asked.error is IntegrationError.Unavailable) Read.Down else Read.Gone
+        }
+    }
+
+    /**
+     * Whether the provider still stands by the approval in [Verification.approvedSessionId]: once another check has
+     * replaced it on the row, nothing else would tell us it was taken back. Null while it can't be asked.
+     */
+    suspend fun stillStands(row: Verification): Boolean? {
+        val sessionId = row.approvedSessionId ?: return false
+        val provider = providers.named(row.provider) ?: return false
+        return when (val asked = provider.decision(row.environment, sessionId)) {
+            is Resource.Success -> asked.data.status in APPROVED && asked.data.subject == row.subject.reference
+            is Resource.Error -> if (asked.error is IntegrationError.Rejected) false else null
         }
     }
 

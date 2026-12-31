@@ -120,6 +120,11 @@ data class Verification(
     val identityKey: String?,
     /** The key of the person, whatever document they showed; null on a live approval from before it existed. */
     val personKey: String? = null,
+    /**
+     * The session of the last live approval, kept while later checks run (V22): read it as [approvedSessionId].
+     * [UNKNOWN_SESSION] when the account was verified and nobody can say in which session, or that one was taken back.
+     */
+    val approvedIn: String? = null,
     /** Sessions ever started. */
     val attempts: Int,
     /** The Nairobi day [attemptsOnDay] counts, null before the first. */
@@ -136,22 +141,31 @@ data class Verification(
     val identityKeys: List<String> get() = listOfNotNull(identityKey, personKey)
 
     /**
-     * The session this account was last approved in, while nothing has replaced it or taken it back: the one a face or
-     * a document may be compared with. An approval whose document has since expired still counts.
+     * The session this account was last approved in, unless it was taken back: the one a face or a document may be
+     * compared with, whatever checks were started since. An approval whose document has expired still counts. The
+     * row's own session is looked at first, because an older server doesn't write [approvedIn].
      */
     val approvedSessionId: String?
         get() {
             val hasExpired = status == VerificationStatus.EXPIRED && reason == VerificationReason.DOCUMENT_EXPIRED
             val stands = verifiedAt != null && (status == VerificationStatus.VERIFIED || hasExpired)
-            return sessionId.takeIf { stands }
+            return if (stands) sessionId else approvedIn?.takeUnless { it == UNKNOWN_SESSION || it == sessionId }
         }
 
     /**
-     * Whether an approval that gives these keys may write them here: nothing was kept yet, or they are the same
+     * Whether somebody was ever verified here, so that the keys are the account's person's. Without it a key is only
+     * the document of somebody held for staff, kept so that barring them bars it. A person key says so by itself: it
+     * is written with an approval only.
+     */
+    val wasVerified: Boolean get() = approvedIn != null || personKey != null || verifiedAt != null
+
+    /**
+     * Whether an approval that gives these keys may write them here: nobody was verified yet, or they are the same
      * person's. Without a person key on the row only the same document says so.
      */
     fun mayBecome(identityKey: String?, personKey: String?): Boolean =
         when {
+            !wasVerified -> true
             identityKey == null && personKey == null -> true
             this.personKey != null && personKey != null -> this.personKey == personKey
             this.identityKey != null -> this.identityKey == identityKey
@@ -180,6 +194,11 @@ data class Verification(
             sessionExpiresAt?.isAfter(now) != false
 
     override fun toString(): String = "Verification($subject, $environment, $status)"
+
+    companion object {
+        /** An approval happened, in a session that can't be named. */
+        const val UNKNOWN_SESSION = ""
+    }
 }
 
 /**

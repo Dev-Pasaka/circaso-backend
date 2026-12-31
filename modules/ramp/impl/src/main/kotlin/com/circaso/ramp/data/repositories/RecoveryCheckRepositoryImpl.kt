@@ -174,6 +174,7 @@ class RecoveryCheckRepositoryImpl(private val database: Database) : RecoveryChec
                 it[RecoveryChecksTable.answer] = verdict.answer.name
                 it[RecoveryChecksTable.reason] = verdict.reason?.code
                 it[RecoveryChecksTable.matchedKey] = verdict.matchedKey
+                if (verdict.raisesDoubt) it[RecoveryChecksTable.raisedDoubt] = true
                 it[RecoveryChecksTable.decidedAt] = at.takeUnless { verdict.answer == RecoveryAnswer.PENDING }
                 it[RecoveryChecksTable.checkedAt] = at
                 it[RecoveryChecksTable.updatedAt] = at
@@ -258,6 +259,7 @@ class RecoveryCheckRepositoryImpl(private val database: Database) : RecoveryChec
             sessionExpiresAt = this[RecoveryChecksTable.sessionExpiresAt],
             attempts = this[RecoveryChecksTable.attempts],
             matchedKey = this[RecoveryChecksTable.matchedKey],
+            hasRaisedDoubt = this[RecoveryChecksTable.raisedDoubt],
             checkedAt = this[RecoveryChecksTable.checkedAt],
             decidedAt = this[RecoveryChecksTable.decidedAt],
             createdAt = this[RecoveryChecksTable.createdAt],

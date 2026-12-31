@@ -402,6 +402,123 @@ class KycDataTest {
         }
 
     @Test
+    fun `a held document of somebody never verified gives way to the next one, held or approved`() =
+        runBlocking<Unit> {
+            val bob = started(user())
+            rows.hold(bob.subject, bob.environment, bob.sessionId!!, "passport", now)
+            val again = started(bob.subject)
+            rows.hold(again.subject, again.environment, again.sessionId!!, "other passport", now)
+            assertEquals("other passport", rows.find(bob.subject, KycEnvironment.LIVE)!!.identityKey)
+
+            val third = started(bob.subject)
+            val verified = rows.verify(third.subject, third.environment, third.sessionId!!, "card", "person", now)
+            assertEquals(listOf("card", "person"), assertIs<VerifiedOutcome.Moved>(verified).verification.identityKeys)
+        }
+
+    private suspend fun live(subject: Subject) = rows.find(subject, KycEnvironment.LIVE)!!
+
+    @Test
+    fun `the approved session outlives the checks started after it, and is forgotten once it is taken back`() =
+        runBlocking<Unit> {
+            val row = started(user())
+            assertNull(live(row.subject).approvedSessionId)
+            rows.verify(row.subject, row.environment, row.sessionId!!, "card-1", "person-1", now)
+            assertEquals(row.sessionId, live(row.subject).approvedSessionId)
+
+            val second = started(row.subject)
+            val declined = VerificationChange(VerificationStatus.DECLINED, VerificationReason.DOCUMENT)
+            rows.move(second.subject, second.environment, second.sessionId!!, declined, now)
+            started(row.subject)
+            assertEquals(row.sessionId, live(row.subject).approvedSessionId)
+
+            val third = live(row.subject)
+            rows.verify(third.subject, third.environment, third.sessionId!!, "card-2", "person-1", now)
+            rows.move(third.subject, third.environment, third.sessionId!!, declined, now)
+            assertNull(live(row.subject).approvedSessionId, "a reviewer took it back")
+            started(row.subject)
+            assertNull(live(row.subject).approvedSessionId)
+            assertTrue(live(row.subject).wasVerified, "and the account still keeps its person")
+        }
+
+    @Test
+    fun `a row an older server verified keeps its approved session and its person`() =
+        runBlocking<Unit> {
+            val row = started(user())
+            rows.verify(row.subject, row.environment, row.sessionId!!, "card-1", null, now)
+            sql("UPDATE ramp.verifications SET approved_session_id = NULL")
+            assertEquals(row.sessionId, live(row.subject).approvedSessionId)
+
+            val next = started(row.subject)
+            assertEquals(row.sessionId, live(row.subject).approvedSessionId)
+            assertEquals(
+                VerifiedOutcome.IdentityChanged,
+                rows.verify(next.subject, next.environment, next.sessionId!!, "card-2", "person-2", now),
+            )
+        }
+
+    @Test
+    fun `the migration names the approved session where it is known and guards the accounts where it isn't`() =
+        runBlocking<Unit> {
+            val verified = VerificationStatus.VERIFIED to null
+            val expired = VerificationStatus.EXPIRED to "document_expired"
+            val rechecking = VerificationStatus.PENDING to null
+            val held = VerificationStatus.IN_REVIEW to "identity_unconfirmed"
+            val lapsed = VerificationStatus.EXPIRED to "session_expired"
+
+            suspend fun older(
+                state: Pair<VerificationStatus, String?>,
+                key: String?,
+                environment: KycEnvironment = KycEnvironment.LIVE,
+            ): Pair<Verification, () -> String?> {
+                val row = started(user(), environment)
+                val reason = state.second?.let { "'$it'" } ?: "NULL"
+                val identity = key?.let { "'$it'" } ?: "NULL"
+                sql(
+                    "UPDATE ramp.verifications SET status = '${state.first}', reason = $reason, " +
+                        "identity_key = $identity WHERE session_id = '${row.sessionId}'",
+                )
+                val query = "SELECT approved_session_id FROM ramp.verifications WHERE session_id = '${row.sessionId}'"
+                return row to { text(query) }
+            }
+            val named = listOf(older(verified, "k1"), older(expired, "k2"))
+            val guarded = listOf(older(rechecking, "k3"), older(lapsed, "k4"))
+            val neither =
+                listOf(older(rechecking, null), older(held, "k5"), older(verified, null, KycEnvironment.SANDBOX))
+
+            backfill().forEach { sql(it) }
+
+            named.forEach { (row, approved) -> assertEquals(row.sessionId, approved()) }
+            guarded.forEach { (row, approved) ->
+                assertEquals("", approved())
+                assertNull(rows.bySession(row.sessionId!!)!!.approvedSessionId, "which one isn't known")
+                assertTrue(rows.bySession(row.sessionId!!)!!.wasVerified)
+            }
+            neither.forEach { (_, approved) -> assertNull(approved()) }
+        }
+
+    /** The migration's own updates, run again over rows as an older server left them. */
+    private fun backfill(): List<String> =
+        javaClass
+            .getResource("/db/ramp/V22__recovery_checks.sql")!!
+            .readText()
+            .lines()
+            .joinToString("\n") { it.substringBefore("--") }
+            .split(";")
+            .map { it.trim() }
+            .filter { it.startsWith("UPDATE ramp.verifications") }
+            .also { assertEquals(2, it.size) }
+
+    private fun text(query: String): String? =
+        TestPostgres.superuser { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(query).use { result ->
+                    result.next()
+                    result.getString(1)
+                }
+            }
+        }
+
+    @Test
     fun `two people approved on one account at the same moment - the first is kept, never replaced`() =
         runBlocking<Unit> {
             repeat(20) { turn ->
