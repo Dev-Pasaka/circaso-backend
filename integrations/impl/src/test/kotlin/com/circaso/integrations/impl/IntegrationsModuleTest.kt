@@ -30,6 +30,7 @@ import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.ModelMessage
 import com.circaso.integrations.api.ModelPurpose
 import com.circaso.integrations.api.ModelRequest
+import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PhoneVerificationGateway
 import com.circaso.integrations.api.PushGateway
 import com.circaso.integrations.api.PushMessage
@@ -69,6 +70,7 @@ import com.circaso.integrations.impl.dev.NoAiBilling
 import com.circaso.integrations.impl.dev.NoCryptoMarkets
 import com.circaso.integrations.impl.dev.NoCryptoPrices
 import com.circaso.integrations.impl.didit.DiditKyc
+import com.circaso.integrations.impl.fonbnk.FonbnkWebhook
 import com.circaso.integrations.impl.llm.RetryingLanguageModel
 import com.circaso.integrations.impl.llm.RoutedLanguageModel
 import com.circaso.integrations.impl.llm.UnavailableLanguageModel
@@ -705,9 +707,9 @@ class IntegrationsModuleTest {
             assertTrue((custody.createWallet("u-1", UUID.randomUUID()) as Resource.Success).data.needsSignature)
             assertEquals(1, (custody.wallets("u-1") as Resource.Success).data.size)
             assertEquals(
-                listOf("didit", "payhero"),
+                listOf("didit", "fonbnk", "payhero"),
                 koin.getAll<WebhookVendor>().map { it.name }.sorted(),
-                "only PayHero's and Didit's, always served",
+                "only PayHero's, Didit's and Fonbnk's, always served",
             )
         }
 
@@ -732,7 +734,7 @@ class IntegrationsModuleTest {
             val offered = server.get<CollectionProviders>()
             assertEquals(listOf("payhero"), offered.names, "$environment")
             assertNull(offered.named("log"), "log reports every prompt paid: never on a server")
-            assertEquals(listOf("didit", "payhero"), server.getAll<WebhookVendor>().map { it.name }.sorted())
+            assertEquals(listOf("didit", "fonbnk", "payhero"), server.getAll<WebhookVendor>().map { it.name }.sorted())
             stopKoin()
         }
     }
@@ -779,6 +781,67 @@ class IntegrationsModuleTest {
                 .named("didit")!!
         assertTrue(both.isAvailable(KycEnvironment.SANDBOX) && both.isAvailable(KycEnvironment.LIVE))
     }
+
+    @Test
+    fun `Fonbnk is always offered, and without both keys it is unavailable and the server starts`() {
+        val incomplete =
+            listOf(
+                emptyMap(),
+                mapOf("fonbnk.client-id" to "id"),
+                mapOf("fonbnk.api-secret" to "c2VjcmV0"),
+                mapOf("fonbnk.client-id" to " ", "fonbnk.api-secret" to "c2VjcmV0"),
+                mapOf("fonbnk.client-id" to "id", "fonbnk.api-secret" to "not base64!"),
+            )
+        for (secrets in incomplete) {
+            val partners = koin(secrets).get<PaymentPartners>()
+            assertEquals(listOf("fonbnk"), partners.names)
+            assertFalse(partners.named("fonbnk")!!.isAvailable(Network.MAINNET), "${secrets.keys}")
+            assertNull(partners.named("nope"))
+            stopKoin()
+        }
+    }
+
+    @Test
+    fun `Fonbnk's reads and its orders have a client each, and neither ever repeats a call`() {
+        val clients = FakeHttpClients { _ -> respondOk() }
+        val secrets = mapOf("fonbnk.client-id" to "id", "fonbnk.api-secret" to "c2VjcmV0")
+        val koin =
+            startKoin {
+                modules(
+                    integrationsModule(
+                        MapConfig(emptyMap()),
+                        object : Secrets {
+                            override fun get(name: String): String? = secrets[name]
+                        },
+                    ),
+                    module { single<HttpClients> { clients } },
+                )
+            }.koin
+
+        val fonbnk = koin.get<PaymentPartners>().named("fonbnk")!!
+        assertTrue(fonbnk.isAvailable(Network.MAINNET))
+        assertFalse(fonbnk.isAvailable(Network.TESTNET))
+        assertEquals(listOf("fonbnk", "fonbnk-orders"), clients.names)
+        for (config in clients.configs.values) {
+            assertEquals(1, config.maxAttempts)
+            assertEquals(30, config.requestTimeout.seconds)
+            assertEquals("https://api.fonbnk.com", config.baseUrl)
+        }
+        assertTrue(clients.requests.isEmpty(), "starting up calls nobody")
+    }
+
+    @Test
+    fun `Fonbnk's webhook is served with nothing listening, and refuses an order's change so that it comes again`() =
+        runTest {
+            val webhook =
+                koin(mapOf("fonbnk.webhook-secret" to "s")).getAll<WebhookVendor>().single {
+                    it.name ==
+                        "fonbnk"
+                }
+            assertIs<FonbnkWebhook>(webhook)
+            val body = """{"event":"order-status-change","data":{"order":{"_id":"o-1"}}}"""
+            assertIs<Resource.Error>(webhook.translate(body.toByteArray()))
+        }
 
     @Test
     fun `exchange rates default to log, which knows a few currencies and no others`() =
@@ -829,7 +892,7 @@ class IntegrationsModuleTest {
         assertEquals(setOf(Network.TESTNET), custody.networks, "no CIRCLE_MAINNET_API_KEY: mainnet is unavailable")
         assertEquals(listOf("BASE-SEPOLIA", "SOL-DEVNET"), custody.supported.chains.map { it.blockchain })
         val webhooks = koin.getAll<WebhookVendor>().map { it.name }.sorted()
-        assertEquals(listOf("circle", "circle-mainnet", "didit", "payhero"), webhooks)
+        assertEquals(listOf("circle", "circle-mainnet", "didit", "fonbnk", "payhero"), webhooks)
         assertEquals(listOf("circle"), clients.names)
         assertEquals("https://api.circle.com", clients.configs.getValue("circle").baseUrl)
     }
