@@ -410,8 +410,81 @@ class HeldIdentitiesTest {
             assertEquals(before, account())
             assertFalse(ramp.resetVerification(subject, KycEnvironment.SANDBOX).value(), "the other one is free to go")
 
+            assertEquals(RampError.VerificationHeld, ramp.resetByTwo(subject).error(), "nor by two")
+            assertEquals(before, account())
+
             keep().value()
+            assertTrue(ramp.resetByTwo(subject).value())
+        }
+
+    // The reset of an account somebody was verified on takes two ADMINs
+
+    private suspend fun check(readAt: Instant = account().updatedAt) =
+        ramp.checkVerifiedReset(subject, KycEnvironment.LIVE, readAt)
+
+    @Test
+    fun `an account that was ever verified isn't reset by one admin, whatever state it is in`() =
+        runTest {
+            live()
+            ramp.verified(amina, card)
+            val key = subject to KycEnvironment.LIVE
+            val verified = account()
+            val states =
+                listOf(
+                    VerificationStatus.VERIFIED to null,
+                    VerificationStatus.PENDING to null,
+                    VerificationStatus.IN_REVIEW to null,
+                    VerificationStatus.DECLINED to VerificationReason.DECLINED,
+                    VerificationStatus.EXPIRED to VerificationReason.DOCUMENT_EXPIRED,
+                )
+            for ((status, reason) in states) {
+                // An older server leaves no approved session behind; the person key still says somebody was verified.
+                val row = verified.copy(status = status, reason = reason, verifiedAt = null, approvedIn = null)
+                ramp.verificationRows.rows[key] = row
+                assertTrue(row.toOps().resetNeedsApproval, "$status")
+                val alone = ramp.resetVerification(subject, KycEnvironment.LIVE).error()
+                assertEquals(RampError.VerificationResetNeedsApproval, alone, "$status")
+                assertEquals(row, account())
+                check().value()
+            }
+        }
+
+    @Test
+    fun `two admins reset the reading they agreed on and no other, and asking again finds nothing left`() =
+        runTest {
+            live()
+            ramp.verified(amina, card)
+            val read = account()
+            assertEquals(RampError.VerificationChanged, check(read.updatedAt.minusSeconds(1)).error())
+            ramp.clock.advance(60)
+            ramp.didit.set(read.sessionId!!, KycStatus.DOCUMENT_EXPIRED, card)
+            ramp.webhook(read.sessionId, KycEnvironment.LIVE)
+            val moved = account()
+            val late = ramp.resetVerified(subject, KycEnvironment.LIVE, read.updatedAt)
+            assertEquals(RampError.VerificationChanged, late.error())
+            assertEquals(moved, account())
+
+            check().value()
+            assertTrue(ramp.resetByTwo(subject).value())
+            assertFalse(ramp.resetVerified(subject, KycEnvironment.LIVE, moved.updatedAt).value())
+            assertEquals(RampError.VerificationChanged, check(moved.updatedAt).error(), "nothing to ask for")
+        }
+
+    @Test
+    fun `one admin is enough where nobody was verified, and in the sandbox`() =
+        runTest {
+            live()
+            ramp.verified(amina, unnumbered)
+            assertFalse(account().toOps().resetNeedsApproval)
+            assertEquals(RampError.VerificationApprovalNotNeeded, check().error())
             assertTrue(ramp.resetVerification(subject, KycEnvironment.LIVE).value())
+            assertEquals(RampError.VerificationChanged, check(ramp.clock.instant()).error())
+
+            val nobody = Subject.merchant(MerchantId.new())
+            val missing = ramp.checkVerifiedReset(nobody, KycEnvironment.LIVE, ramp.clock.instant())
+            assertEquals(RampError.MerchantNotFound, missing.error())
+            val gone = ramp.resetVerified(nobody, KycEnvironment.LIVE, ramp.clock.instant())
+            assertEquals(RampError.MerchantNotFound, gone.error())
         }
 
     private companion object {

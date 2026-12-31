@@ -213,6 +213,7 @@ import com.circaso.ramp.domain.usecases.CallbackSigningSecret
 import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
 import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
@@ -281,6 +282,7 @@ import com.circaso.ramp.domain.usecases.RequestSecurityCode
 import com.circaso.ramp.domain.usecases.RequestSignInCode
 import com.circaso.ramp.domain.usecases.ResetMerchantVerification
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.ResolveSession
 import com.circaso.ramp.domain.usecases.RestoreSessions
@@ -751,6 +753,8 @@ fun rampModule(config: Config): Module =
         single { AnnounceVerifications(get(), get(), get(), get(), clock) }
         single { ResetMerchantVerification(get(), get()) }
         single { KeepVerifiedOwner(get(), get()) }
+        single { ResetVerifiedAccount(get(), get()) }
+        single { CheckVerifiedReset(get(), get()) }
         single { ListKycProviders(get()) }
         single { CreateQuote(get(), get(), get(), get(), clock, get(), get()) }
         single { PurchaseRouting(get(), get(), get(), clock) }
@@ -943,6 +947,8 @@ fun rampModule(config: Config): Module =
                 resetVerification = get(),
                 resetMerchantVerificationUseCase = get(),
                 keepVerifiedOwner = get(),
+                resetVerifiedAccount = get(),
+                checkVerifiedReset = get(),
                 resolveOrder = get(),
                 listStaffWithdrawals = get(),
             )

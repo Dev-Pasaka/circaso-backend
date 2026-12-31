@@ -845,7 +845,7 @@ class KycTest {
 
             assertTrue(status().blocked)
             assertEquals(listOf(amina, amina), ramp.blocks.rows.mapNotNull { it.sourceUserId })
-            ramp.resetVerification(aminaSubject, KycEnvironment.LIVE)
+            assertTrue(ramp.resetByTwo(aminaSubject).value())
             val again = ramp.user("+254700000021")
             approve(again, passport)
             assertEquals("blocked", status(again).verification.reason?.code)
@@ -910,7 +910,7 @@ class KycTest {
             approve(reset, KycDocument("KEN", "Identity Card", "200000033", "10000016"))
             forgetPersonKeys()
             listOf(amina, reset).forEach { ramp.blockUser(it, BlockReason.OPS, "why", "staff-1") }
-            ramp.resetVerification(Subject.user(reset), KycEnvironment.LIVE)
+            assertTrue(ramp.resetByTwo(Subject.user(reset)).value())
             ramp.didit.approve(session(), KycDocument("KEN", "Identity Card", "200000017", null))
 
             val report = rekey(apply = false)
@@ -1172,8 +1172,8 @@ class KycTest {
             ramp.webhook(session(bob), KycEnvironment.LIVE)
             assertEquals("identity_in_use", status(bob).verification.reason?.code)
 
-            // Amina lost that account: staff release her identity, then let Bob (her new account) start over.
-            assertTrue(ramp.resetVerification(aminaSubject, KycEnvironment.LIVE).value())
+            // Amina lost that account: two admins release her identity, then one lets Bob (her new account) start over.
+            assertTrue(ramp.resetByTwo(aminaSubject).value())
             assertTrue(ramp.resetVerification(Subject.user(bob), KycEnvironment.LIVE).value())
             assertFalse(ramp.resetVerification(Subject.user(bob), KycEnvironment.LIVE).value())
 

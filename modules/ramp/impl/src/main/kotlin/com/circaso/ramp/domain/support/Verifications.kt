@@ -233,21 +233,64 @@ class Verifications(
     /**
      * Removes the subject's verification in [environment], freeing its keys; whether there was one. A user's live
      * one going away takes their verified badge with it (`ramp.UserVerificationChanged`). Refused, under the row's
-     * lock, while it is held from its owner: without its keys and its approved session the account would be
-     * whoever verifies next, and that may be the very person it is held for.
+     * lock, while it is held from its owner, and where somebody was verified before: without its keys and its
+     * approved session the account would be whoever verifies next. The second takes two ADMINs ([resetVerified]).
      */
-    suspend fun reset(subject: Subject, environment: KycEnvironment): Resource<Boolean> {
+    suspend fun reset(subject: Subject, environment: KycEnvironment): Resource<Boolean> =
+        remove(subject, environment) { row ->
+            when {
+                row.isHeldFromOwner -> RampError.VerificationHeld
+                row.isResetByTwo -> RampError.VerificationResetNeedsApproval
+                else -> null
+            }
+        }
+
+    /**
+     * [reset] once two ADMINs agreed on the row they read at [readAt]: refused when it moved since, and never done to
+     * a held one. With no row there is nothing left to do, so asking twice is safe.
+     */
+    suspend fun resetVerified(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Boolean> = remove(subject, environment) { movedOrHeld(it, readAt) }
+
+    /** Whether [resetVerified] would do something now: why not, or null. */
+    suspend fun objectionToReset(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): RampError? {
+        val row = rows.find(subject, environment) ?: return RampError.VerificationChanged
+        return movedOrHeld(row, readAt) ?: RampError.VerificationApprovalNotNeeded.takeUnless { row.isResetByTwo }
+    }
+
+    private fun movedOrHeld(row: Verification, readAt: Instant): RampError? =
+        when {
+            row.isHeldFromOwner -> RampError.VerificationHeld
+            row.updatedAt != readAt -> RampError.VerificationChanged
+            else -> null
+        }
+
+    /** Deletes the row unless [objection], asked under its lock, has one. */
+    private suspend fun remove(
+        subject: Subject,
+        environment: KycEnvironment,
+        objection: (Verification) -> RampError?,
+    ): Resource<Boolean> {
         val now = clock.instant()
+        val outcome =
+            transactor.attempt("kyc.reset") {
+                val row = rows.lock(subject).firstOrNull { it.environment == environment }
+                row?.let(objection)?.let { return@attempt Resource.error(it) }
+                val removed = rows.delete(subject, environment)
+                Resource.success(removed to removed?.let { removal(it, now) }?.also { outbox.write(it) })
+            }
         val (removed, event) =
-            transactor.run("kyc.reset") {
-                val isHeld = rows.lock(subject).any { it.environment == environment && it.isHeldFromOwner }
-                if (isHeld) {
-                    null
-                } else {
-                    val removed = rows.delete(subject, environment)
-                    removed to removed?.let { removal(it, now) }?.also { outbox.write(it) }
-                }
-            } ?: return Resource.error(RampError.VerificationHeld)
+            when (outcome) {
+                is Resource.Error -> return outcome
+                is Resource.Success -> outcome.data
+            }
         event?.let { bus.publish(it) }
         return Resource.success(removed != null)
     }

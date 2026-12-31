@@ -26,11 +26,11 @@ class StaffRoster(private val staff: StaffRepository, private val settings: OpsS
     }
 
     /** Bootstrap admins first, then the table's rows not shadowed by them. */
-    suspend fun all(limit: Int): List<Staff> {
-        val fromConfig = settings.bootstrapAdmins.sorted().map(::bootstrap)
-        val rows = staff.list(limit).filter { it.email !in settings.bootstrapAdmins }
-        return fromConfig + rows
-    }
+    suspend fun all(limit: Int): List<Staff> = everyone(staff.list(limit))
+
+    /** The staff list when the table holds [rows]. */
+    fun everyone(rows: List<Staff>): List<Staff> =
+        settings.bootstrapAdmins.sorted().map(::bootstrap) + rows.filter { it.email !in settings.bootstrapAdmins }
 
     fun isBootstrap(email: String): Boolean = normalise(email) in settings.bootstrapAdmins
 

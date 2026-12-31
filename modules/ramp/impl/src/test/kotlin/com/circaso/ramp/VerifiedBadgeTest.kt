@@ -102,7 +102,7 @@ class VerifiedBadgeTest {
             ramp.webhook(session(), KycEnvironment.LIVE)
             ramp.clock.now = ramp.clock.now.plusSeconds(60)
 
-            assertTrue((ramp.resetVerification(Subject.user(amina), KycEnvironment.LIVE) as Resource.Success).data)
+            assertTrue((ramp.resetByTwo(Subject.user(amina)) as Resource.Success).data)
 
             val event = announced().last()
             assertFalse(event.verified)

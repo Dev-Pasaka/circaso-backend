@@ -137,8 +137,82 @@ class FakeRampAdmin : RampAdmin {
         if (environment.uppercase() !in listOf("SANDBOX", "LIVE")) {
             return Resource.Error(RampRefusal("request.malformed", ErrorKind.INVALID))
         }
+        val row = row(who, environment)
+        if (row?.canKeepOwner == true) return Resource.Error(held)
+        if (row?.resetNeedsApproval == true) {
+            return Resource.Error(RampRefusal("ramp.verification_reset_needs_approval", ErrorKind.CONFLICT))
+        }
         resets += Triple(who, environment.uppercase(), by)
         return Resource.success(Unit)
+    }
+
+    private val held = RampRefusal("ramp.verification_held", ErrorKind.CONFLICT)
+
+    private fun row(who: String, environment: String): OpsRampVerification? {
+        val rows =
+            verifications.entries.firstOrNull { "${it.key}" == who }?.value
+                ?: merchantVerifications.entries.firstOrNull { "${it.key}" == who }?.value
+        return rows?.firstOrNull { it.environment == environment.uppercase() }
+    }
+
+    /** Thrown by an approved reset: the database going away. */
+    @Volatile
+    var crash: RuntimeException? = null
+
+    private fun movedOrHeld(row: OpsRampVerification?, updatedAt: Instant): Resource.Error? =
+        when {
+            row?.canKeepOwner == true -> Resource.Error(held)
+            row != null && row.updatedAt != updatedAt -> changed()
+            else -> null
+        }
+
+    private fun changed() = Resource.Error(RampRefusal("ramp.verification_changed", ErrorKind.CONFLICT))
+
+    private fun check(
+        who: String,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> {
+        val row = row(who, environment) ?: return changed()
+        movedOrHeld(row, updatedAt)?.let { return it }
+        if (row.resetNeedsApproval) return Resource.success(Unit)
+        return Resource.Error(RampRefusal("ramp.verification_approval_not_needed", ErrorKind.CONFLICT))
+    }
+
+    override suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> = check(userId.toString(), environment, updatedAt)
+
+    override suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> =
+        if (merchantId in merchants.keys) {
+            check(merchantId.toString(), environment, updatedAt)
+        } else {
+            Resource.Error(RampRefusal("ramp.merchant_not_found", ErrorKind.NOT_FOUND))
+        }
+
+    override suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> {
+        crash?.let { throw it }
+        movedOrHeld(row(userId.toString(), environment), updatedAt)?.let { return it }
+        return Resource.success(verifications.remove(userId) != null)
+    }
+
+    override suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> {
+        movedOrHeld(row(merchantId.toString(), environment), updatedAt)?.let { return it }
+        return Resource.success(merchantVerifications.remove(merchantId) != null)
     }
 
     override suspend fun resetUserVerification(

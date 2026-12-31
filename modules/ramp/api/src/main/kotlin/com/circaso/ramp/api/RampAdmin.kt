@@ -35,6 +35,12 @@ data class OpsRampVerification(
      * merchant's) settles it and a reset is refused.
      */
     val canKeepOwner: Boolean,
+    /**
+     * Somebody was verified on this account, so its reset takes two ADMINs: [RampAdmin.resetUserVerification] refuses,
+     * and [RampAdmin.resetVerifiedUser] does it once the ops module has both. False while [canKeepOwner], which
+     * neither resets.
+     */
+    val resetNeedsApproval: Boolean,
 )
 
 /** A user barred from the ramp. [reason]: `OPS`, `REVERSAL`, or `IDENTITY` (they verified as a barred identity). */
@@ -394,9 +400,10 @@ interface RampAdmin {
 
     /**
      * Removes a user's verification in [environment] (`SANDBOX` or `LIVE`), freeing the identity it holds, so the
-     * person can verify again on this account or another; true when there was one. `ramp.verification_held` while
-     * [OpsRampVerification.canKeepOwner]: a reset would hand the account to whoever verifies next, so [keepVerifiedUser]
-     * comes first.
+     * person can verify again on this account or another; true when there was one. A reset hands the account to
+     * whoever verifies next, so it is refused with `ramp.verification_held` while [OpsRampVerification.canKeepOwner]
+     * ([keepVerifiedUser] comes first) and with `ramp.verification_reset_needs_approval` while
+     * [OpsRampVerification.resetNeedsApproval].
      */
     suspend fun resetUserVerification(
         userId: UserId,
@@ -430,6 +437,41 @@ interface RampAdmin {
         environment: String,
         updatedAt: Instant,
     ): Resource<OpsRampVerification>
+
+    /**
+     * The reset two ADMINs agreed on ([OpsRampVerification.resetNeedsApproval]); the caller holds their agreement. Only
+     * the verification as it was read at [updatedAt] is removed: `ramp.verification_changed` when it moved since, and
+     * `ramp.verification_held` whoever agrees. False when there is nothing left to remove, so it can be asked again.
+     */
+    suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean>
+
+    /**
+     * Whether [resetVerifiedUser] would remove something now, before a second ADMIN is asked: its errors (a
+     * verification that is gone has changed), or `ramp.verification_approval_not_needed` when one ADMIN is enough.
+     */
+    suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit>
 
     /**
      * RO4 (2026-11-23): resolves an order in `REVIEW`, in either direction. [resolution] is one of

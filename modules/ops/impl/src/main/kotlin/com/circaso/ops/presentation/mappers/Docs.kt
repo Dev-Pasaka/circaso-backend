@@ -15,6 +15,7 @@ const val TAG_STAFF = "Ops · Staff and audit"
 const val TAG_FEES = "Ops · Fees and limits"
 const val TAG_RAMP = "Ops · Ramp"
 const val TAG_EMAIL_TEMPLATES = "Ops · Email templates"
+const val TAG_APPROVALS = "Ops · Approvals"
 
 const val MALFORMED = "request.malformed"
 const val FORBIDDEN = "ops.role_forbidden"

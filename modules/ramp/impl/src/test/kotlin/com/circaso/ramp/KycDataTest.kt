@@ -937,7 +937,10 @@ class KycDataTest {
                 didit.approve(didit.sessionOf(subject), stranger)
                 val pending = live(subject)
 
-                val reset = async(Dispatchers.Default) { verifications.reset(subject, KycEnvironment.LIVE) }
+                val reset =
+                    async(Dispatchers.Default) {
+                        verifications.resetVerified(subject, KycEnvironment.LIVE, pending.updatedAt)
+                    }
                 val holding = async(Dispatchers.Default) { verifications.refresh(pending) }
                 val isHeld = holding.await().verification.isHeldFromOwner
 
@@ -945,6 +948,43 @@ class KycDataTest {
                 assertEquals(isHeld, rows.find(subject, KycEnvironment.LIVE)?.isHeldFromOwner ?: false)
                 rows.delete(subject, KycEnvironment.LIVE)
             }
+        }
+
+    @Test
+    fun `one admin never resets a person who is being verified in that moment`() =
+        runBlocking<Unit> {
+            repeat(20) {
+                val subject = user()
+                verifications.start(subject, liveSettings())
+                didit.approve(didit.sessionOf(subject), card)
+                val pending = live(subject)
+
+                val reset = async(Dispatchers.Default) { verifications.reset(subject, KycEnvironment.LIVE) }
+                val approving = async(Dispatchers.Default) { verifications.refresh(pending) }
+                approving.await()
+
+                val after = rows.find(subject, KycEnvironment.LIVE)
+                assertEquals(
+                    reset.await() is Resource.Error,
+                    after != null,
+                    "erased before the approval, or not at all",
+                )
+                if (after != null) assertEquals(VerificationStatus.VERIFIED, after.status)
+                rows.delete(subject, KycEnvironment.LIVE)
+            }
+        }
+
+    @Test
+    fun `the instant staff read is the row's version to the microsecond`() =
+        runBlocking<Unit> {
+            val row = started(user())
+            val at = Instant.parse("2027-01-01T08:00:00.123456Z")
+            rows.verify(row.subject, row.environment, row.sessionId!!, "card-1", "person-1", at)
+            val early = verifications.resetVerified(row.subject, KycEnvironment.LIVE, at.minusNanos(1_000))
+            assertIs<Resource.Error>(early)
+            val sent = Instant.parse(live(row.subject).updatedAt.toString())
+            assertIs<Resource.Success<Boolean>>(verifications.resetVerified(row.subject, KycEnvironment.LIVE, sent))
+            assertNull(rows.find(row.subject, KycEnvironment.LIVE))
         }
 
     private suspend fun allRows(): List<Verification> = rows.withoutPersonKey(KycEnvironment.LIVE, null, 1_000)

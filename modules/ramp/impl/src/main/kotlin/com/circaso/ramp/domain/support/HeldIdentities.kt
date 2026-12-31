@@ -20,9 +20,10 @@ import java.time.Clock
 import java.time.Instant
 
 /**
- * Settling an account held from its owner ([Verification.isHeldFromOwner]), once staff know who was approved on it. The provider is read before
- * the row is locked, and never told anything; the row is then written only while it is still the one staff read, so
- * whatever a webhook, the sweep or another admin does at the same time, one of them is late and changes nothing.
+ * Settling an account held from its owner ([Verification.isHeldFromOwner]), once staff know who was approved on it.
+ * The provider is read before the row is locked, and never told anything; the row is then written only while it is
+ * still the one staff read, so whatever a webhook, the sweep or another admin does at the same time, one of them is
+ * late and changes nothing.
  *
  * The newcomer's keys are never written, and the session the owner's face is known from never moves: staff can be
  * deceived, and the account must still be the owner's to recover.

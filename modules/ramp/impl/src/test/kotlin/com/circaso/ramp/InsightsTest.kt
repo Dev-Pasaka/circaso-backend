@@ -64,6 +64,8 @@ class InsightsTest {
                 blockUser = ramp.blockUser,
                 unblockUser = ramp.unblockUser,
                 resetVerification = ramp.resetVerification,
+                resetVerifiedAccount = ramp.resetVerified,
+                checkVerifiedReset = ramp.checkVerifiedReset,
                 resetMerchantVerificationUseCase = ResetMerchantVerification(ramp.merchants, ramp.verifications),
                 keepVerifiedOwner = ramp.keepOwner,
                 resolveOrder = ramp.resolveOrder,

@@ -76,12 +76,14 @@ import java.time.Clock
 private const val REASON = "ops.reason_required"
 private const val MERCHANT_NOT_FOUND = "ramp.merchant_not_found"
 private const val VERIFICATION_HELD = "ramp.verification_held"
+private const val RESET_NEEDS_APPROVAL = "ramp.verification_reset_needs_approval"
 private const val VERIFICATION_NOT_HELD = "ramp.verification_not_held"
 private const val VERIFICATION_CHANGED = "ramp.verification_changed"
 private const val KYC_UNAVAILABLE = "ramp.kyc_unavailable"
-private const val NOT_WHILE_HELD =
-    "Refused (`ramp.verification_held`) while `canKeepOwner` is true: it would erase the owner's identity, and the " +
-        "account would be whoever's verifies next. Keep the owner first."
+private const val RESET_LIMITS =
+    "Refused while `canKeepOwner` is true (`ramp.verification_held`: keep the owner first) and while " +
+        "`resetNeedsApproval` is true (`ramp.verification_reset_needs_approval`: ask with `reset-request`). A " +
+        "reset hands the account to whoever verifies next."
 private const val KEEP_OWNER =
     "Audited with the reason. Only while `canKeepOwner` is true: the account was verified before, and somebody was " +
         "approved on it since with another ID number (`identity_changed`) or none (`identity_unconfirmed`). " +
@@ -409,13 +411,13 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampUserVerificationResponse>(
         "OPS · Reset a user's ramp identity verification",
         TAG_RAMP,
-        listOf(REASON, VERIFICATION_HELD, MALFORMED, FORBIDDEN),
+        listOf(REASON, VERIFICATION_HELD, RESET_NEEDS_APPROVAL, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the user's verification in `environment` " +
                 "(SANDBOX or LIVE) and frees the identity it held, so the person can verify again, on this " +
                 "account or another. The way out when someone lost an account that holds their identity " +
                 "(`identity_in_use` on the new one), or was declined for a reason trying again can't fix. It " +
-                "never lifts a block. $NOT_WHILE_HELD",
+                "never lifts a block. $RESET_LIMITS",
     )
 
     post("merchants/{merchantId}/verification/reset") {
@@ -428,12 +430,12 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampVerificationResetResponse>(
         "OPS · Reset a ramp merchant's identity verification",
         TAG_RAMP,
-        listOf(REASON, MERCHANT_NOT_FOUND, VERIFICATION_HELD, MALFORMED, FORBIDDEN),
+        listOf(REASON, MERCHANT_NOT_FOUND, VERIFICATION_HELD, RESET_NEEDS_APPROVAL, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the merchant's verification in `environment` " +
                 "(SANDBOX or LIVE), so they can verify again on the portal. `removed` is false when there was " +
                 "none. A merchant already approved keeps their state, but can't go online on a network that " +
-                "requires KYC until they are verified again. $NOT_WHILE_HELD",
+                "requires KYC until they are verified again. $RESET_LIMITS",
     )
     rampHeldIdentityWrites(ramp)
 }

@@ -252,7 +252,8 @@ class UnblockUser(private val blocks: BlockRepository) {
 /**
  * Staff's way out of a dead end: removes a subject's verification in one environment, which frees the identity it
  * holds, so the person can verify again (on this account or another). Whether there was one to remove. Refused while
- * the account is held from its owner: [KeepVerifiedOwner] is the way out of that.
+ * the account is held from its owner ([KeepVerifiedOwner] is the way out of that), and where somebody was verified
+ * before ([ResetVerifiedAccount]).
  */
 class ResetVerification(private val verifications: Verifications) {
     suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> =
@@ -269,11 +270,42 @@ class KeepVerifiedOwner(private val merchants: MerchantRepository, private val h
         environment: KycEnvironment,
         readAt: Instant,
     ): Resource<Verification> {
-        val isUnknownMerchant = subject.kind == SubjectKind.MERCHANT && merchants.find(MerchantId(subject.id)) == null
-        if (isUnknownMerchant) return Resource.error(RampError.MerchantNotFound)
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
         return held.keepOwner(subject, environment, readAt)
     }
 }
+
+/**
+ * The reset two ADMINs agreed on, of an account that was verified before, as it stood when they read it. The ops
+ * module holds the agreement; here it is done to that reading and no other. False when there was nothing left. A
+ * merchant must exist.
+ */
+class ResetVerifiedAccount(private val merchants: MerchantRepository, private val verifications: Verifications) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Boolean> {
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
+        return verifications.resetVerified(subject, environment, readAt)
+    }
+}
+
+/** What [ResetVerifiedAccount] would answer now, for the ADMIN who asks for it; nothing is changed. */
+class CheckVerifiedReset(private val merchants: MerchantRepository, private val verifications: Verifications) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Unit> {
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
+        val objection = verifications.objectionToReset(subject, environment, readAt) ?: return Resource.success(Unit)
+        return Resource.error(objection)
+    }
+}
+
+private suspend fun MerchantRepository.isUnknown(subject: Subject): Boolean =
+    subject.kind == SubjectKind.MERCHANT && find(MerchantId(subject.id)) == null
 
 /**
  * `ramp.announce-verifications` (the verified badge, 2026-11-24): says `ramp.UserVerificationChanged` again for every

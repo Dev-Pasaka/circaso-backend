@@ -1,0 +1,99 @@
+package com.circaso.ops.domain.models
+
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * What takes two ADMINs. [audit] is the action's own audit line, on its target, written when it is applied; [validity]
+ * is how long a request may wait for the second admin.
+ */
+enum class ApprovalAction(val audit: AuditAction, val validity: Duration) {
+    RESET_USER_VERIFICATION(AuditAction.RAMP_VERIFICATION_RESET, Duration.ofHours(24)),
+    RESET_MERCHANT_VERIFICATION(AuditAction.RAMP_MERCHANT_VERIFICATION_RESET, Duration.ofHours(24)),
+    ;
+
+    val wire: String get() = audit.wire
+    val target: AuditTarget get() = audit.target
+
+    companion object {
+        fun parse(raw: String): ApprovalAction? = entries.firstOrNull { it.wire == raw }
+    }
+}
+
+enum class ApprovalState {
+    /** Asked for by one ADMIN, waiting for another. */
+    OPEN,
+
+    /** Two ADMINs agreed, and the action isn't known to be done: it can be applied again. */
+    CONFIRMED,
+    APPLIED,
+
+    /** Confirmed, but the action was refused: its target had moved, or one of the two is no longer an ADMIN. */
+    FAILED,
+    REFUSED,
+    WITHDRAWN,
+    EXPIRED,
+}
+
+/** What an approval is about: one reading of one target. */
+data class ApprovalSubject(
+    val action: ApprovalAction,
+    val targetId: String,
+    val environment: String,
+    /** The target's `updatedAt` as the requester read it; the action is refused when it moved since. */
+    val version: Instant,
+)
+
+/** Who took a step, when and why. */
+data class ApprovalStep(
+    val staffId: UUID,
+    val email: String,
+    val at: Instant,
+    val reason: String,
+) {
+    override fun toString(): String = "ApprovalStep($staffId, $at)"
+}
+
+/**
+ * A decision that takes two ADMINs, or a single one twice with a wait between: [requested] by one, [decided]
+ * (confirmed, refused or withdrawn) later.
+ */
+data class Approval(
+    val id: UUID,
+    val subject: ApprovalSubject,
+    val requested: ApprovalStep,
+    /** From when whoever asked may confirm it themselves, there being no other ADMIN; null: another one must. */
+    val selfConfirmableFrom: Instant?,
+    /** Until when it can be confirmed, and once confirmed, applied. */
+    val expiresAt: Instant,
+    val state: ApprovalState,
+    val decided: ApprovalStep?,
+    val appliedAt: Instant?,
+    /** Why a confirmed request failed, or why it isn't applied yet. */
+    val errorCode: String?,
+) {
+    /** Nothing runs at the expiry: a request past it is simply over, and is written so when the next one is made. */
+    fun stateAt(now: Instant): ApprovalState {
+        val isPending = state == ApprovalState.OPEN || state == ApprovalState.CONFIRMED
+        return if (isPending && !expiresAt.isAfter(now)) ApprovalState.EXPIRED else state
+    }
+
+    /** The same person under two staff ids (moved between the staff list and the server's settings) is one person. */
+    fun isRequestedBy(actor: Actor): Boolean = requested.staffId == actor.staffId || requested.email == actor.email
+}
+
+/** Who confirms a request: another ADMIN, at once, or the one who asked, after a wait, there being no other. */
+enum class ApprovalPath { SECOND_ADMIN, WAIT }
+
+/** An approval as one staff member sees it now. */
+data class ApprovalView(
+    val approval: Approval,
+    val path: ApprovalPath,
+    val confirmableFrom: Instant,
+    val isMine: Boolean,
+    /** Whether the viewer's confirmation would be accepted at this moment. */
+    val canConfirm: Boolean,
+)
+
+data class ApprovalPage(val items: List<ApprovalView>, val nextCursor: String?)

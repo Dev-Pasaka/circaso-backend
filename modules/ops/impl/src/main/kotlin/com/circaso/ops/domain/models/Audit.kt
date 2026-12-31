@@ -30,6 +30,7 @@ enum class AuditTarget(val wire: String) {
     RAMP_ORDER("ramp_order"),
     RAMP_SECURITY_SETTINGS("ramp_security_settings"),
     EMAIL_TEMPLATE("email_template"),
+    APPROVAL("approval"),
     ;
 
     companion object {
@@ -80,6 +81,10 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     RAMP_MERCHANT_WITHDRAWALS_UNLOCK("ramp_merchant.withdrawals_unlock", AuditTarget.RAMP_MERCHANT),
     RAMP_SECURITY_SETTINGS_UPDATE("ramp_security_settings.update", AuditTarget.RAMP_SECURITY_SETTINGS),
     EMAIL_TEMPLATE_SET("email_template.set", AuditTarget.EMAIL_TEMPLATE),
+    APPROVAL_REQUEST("approval.request", AuditTarget.APPROVAL),
+    APPROVAL_CONFIRM("approval.confirm", AuditTarget.APPROVAL),
+    APPROVAL_REFUSE("approval.refuse", AuditTarget.APPROVAL),
+    APPROVAL_WITHDRAW("approval.withdraw", AuditTarget.APPROVAL),
     ;
 
     companion object {

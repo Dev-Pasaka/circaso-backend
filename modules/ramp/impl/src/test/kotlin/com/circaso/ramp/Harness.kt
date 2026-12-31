@@ -89,6 +89,7 @@ import com.circaso.ramp.domain.usecases.CallbackSigningSecret
 import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
 import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
@@ -137,6 +138,7 @@ import com.circaso.ramp.domain.usecases.RemovePayoutNumber
 import com.circaso.ramp.domain.usecases.RequestSecurityCode
 import com.circaso.ramp.domain.usecases.RequestSignInCode
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.ResolveSession
 import com.circaso.ramp.domain.usecases.RestoreSessions
@@ -472,6 +474,15 @@ class Harness {
     val blockUser = BlockUser(verificationRows, blocks, transactor, clock)
     val unblockUser = UnblockUser(blocks)
     val resetVerification = ResetVerification(verifications)
+    val resetVerified = ResetVerifiedAccount(merchants, verifications)
+    val checkVerifiedReset = CheckVerifiedReset(merchants, verifications)
+
+    /** The reset two ADMINs agreed on, of the live row as it stands. */
+    suspend fun resetByTwo(subject: Subject): Resource<Boolean> {
+        val row = verificationRows.rows.getValue(subject to KycEnvironment.LIVE)
+        return resetVerified(subject, KycEnvironment.LIVE, row.updatedAt)
+    }
+
     val heldIdentities =
         HeldIdentities(
             verificationRows,

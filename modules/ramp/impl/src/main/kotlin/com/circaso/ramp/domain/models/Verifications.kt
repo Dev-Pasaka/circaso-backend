@@ -190,6 +190,12 @@ data class Verification(
                     else -> false
                 }
 
+    /**
+     * Whether a reset takes two ADMINs: a real person was verified here, and a reset hands the account to whoever
+     * verifies next. A sandbox check is simulated and holds nobody's keys, so one ADMIN resets it as before.
+     */
+    val isResetByTwo: Boolean get() = environment == KycEnvironment.LIVE && wasVerified
+
     /** The approval the keys came from, for reading its document again: the row's own while it stands. */
     val keyedSessionId: String? get() = if (stands) sessionId else approvedSessionId
 

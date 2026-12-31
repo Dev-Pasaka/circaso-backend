@@ -52,6 +52,20 @@ sealed class RampError(
         ErrorKind.CONFLICT,
     )
 
+    /** Somebody was verified on this account; one ADMIN can't reset it alone. */
+    data object VerificationResetNeedsApproval : RampError(
+        "ramp.verification_reset_needs_approval",
+        "This account was verified before, so its reset has to be asked for and confirmed. Ask for it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Asked for with a second ADMIN though one is enough. */
+    data object VerificationApprovalNotNeeded : RampError(
+        "ramp.verification_approval_not_needed",
+        "Nobody was verified on this account. You can reset it yourself.",
+        ErrorKind.CONFLICT,
+    )
+
     /** The same code as [KycUnavailable], worded for staff: nothing was changed. */
     data object VerificationUnreadable : RampError(
         "ramp.kyc_unavailable",

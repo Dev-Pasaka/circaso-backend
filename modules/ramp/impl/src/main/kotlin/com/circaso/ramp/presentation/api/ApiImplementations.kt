@@ -354,6 +354,33 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
         updatedAt: Instant,
     ): Resource<OpsRampVerification> = keepOwner(Subject.merchant(merchantId), environment, updatedAt)
 
+    override suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.merchant(merchantId), it, updatedAt) }
+
+    override suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> = environmentOf(environment).flatMap { admin.checkReset(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> =
+        environmentOf(environment).flatMap { admin.checkReset(Subject.merchant(merchantId), it, updatedAt) }
+
     private suspend fun keepOwner(
         subject: Subject,
         environment: String,
@@ -395,6 +422,7 @@ internal fun Verification.toOps() =
         verifiedAt = verifiedAt,
         updatedAt = updatedAt,
         canKeepOwner = isHeldFromOwner,
+        resetNeedsApproval = isResetByTwo && !isHeldFromOwner,
     )
 
 /** A user's block for staff; an identity's own row is never listed. */

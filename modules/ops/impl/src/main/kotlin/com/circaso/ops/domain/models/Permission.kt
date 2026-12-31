@@ -74,6 +74,9 @@ enum class Permission(val wire: String, val roles: Set<StaffRole>) {
 
     /** Setting an email's provider template id (2026-11-22). */
     EMAIL_TEMPLATES_MANAGE("email_templates.manage", setOf(ADMIN)),
+
+    /** Asking for, deciding and seeing the decisions that take two ADMINs (2027-01-01). */
+    APPROVALS_MANAGE("approvals.manage", setOf(ADMIN)),
     ;
 
     fun allows(role: StaffRole): Boolean = role in roles

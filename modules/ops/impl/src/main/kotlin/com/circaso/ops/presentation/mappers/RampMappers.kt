@@ -65,10 +65,12 @@ import com.circaso.ramp.api.OpsRampUserVerification
 import com.circaso.ramp.api.OpsRampVerification
 import com.circaso.ramp.api.OpsRampWithdrawals
 import com.circaso.ramp.api.RampAmount
+import com.circaso.ramp.api.RampKycEnvironments
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.api.RampOrderStates
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import com.circaso.shared.map
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -104,14 +106,26 @@ fun OpsRampVerification.toDto() =
         verifiedAt = verifiedAt?.toString(),
         updatedAt = updatedAt.toString(),
         canKeepOwner = canKeepOwner,
+        resetNeedsApproval = resetNeedsApproval,
     )
 
 /** The decision to keep the owner; `updatedAt` must be the instant that was read, not a day. */
 fun RampVerificationKeepOwnerRequest.toDecision(): Resource<HeldVerificationDecision> =
-    runCatching { Instant.parse(updatedAt) }
-        .getOrNull()
-        ?.let { Resource.success(HeldVerificationDecision(environment, it, reason)) }
+    readInstant(updatedAt).map { HeldVerificationDecision(environment, it, reason) }
+
+/** A verification's `updatedAt` sent back as its version. */
+fun readInstant(updatedAt: String): Resource<Instant> =
+    runCatching { Instant.parse(updatedAt) }.getOrNull()?.let { Resource.success(it) }
         ?: malformed("updatedAt", "must be the verification's updatedAt, as it was read")
+
+/** One of the provider environments a verification can be in, any case. */
+fun rampEnvironment(raw: String): Resource<String> =
+    raw
+        .trim()
+        .uppercase()
+        .takeIf { it in RampKycEnvironments.ALL }
+        ?.let { Resource.success(it) }
+        ?: malformed("environment", "must be one of ${RampKycEnvironments.ALL}")
 
 fun OpsRampBlock.toDto() =
     RampBlockDto(

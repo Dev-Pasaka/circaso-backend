@@ -1,6 +1,7 @@
 package com.circaso.ops.data.tables
 
 import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.java.javaUUID
 import org.jetbrains.exposed.v1.javatime.timestamp
 
@@ -54,4 +55,32 @@ object EmailTemplatesTable : Table("ops.email_templates") {
     val updatedAt = timestamp("updated_at")
     val version = long("version").default(1)
     override val primaryKey = PrimaryKey(template)
+}
+
+/** Decisions that take two ADMINs; see V3 for each column's meaning. */
+object ApprovalsTable : Table("ops.approvals") {
+    val approvalId = javaUUID("approval_id")
+    val action = text("action")
+    val targetType = text("target_type")
+    val targetId = text("target_id")
+    val environment = text("environment")
+    val targetVersion = timestamp("target_version")
+    val reason = text("reason")
+    val requestedBy = javaUUID("requested_by")
+    val requestedByEmail = text("requested_by_email")
+    val requestedAt = timestamp("requested_at")
+    val selfConfirmableFrom = timestamp("self_confirmable_from").nullable()
+    val expiresAt = timestamp("expires_at")
+    val state = text("state")
+    val decidedBy = javaUUID("decided_by").nullable()
+    val decidedByEmail = text("decided_by_email").nullable()
+    val decidedAt = timestamp("decided_at").nullable()
+    val decisionReason = text("decision_reason").nullable()
+    val appliedAt = timestamp("applied_at").nullable()
+    val errorCode = text("error_code").nullable()
+    override val primaryKey = PrimaryKey(approvalId)
+
+    init {
+        uniqueIndex("approvals_pending_key", action, targetId, environment) { state inList listOf("OPEN", "CONFIRMED") }
+    }
 }

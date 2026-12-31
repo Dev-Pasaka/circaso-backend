@@ -23,6 +23,7 @@ import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.usecases.BlockUser
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
@@ -40,6 +41,7 @@ import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
 import com.circaso.ramp.domain.usecases.ListStaffWithdrawals
 import com.circaso.ramp.domain.usecases.ResetMerchantVerification
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.SetPreviewAccess
 import com.circaso.ramp.domain.usecases.UnblockUser
@@ -71,6 +73,8 @@ class RampAdminService(
     private val resetVerification: ResetVerification,
     private val resetMerchantVerificationUseCase: ResetMerchantVerification,
     private val keepVerifiedOwner: KeepVerifiedOwner,
+    private val resetVerifiedAccount: ResetVerifiedAccount,
+    private val checkVerifiedReset: CheckVerifiedReset,
     private val resolveOrder: ResolveOrder,
     private val listStaffWithdrawals: ListStaffWithdrawals,
 ) {
@@ -110,6 +114,18 @@ class RampAdminService(
         environment: KycEnvironment,
         readAt: Instant,
     ): Resource<Verification> = keepVerifiedOwner(subject, environment, readAt)
+
+    suspend fun resetVerified(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Boolean> = resetVerifiedAccount(subject, environment, readAt)
+
+    suspend fun checkReset(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Unit> = checkVerifiedReset(subject, environment, readAt)
 
     suspend fun overview(network: Network, period: Period?): Resource<RampOverview> = getRampOverview(network, period)
 

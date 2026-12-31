@@ -12,7 +12,8 @@ data class RampMerchantWalletDto(val network: String, val blockchain: String, va
  * `identity_in_use`, `blocked`, `identity_unconfirmed`, `identity_changed`, `session_expired`,
  * `resubmission_requested`). `hasIdentity` says an identity key is held (a live approval); no document,
  * name or key is ever shown. `canKeepOwner`: somebody was approved on this account who isn't known to be the person it
- * was verified as; `keep-owner` is accepted now and a reset is refused.
+ * was verified as; `keep-owner` is accepted now and a reset is refused. `resetNeedsApproval`: somebody was verified on
+ * this account, so a reset takes two ADMINs, or a wait where there is only one (`reset-request`).
  */
 @Serializable
 data class RampVerificationDto(
@@ -26,6 +27,7 @@ data class RampVerificationDto(
     val verifiedAt: String? = null,
     val updatedAt: String,
     val canKeepOwner: Boolean,
+    val resetNeedsApproval: Boolean,
 )
 
 /** A user barred from the ramp. `reason`: OPS | REVERSAL | IDENTITY (they verified as a barred identity). */
