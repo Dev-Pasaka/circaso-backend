@@ -1,5 +1,6 @@
 package com.circaso.payments.presentation.services
 
+import com.circaso.payments.domain.usecases.CompareCashOuts
 import com.circaso.payments.domain.usecases.FindCashOutDeposit
 import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.IsCashOut
@@ -14,10 +15,13 @@ class CashOutEventsService(
     private val sweepCashOuts: SweepCashOuts,
     private val findDeposit: FindCashOutDeposit,
     private val isCashOut: IsCashOut,
+    private val compareCashOuts: CompareCashOuts,
 ) {
     suspend fun transferConfirmed(orderId: UUID, transferId: UUID): Resource<Unit> = handleTransfer(orderId, transferId)
 
     suspend fun sweep(): Int = sweepCashOuts()
+
+    suspend fun compare(): Int = compareCashOuts()
 
     suspend fun deposit(orderId: UUID): SaleDeposit? = findDeposit(orderId)
 

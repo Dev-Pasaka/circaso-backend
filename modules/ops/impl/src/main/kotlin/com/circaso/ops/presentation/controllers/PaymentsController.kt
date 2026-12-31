@@ -61,7 +61,8 @@ private fun Route.paymentsReads(payments: PaymentsService) {
         notes =
             "${roles("FINANCE", "ADMIN")} $NETWORK `offRampState`: `OFF` (nobody starts a payout), `PREVIEW` (only " +
                 "the preview list) or `ON`. A network starts `OFF` with no partner. There are no limits to set: " +
-                "the partner's live ones apply.",
+                "the partner's live ones apply. " +
+                "`ordersAllowed` is how many more orders may be made, whatever the state.",
     )
 
     get("preview") {
@@ -84,7 +85,8 @@ private fun Route.paymentsReads(payments: PaymentsService) {
         listOf("payments.partner_unknown", MALFORMED, FORBIDDEN),
         notes =
             "${roles("FINANCE", "ADMIN")} $NETWORK Asks the partner live for its routes and limits, and compares its " +
-                "USDC contract with ours. `closed` says why a route is never used. It only reads: no quote, no order, and nobody is named to the partner.",
+                "USDC contract with ours. `closed` says why a route is never used. It only reads: no quote, no " +
+                "order, and nobody is named to the partner.",
     )
 }
 
@@ -108,7 +110,9 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
             "${roles("ADMIN")} $NETWORK Replaces the whole settings; audited with the reason and what changed. " +
                 "`offRampPartners` are tried in the order given and must be in `offered`. A `version` that is no " +
                 "longer the one in force is `payments.settings_changed`. In force everywhere within about ten " +
-                "seconds. Switching off stops new payouts only: those already started are finished.",
+                "seconds. Switching off stops new payouts only: those already started are finished. Turning " +
+                "payments `OFF` is accepted even when a partner is no longer in `offered`. `ordersAllowed` left out " +
+                "stays as it is; each order takes one.",
     )
 
     put("preview/{userId}") {

@@ -4,13 +4,15 @@ import kotlinx.serialization.Serializable
 
 /**
  * `GET /ops/payments/settings?network=`. `offRampState`: `OFF`, `PREVIEW` or `ON`. `offRampPartners` are tried in this
- * order; `offered` are the names there are to choose from. `updatedBy` (a staff id) is null until the first change.
+ * order; `ordersAllowed` is how many more orders may be made (0: nobody can start). `offered` are the
+ * names there are to choose from. `updatedBy` (a staff id) is null until the first change.
  */
 @Serializable
 data class PaymentSettingsResponse(
     val network: String,
     val offRampState: String,
     val offRampPartners: List<String>,
+    val ordersAllowed: Int,
     val offered: List<OfferedPartnerDto>,
     val version: Long,
     val updatedBy: String? = null,
@@ -21,13 +23,17 @@ data class PaymentSettingsResponse(
 @Serializable
 data class OfferedPartnerDto(val name: String, val available: Boolean)
 
-/** `PUT /ops/payments/settings?network=`: the whole settings, the `version` they were read at, and why. */
+/**
+ * `PUT /ops/payments/settings?network=`: the whole settings, the `version` they were read at, and why. Without
+ * `ordersAllowed` the number stays as it is now.
+ */
 @Serializable
 data class UpdatePaymentSettingsRequest(
     val offRampState: String,
     val offRampPartners: List<String>,
     val version: Long,
     val reason: String = "",
+    val ordersAllowed: Int? = null,
 )
 
 /** `GET /ops/payments/preview?network=`, newest first. */
@@ -58,8 +64,9 @@ data class PartnerCheckResponse(
 /**
  * `contract`: the partner's USDC contract beside our custody settings: `MATCHES`, `DIFFERS` or `NOT_SET` (we hold no
  * USDC there). Only a match is ever used. `operator`: whose network it pays to (`SAFARICOM`, `AIRTEL`), null when
- * we don't know the partner's `carrier` code. `closed`: why the route is never used (`OPERATOR_UNKNOWN`,
- * `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`), or null. `limits` is null with `problem` when they couldn't be read.
+ * we don't know the partner's `carrier` code. `closed`: why the route is never used (`NOT_USDC_TO_KES`,
+ * `CHAIN_NOT_USED`, `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`, `LISTED_TWICE`, `LIMITS_UNUSABLE`),
+ * or null. `limits` is null with `problem` when they couldn't be read.
  */
 @Serializable
 data class PartnerRouteDto(

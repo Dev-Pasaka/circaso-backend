@@ -22,6 +22,7 @@ fun UpdatePaymentSettingsRequest.toUpdate(network: Network) =
         offRampState = offRampState.trim().uppercase(),
         offRampPartners = offRampPartners.map { it.trim() },
         version = version,
+        ordersAllowed = ordersAllowed,
     )
 
 fun OpsPaymentSettings.toResponse() =
@@ -29,6 +30,7 @@ fun OpsPaymentSettings.toResponse() =
         network = network.name,
         offRampState = offRampState,
         offRampPartners = offRampPartners,
+        ordersAllowed = ordersAllowed,
         offered = offered.map { OfferedPartnerDto(it.name, it.isAvailable) },
         version = version,
         updatedBy = updatedBy,

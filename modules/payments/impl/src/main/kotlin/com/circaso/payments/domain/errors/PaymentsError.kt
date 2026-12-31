@@ -164,6 +164,9 @@ sealed class PaymentsError(
         ErrorKind.CONFLICT,
     )
 
+    /** It ended for good, so there is nothing to read again. */
+    data object OrderOver : PaymentsError("payments.order_over", "That order is over.", ErrorKind.CONFLICT)
+
     data object PartnerUnknown : PaymentsError(
         "payments.partner_unknown",
         "This server doesn't offer that partner.",

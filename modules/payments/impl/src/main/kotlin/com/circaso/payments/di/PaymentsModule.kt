@@ -10,6 +10,7 @@ import com.circaso.integrations.api.PaymentPartners
 import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
+import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
 import com.circaso.payments.data.metrics.TelemetryPaymentMetrics
 import com.circaso.payments.data.repositories.CashOutRepositoryImpl
@@ -57,13 +58,16 @@ import com.circaso.payments.domain.support.PaymentGate
 import com.circaso.payments.domain.support.RouteContracts
 import com.circaso.payments.domain.support.SettingsBook
 import com.circaso.payments.domain.usecases.CancelCashOut
+import com.circaso.payments.domain.usecases.CheckCashOutNow
 import com.circaso.payments.domain.usecases.CheckPartner
+import com.circaso.payments.domain.usecases.CompareCashOuts
 import com.circaso.payments.domain.usecases.FindCashOutDeposit
 import com.circaso.payments.domain.usecases.FindOpenCashOut
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
 import com.circaso.payments.domain.usecases.GetConsent
 import com.circaso.payments.domain.usecases.GetSettings
+import com.circaso.payments.domain.usecases.GetStaffCashOut
 import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
 import com.circaso.payments.domain.usecases.IsCashOut
@@ -71,6 +75,7 @@ import com.circaso.payments.domain.usecases.IsCashOutQuote
 import com.circaso.payments.domain.usecases.IsPartnerRoute
 import com.circaso.payments.domain.usecases.ListCashOuts
 import com.circaso.payments.domain.usecases.ListPreviewAccess
+import com.circaso.payments.domain.usecases.ListStaffCashOuts
 import com.circaso.payments.domain.usecases.PriceCashOut
 import com.circaso.payments.domain.usecases.ReconcileCalls
 import com.circaso.payments.domain.usecases.RecordConsent
@@ -81,6 +86,7 @@ import com.circaso.payments.domain.usecases.UpdateSettings
 import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.payments.presentation.api.CashOutDeposits
 import com.circaso.payments.presentation.api.PartnerCashOutImpl
+import com.circaso.payments.presentation.api.PaymentOrdersAdminImpl
 import com.circaso.payments.presentation.api.PaymentsAdminImpl
 import com.circaso.payments.presentation.api.PaymentsPartnerNotifications
 import com.circaso.payments.presentation.events.WalletEventHandler
@@ -88,6 +94,7 @@ import com.circaso.payments.presentation.services.CashOutEventsService
 import com.circaso.payments.presentation.services.CashOutOfferService
 import com.circaso.payments.presentation.services.CashOutService
 import com.circaso.payments.presentation.services.PaymentEventsService
+import com.circaso.payments.presentation.services.PaymentOrdersAdminService
 import com.circaso.payments.presentation.services.PaymentsAdminService
 import com.circaso.shared.EventSubscription
 import com.circaso.wallet.api.RampSaleDeposits
@@ -118,6 +125,9 @@ internal val paymentsDatabaseSpec =
 
 private val RECONCILE_INTERVAL: Duration = Duration.ofSeconds(30)
 private val CASH_OUTS_INTERVAL: Duration = Duration.ofSeconds(10)
+
+/** Four times a day, so that servers restarted every day still compare every day. */
+private val COMPARE_INTERVAL: Duration = Duration.ofHours(6)
 private val PURGE_INTERVAL: Duration = Duration.ofMinutes(10)
 
 /**
@@ -182,6 +192,11 @@ fun paymentsModule(): Module =
         single { PaymentsAdminService(get(), get(), get(), get(), get()) }
         single { PaymentEventsService(get(), get(), get()) }
         single<PaymentsAdmin> { PaymentsAdminImpl(get(), clock) }
+        single { ListStaffCashOuts(get()) }
+        single { GetStaffCashOut(get(), get()) }
+        single { CheckCashOutNow(get(), clock) }
+        single { PaymentOrdersAdminService(get(), get(), get()) }
+        single<PaymentOrdersAdmin> { PaymentOrdersAdminImpl(get()) }
         single<PaymentPartnerNotifications> { PaymentsPartnerNotifications(get()) }
 
         // the app's jobs
@@ -192,6 +207,10 @@ fun paymentsModule(): Module =
         single(named("payments.cash-outs")) {
             val events = get<CashOutEventsService>()
             ScheduledJob("payments.cash-outs", CASH_OUTS_INTERVAL) { events.sweep() }
+        }
+        single(named("payments.compare-cash-outs")) {
+            val events = get<CashOutEventsService>()
+            ScheduledJob("payments.compare-cash-outs", COMPARE_INTERVAL) { events.compare() }
         }
         single(named("payments.purge-expired")) {
             val expiry = PaymentsExpiry(get(named("payments.database")))
@@ -258,12 +277,13 @@ private fun Module.cashOut(clock: Clock) {
     single<PartnerCallOutcomes> { get<CashOutAnswers>() }
     single<PartnerOrderBell> { get<CashOutAnswers>() }
     single { HandleCashOutTransfer(get(), get(), get()) }
+    single { CompareCashOuts(get(), get(), get(), get(), clock) }
     single { SweepCashOuts(get(), get(), get(), clock) }
 
     // presentation
     single { CashOutOfferService(get(), get(), get(), get(), get(), get()) }
     single { CashOutService(get(), get(), get(), get(), get(), get()) }
-    single { CashOutEventsService(get(), get(), get(), get()) }
+    single { CashOutEventsService(get(), get(), get(), get(), get()) }
     single<PartnerCashOut> { PartnerCashOutImpl(get(), get()) }
     // Named, because the ramp binds its own beside it; the wallet asks every one there is.
     single<RampSaleDeposits>(named("payments.sale-deposits")) { CashOutDeposits(get()) }

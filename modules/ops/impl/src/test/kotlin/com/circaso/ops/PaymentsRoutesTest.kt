@@ -71,7 +71,8 @@ class PaymentsRoutesTest {
         testApplication {
             application { harness.install(this) }
             assertTrue(
-                """"offRampState":"OFF","offRampPartners":[],"offered":[{"name":"acme","available":true}],""" +
+                """"offRampState":"OFF","offRampPartners":[],"ordersAllowed":0,""" +
+                    """"offered":[{"name":"acme","available":true}],""" +
                     """"version":0""" in read("/settings?network=TESTNET").bodyAsText(),
             )
             val noReason = put(SETTINGS, OPEN.replace("first look", " "))
@@ -88,10 +89,19 @@ class PaymentsRoutesTest {
             assertEquals("v0→v1; offRampState OFF→PREVIEW; offRampPartners none→acme", line.detail)
             assertEquals(harness.ids.getValue(StaffRole.ADMIN), line.actorId)
 
+            val allowed = put(SETTINGS, OPEN.replace(""""version":0""", """"version":1,"ordersAllowed":1"""))
+            assertTrue(""""ordersAllowed":1""" in allowed.bodyAsText())
+            assertEquals(
+                "v1→v2; ordersAllowed 0→1",
+                harness.audit.entries
+                    .maxBy { it.id }
+                    .detail,
+            )
+
             val clash = put(SETTINGS, OPEN)
             assertEquals(HttpStatusCode.Conflict, clash.status)
             assertTrue("payments.settings_changed" in clash.bodyAsText())
-            assertEquals(1, payments.updates.size)
+            assertEquals(listOf(null, 1), payments.updates.map { it.ordersAllowed })
         }
 
     @Test

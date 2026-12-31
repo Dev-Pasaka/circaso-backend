@@ -50,6 +50,9 @@ class UpdatePaymentSettings(private val payments: PaymentsAdmin, private val tra
         if (before.offRampPartners != after.offRampPartners) {
             parts += "offRampPartners ${names(before.offRampPartners)}→${names(after.offRampPartners)}"
         }
+        if (before.ordersAllowed != after.ordersAllowed) {
+            parts += "ordersAllowed ${before.ordersAllowed}→${after.ordersAllowed}"
+        }
         return parts.joinToString("; ")
     }
 

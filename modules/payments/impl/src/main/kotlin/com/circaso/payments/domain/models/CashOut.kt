@@ -196,3 +196,9 @@ data class Consent(
 
 /** USDC people have sent that is neither paid out nor back. */
 data class MoneyAtRisk(val orders: Int, val amount: Money)
+
+/** A page of orders for staff, with what is out on that network. */
+data class CashOutList(val orders: List<CashOut>, val atRisk: MoneyAtRisk)
+
+/** An order, what happened to it, and the requests about it that are sent once. */
+data class CashOutHistory(val order: CashOut, val events: List<CashOutEvent>, val calls: List<PartnerCall>)
