@@ -28,16 +28,26 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.ConnectException
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -313,6 +323,97 @@ class VendorHttpClientsTest {
             assertFailsWith<CircuitOpenException> { client.get("http://vendor/x") }
         }
 
+    /** A circuit opened by one failure whose wait is over, so the next call is its probe; [probe] is what that meets. */
+    private fun halfOpen(probe: suspend MockRequestHandleScope.() -> HttpResponseData): HttpClient {
+        val engine =
+            MockEngine { request ->
+                calls += request
+                when (calls.size) {
+                    1 -> status(HttpStatusCode.InternalServerError)
+                    2 -> probe()
+                    else -> ok()
+                }
+            }
+        return VendorHttpClients(telemetry, { engine }, clock, retryBaseMillis = 1).named("v") {
+            maxAttempts = 1
+            requestTimeout = Duration.ofMillis(200)
+            circuitFailureThreshold = 1
+            circuitOpenFor = Duration.ofSeconds(30)
+        }
+    }
+
+    private class MovableClock(var now: Instant = Instant.EPOCH) : Clock() {
+        override fun instant(): Instant = now
+
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+
+        override fun withZone(zone: ZoneId): Clock = this
+    }
+
+    private val clock = MovableClock()
+
+    private fun waitOutTheCircuit() {
+        clock.now = clock.now.plusSeconds(31)
+    }
+
+    @Test
+    fun `a probe that times out opens the circuit again, and a later call gets through`() =
+        runBlocking<Unit> {
+            val client = halfOpen { awaitCancellation() }
+            client.get("http://vendor/x")
+            waitOutTheCircuit()
+
+            assertFails { client.get("http://vendor/x") }
+            assertFailsWith<CircuitOpenException>("a timeout is a failure") { client.get("http://vendor/x") }
+            assertEquals(2, calls.size)
+            waitOutTheCircuit()
+
+            assertEquals("ok", client.get("http://vendor/x").text())
+        }
+
+    @Test
+    fun `a probe whose caller goes away counts for nothing, and the next call is the probe`() =
+        runBlocking<Unit> {
+            val isAsked = CompletableDeferred<Unit>()
+            val client =
+                halfOpen {
+                    isAsked.complete(Unit)
+                    awaitCancellation()
+                }
+            client.get("http://vendor/x")
+            waitOutTheCircuit()
+
+            val probe = launch { runCatching { client.get("http://vendor/x") } }
+            isAsked.await()
+            assertFailsWith<CircuitOpenException>("one probe at a time") { client.get("http://vendor/x") }
+            // As when a request beside it timed out and took the whole scope down: still not this vendor's failure.
+            probe.cancel(CancellationException("gone", HttpRequestTimeoutException("http://other/y", 200)))
+            probe.join()
+
+            assertEquals("ok", client.get("http://vendor/x").text())
+            assertEquals("ok", client.get("http://vendor/x").text(), "and the circuit is closed")
+        }
+
+    @Test
+    fun `timeouts in a row open the circuit, and callers going away don't`() =
+        runBlocking<Unit> {
+            val engine =
+                MockEngine { request ->
+                    calls += request
+                    awaitCancellation()
+                }
+            val client =
+                VendorHttpClients(telemetry, { engine }, clock, retryBaseMillis = 1).named("v") {
+                    maxAttempts = 1
+                    requestTimeout = Duration.ofMillis(200)
+                    circuitFailureThreshold = 2
+                }
+            repeat(3) { withTimeoutOrNull(50) { client.get("http://vendor/x") } }
+            repeat(2) { assertFalse(assertFails { client.get("http://vendor/x") } is CircuitOpenException) }
+            assertFailsWith<CircuitOpenException> { client.get("http://vendor/x") }
+            assertEquals(5, calls.size)
+        }
+
     @Test
     fun `a success in between resets the count of failures in a row`() =
         runBlocking<Unit> {
@@ -381,6 +482,21 @@ class VendorHttpClientsTest {
             assertFalse(line.argumentArray.joinToString { it.toString() }.contains("482913"))
             assertTrue(line.argumentArray.joinToString { it.toString() }.contains("error=ConnectException"))
             assertEquals("failure", telemetry.records.single().second["outcome"])
+        }
+
+    @Test
+    fun `a GET follows a redirect unless its client is told not to`() =
+        runBlocking<Unit> {
+            val moved: MockRequestHandleScope.(HttpRequestData) -> Any =
+                { status(HttpStatusCode.Found, HttpHeaders.Location to "http://elsewhere/x") }
+
+            assertEquals("ok", clients(moved, { ok() }).named("v").get("http://vendor/x").text())
+            assertEquals(listOf("vendor", "elsewhere"), calls.map { it.url.host })
+
+            calls.clear()
+            val client = clients(moved, { ok() }).named("v") { followRedirects = false }
+            assertEquals(HttpStatusCode.Found, client.get("http://vendor/x").status)
+            assertEquals(listOf("vendor"), calls.map { it.url.host })
         }
 
     @Test

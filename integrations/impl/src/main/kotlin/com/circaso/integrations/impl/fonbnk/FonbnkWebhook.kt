@@ -41,9 +41,14 @@ class FonbnkWebhook(private val secret: String?, private val notifications: () -
 
     override fun sentAt(headers: Map<String, String>, body: ByteArray): Instant? = null
 
-    /** The time is part of it because a status can come back: the id and the status alone would drop a real change. */
+    /**
+     * The time is part of it because a status can come back: the id and the status alone would drop a real change. Only
+     * an order's change has an id: another event about the same order would otherwise claim it, and be taken for it.
+     */
     override fun deliveryId(headers: Map<String, String>, body: ByteArray): String? {
-        val order = orderIn(body.decodeToString()) ?: return null
+        val text = body.decodeToString()
+        if (readOrNull(HookKind.serializer(), text)?.event != ORDER_CHANGED) return null
+        val order = orderIn(text) ?: return null
         val parts = listOf(order.id, order.status, order.updatedAt)
         return parts.takeIf { all -> all.all { it.isNotBlank() && it.length <= MAX_ID } }?.joinToString(":")
     }
@@ -61,15 +66,17 @@ class FonbnkWebhook(private val secret: String?, private val notifications: () -
         return ring(listener, order)
     }
 
-    /** A listener that throws is a delivery to repeat; its exception stays here, because the gateway logs causes. */
+    /** A listener's exception stops here, thrown or as an error's cause, because the gateway logs causes. */
     private suspend fun ring(listener: PaymentPartnerNotifications, order: HookOrder): Resource<Unit> =
         try {
-            listener.onOrderChanged(
-                partner = name,
-                network = Network.MAINNET,
-                partnerOrderId = order.id,
-                reference = order.merchantOrderParams?.takeIf { it.isNotBlank() && it.length <= MAX_ID },
-            )
+            val answer =
+                listener.onOrderChanged(
+                    partner = name,
+                    network = Network.MAINNET,
+                    partnerOrderId = order.id,
+                    reference = order.merchantOrderParams?.takeIf { it.isNotBlank() && it.length <= MAX_ID },
+                )
+            if (answer is Resource.Error) Resource.error(answer.error) else answer
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

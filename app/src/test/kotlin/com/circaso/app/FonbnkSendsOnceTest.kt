@@ -10,12 +10,26 @@ import com.circaso.infrastructure.api.HttpClients
 import com.circaso.infrastructure.api.Secrets
 import com.circaso.infrastructure.api.VendorHttpConfig
 import com.circaso.infrastructure.impl.http.VendorHttpClients
+import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.NewPartnerOrder
+import com.circaso.integrations.api.PartnerCustomer
+import com.circaso.integrations.api.PartnerNeed
 import com.circaso.integrations.api.PartnerOrder
+import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerReply
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
+import com.circaso.integrations.api.PayoutAmount
+import com.circaso.integrations.api.PayoutAsk
+import com.circaso.integrations.api.PayoutDestination
+import com.circaso.integrations.api.PayoutKind
+import com.circaso.integrations.api.PayoutRoute
 import com.circaso.integrations.impl.integrationsModule
+import com.circaso.shared.Asset
+import com.circaso.shared.FiatAmount
+import com.circaso.shared.Money
 import com.circaso.shared.Network
+import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.runBlocking
@@ -28,8 +42,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.time.Duration
+import java.time.Instant
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -47,7 +65,7 @@ import kotlin.test.assertTrue
 class FonbnkSendsOnceTest {
     /** What the server does with a request once it has read all of it. */
     private sealed interface Act {
-        data class Answer(val status: Int, val body: String = "{}") : Act
+        data class Answer(val status: Int, val body: String = "{}", val location: String? = null) : Act
 
         /** Closes the connection without a byte of an answer. */
         data object Drop : Act
@@ -60,6 +78,7 @@ class FonbnkSendsOnceTest {
     }
 
     private val received = CopyOnWriteArrayList<String>()
+    private val bodies = CopyOnWriteArrayList<String>()
     private val connections = AtomicInteger()
     private val open = CopyOnWriteArrayList<Socket>()
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
@@ -82,13 +101,13 @@ class FonbnkSendsOnceTest {
             val input = BufferedInputStream(it.getInputStream())
             while (true) {
                 val head = readHead(input) ?: return
-                input.readNBytes(headerOf(head, "content-length")?.toInt() ?: 0)
+                bodies += input.readNBytes(headerOf(head, "content-length")?.toInt() ?: 0).decodeToString()
                 received += head
                 when (val next = act(head)) {
                     Act.Drop -> return
                     Act.Hang -> input.read()
                     Act.Stall -> write(it, 200, "{\"a\":", length = 100).also { input.read() }
-                    is Act.Answer -> write(it, next.status, next.body)
+                    is Act.Answer -> write(it, next.status, next.body, location = next.location)
                 }
             }
         }
@@ -98,8 +117,10 @@ class FonbnkSendsOnceTest {
         status: Int,
         body: String,
         length: Int = body.length,
+        location: String? = null,
     ) = with(socket.getOutputStream()) {
-        write("HTTP/1.1 $status X\r\nRetry-After: 0\r\nContent-Length: $length\r\n\r\n$body".toByteArray())
+        val extra = location?.let { "Location: $it\r\n" }.orEmpty()
+        write("HTTP/1.1 $status X\r\n${extra}Retry-After: 0\r\nContent-Length: $length\r\n\r\n$body".toByteArray())
         flush()
     }
 
@@ -150,6 +171,46 @@ class FonbnkSendsOnceTest {
                 app.close()
             }
         }
+
+    private suspend fun PaymentPartner.create(): PartnerReply<PartnerOrder> {
+        val route = PayoutRoute("BASE", Asset.USDC, "0xc0", PayoutKind.MOBILE_MONEY, "KE", "KES", "ke_safaricom")
+        val receive = FiatAmount.ofWholeUnits(500, "KES")
+        return createOrder(
+            Network.MAINNET,
+            NewPartnerOrder(
+                reference = "our-order-1",
+                quote =
+                    PartnerQuote(
+                        partnerQuoteId = "quote-1",
+                        expiresAt = Instant.EPOCH,
+                        pay = Money(4_012_345, Asset.USDC),
+                        receive = receive,
+                        fees = emptyList(),
+                        needs = setOf(PartnerNeed.PAYEE_PHONE, PartnerNeed.REFUND_ADDRESS),
+                    ),
+                ask = PayoutAsk(route, PayoutAmount.Receive(receive)),
+                destination = PayoutDestination.MobileMoney(PhoneNumber.parse("+254700000001")!!),
+                customer = PartnerCustomer(EMAIL, "KE", IP, WALLET),
+            ),
+        )
+    }
+
+    /** Everything logged anywhere while [work] runs, fields and stack traces included. */
+    private suspend fun logsOf(work: suspend () -> Unit): String {
+        val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        root.addAppender(appender)
+        try {
+            work()
+        } finally {
+            root.detachAppender(appender)
+        }
+        // Read under the appender's lock: other threads may still be logging to it.
+        return synchronized(appender) { appender.list.toList() }.joinToString("\n") {
+            it.formattedMessage + it.argumentArray.orEmpty().joinToString() +
+                it.throwableProxy?.let(ThrowableProxyUtil::asString).orEmpty()
+        }
+    }
 
     private suspend fun PaymentPartner.confirm(): PartnerReply<PartnerOrder> =
         confirmDeposit(Network.MAINNET, "order-1", "0xabc")
@@ -224,21 +285,8 @@ class FonbnkSendsOnceTest {
     fun `a read that times out with an email in its URL leaves the email out of the result and the logs`() =
         withFonbnk(timeout = Duration.ofMillis(300)) { fonbnk ->
             act = { Act.Hang }
-            val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
-            val appender = ListAppender<ILoggingEvent>().apply { start() }
-            root.addAppender(appender)
-            val result =
-                try {
-                    fonbnk.orderByReference(Network.MAINNET, "someone+made.up@example.com")
-                } finally {
-                    root.detachAppender(appender)
-                }
-            // Read under the appender's lock: other threads may still be logging to it.
-            val logs =
-                synchronized(appender) { appender.list.toList() }.joinToString("\n") {
-                    it.formattedMessage + it.argumentArray.orEmpty().joinToString() +
-                        it.throwableProxy?.let(ThrowableProxyUtil::asString).orEmpty()
-                }
+            var result: Resource<PartnerOrder?>? = null
+            val logs = logsOf { result = fonbnk.orderByReference(Network.MAINNET, EMAIL) }
 
             assertTrue("example.com" in received.single(), "the email really was in the URL")
             assertNull(assertIs<Resource.Error>(result).cause)
@@ -246,6 +294,71 @@ class FonbnkSendsOnceTest {
             assertTrue("fonbnk call failed" in logs, logs)
             assertFalse("example.com" in logs, logs)
             assertFalse("orderParams" in logs, logs)
+        }
+
+    @Test
+    fun `a create that times out is sent once, and leaves nothing about the person in the logs`() =
+        withFonbnk(timeout = Duration.ofMillis(700)) { fonbnk ->
+            act = { Act.Hang }
+            val logs = logsOf { assertEquals(PartnerReply.Unknown, fonbnk.create()) }
+            Thread.sleep(SETTLE_MILLIS)
+
+            assertEquals(1, posts)
+            val personal = listOf(EMAIL, IP, WALLET, "254700000001")
+            for (value in personal) assertTrue(value in bodies.single(), "it really was sent: $value")
+            assertTrue("operation=create_order" in logs, logs)
+            for (value in personal) assertFalse(value in logs, "'$value' was logged:\n$logs")
+        }
+
+    @Test
+    fun `a create dropped on a reused connection shows one POST`() =
+        withFonbnk { fonbnk ->
+            act = { Act.Answer(400) }
+            assertIs<PartnerReply.Refused>(fonbnk.create())
+            act = { Act.Drop }
+            assertEquals(PartnerReply.Unknown, fonbnk.create())
+            Thread.sleep(SETTLE_MILLIS)
+            assertEquals(1, connections.get(), "on the first one's connection")
+            assertEquals(2, posts, "one POST for each call")
+        }
+
+    @Test
+    fun `the signature is over the request line as it went over the wire`() =
+        withFonbnk { fonbnk ->
+            fonbnk.orderByReference(Network.MAINNET, "a+b c&d=e/\u00e9@x")
+            fonbnk.create()
+            fonbnk.confirm()
+
+            assertEquals(3, received.size)
+            assertTrue("a%2Bb" in received.first().lines().first())
+            val key = SecretKeySpec("secret-test".toByteArray(), "HmacSHA256")
+            for (head in received) {
+                val target = head.lines().first().split(' ')[1]
+                val signed = "${headerOf(head, "x-timestamp")}:$target".toByteArray()
+                val expected = Mac.getInstance("HmacSHA256").apply { init(key) }.doFinal(signed)
+                assertEquals(Base64.getEncoder().encodeToString(expected), headerOf(head, "x-signature"), target)
+            }
+        }
+
+    @Test
+    fun `a redirect is an answer and is never followed, with a Location or without`() =
+        withFonbnk { fonbnk ->
+            val elsewhere = "http://localhost:${server.localPort}/elsewhere"
+            for (location in listOf(null, elsewhere)) {
+                act = { Act.Answer(302, location = location) }
+                received.clear()
+                val logs =
+                    logsOf {
+                        val read = fonbnk.orderByReference(Network.MAINNET, EMAIL)
+                        assertIs<IntegrationError.Unavailable>(assertIs<Resource.Error>(read).error)
+                    }
+                assertEquals(1, received.size, "asked once, location=$location")
+                assertFalse("example.com" in logs, logs)
+                assertFalse("orderParams" in logs, logs)
+
+                assertEquals(PartnerReply.Unknown, fonbnk.confirm())
+                assertEquals(1, posts)
+            }
         }
 
     private object NoSettings : Config {
@@ -263,6 +376,10 @@ class FonbnkSendsOnceTest {
     }
 
     private companion object {
+        const val EMAIL = "someone+made.up@example.com"
+        const val IP = "203.0.113.7"
+        const val WALLET = "0x00000000000000000000000000000000000000aa"
+
         /** Long enough for a repeat by the client underneath to show up. */
         const val SETTLE_MILLIS = 300L
     }

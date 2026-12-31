@@ -145,6 +145,9 @@ enum class PartnerNeed { PAYEE_PHONE, REFUND_ADDRESS }
 /** One of the partner's fees, already inside the quote's amounts. */
 data class PartnerFee(val label: String, val amount: FiatAmount)
 
+/** One of the partner's fees taken in the coin. To be shown beside [PartnerQuote.pay], which already holds it. */
+data class PartnerCoinFee(val label: String, val amount: Money)
+
 data class PartnerQuote(
     val partnerQuoteId: String,
     val expiresAt: Instant,
@@ -152,6 +155,8 @@ data class PartnerQuote(
     val receive: FiatAmount,
     val fees: List<PartnerFee>,
     val needs: Set<PartnerNeed>,
+    /** Fees taken in the coin, apart from [fees]: no partner's rate turns one into the other. Never added to [pay]. */
+    val coinFees: List<PartnerCoinFee> = emptyList(),
 )
 
 /** What the partner is told about the person. Never stored whole and never logged. */

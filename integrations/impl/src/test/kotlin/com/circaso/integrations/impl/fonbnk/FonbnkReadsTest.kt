@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.fonbnk
 
 import com.circaso.infrastructure.api.CircuitOpenException
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.PartnerCoinFee
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerNeed
 import com.circaso.integrations.api.PartnerOrderStatus
@@ -246,7 +247,67 @@ class FonbnkReadsTest {
             assertEquals(Money(4_012_345, Asset.USDC), quote.pay)
             assertEquals(FiatAmount(49_999, "KES"), quote.receive)
             assertEquals(listOf(PartnerFee("service_fee", FiatAmount(1_251, "KES"))), quote.fees)
+            assertEquals(listOf(PartnerCoinFee("gas", Money(10_000, Asset.USDC))), quote.coinFees)
             assertEquals(setOf(PartnerNeed.PAYEE_PHONE), quote.needs)
+        }
+
+    @Test
+    fun `fees are listed in the money they are taken in, rounded up, and change neither amount`() =
+        runTest {
+            val coinFees = """[{"id":"gas","amount":0.0100001},{"id":"provider_fee","amount":"0.25"}]"""
+            val quote = answering(samples.quote(coinFees = coinFees)).quote(main, samples.receive500).value()
+
+            val expected =
+                listOf(
+                    PartnerCoinFee("gas", Money(10_001, Asset.USDC)),
+                    PartnerCoinFee("provider_fee", Money(250_000, Asset.USDC)),
+                )
+            assertEquals(expected, quote.coinFees)
+            assertEquals(listOf("service_fee"), quote.fees.map { it.label }, "a coin's fee is not among the shillings'")
+            assertEquals(Money(4_012_345, Asset.USDC), quote.pay, "the fees are inside it already")
+            assertEquals(FiatAmount.ofWholeUnits(500, "KES"), quote.receive)
+        }
+
+    @Test
+    fun `a fee that can't be read is left out with a warning, and the quote stands`() =
+        runTest {
+            val gas = """{"id":"gas","amount":0.01}"""
+            val unreadable =
+                mapOf(
+                    """[$gas,{"id":"x","amount":"lots"}]""" to listOf("gas"),
+                    """[$gas,{"id":"x"}]""" to listOf("gas"),
+                    """[$gas,{"id":"x","amount":-7.77}]""" to listOf("gas"),
+                    """[$gas,{"amount":7.77}]""" to listOf("gas"),
+                    """[$gas,{"id":"x","amount":{"value":7.77}}]""" to emptyList(),
+                    """{"gas":7.77}""" to emptyList(),
+                )
+            for ((fees, labels) in unreadable) {
+                val logs =
+                    samples.logsOf {
+                        val coin = answering(samples.quote(coinFees = fees)).quote(main, samples.receive500).value()
+                        assertEquals(labels, coin.coinFees.map { it.label }, fees)
+                        assertEquals(listOf("service_fee"), coin.fees.map { it.label }, "the other side keeps its own")
+                        val fiat = answering(samples.quote(fees = fees)).quote(main, samples.receive500).value()
+                        assertEquals(labels, fiat.fees.map { it.label }, fees)
+                        assertEquals(listOf("gas"), fiat.coinFees.map { it.label })
+                    }
+                assertEquals(2, Regex("a fee that can't be read").findAll(logs).count(), logs)
+                assertFalse("7.77" in logs || "lots" in logs, logs)
+            }
+        }
+
+    @Test
+    fun `a quote without fees has none, and nothing to warn about`() =
+        runTest {
+            val logs =
+                samples.logsOf {
+                    for (none in listOf("[]", "null")) {
+                        val body = samples.quote(coinFees = none, fees = none)
+                        val quote = answering(body).quote(main, samples.receive500).value()
+                        assertTrue(quote.coinFees.isEmpty() && quote.fees.isEmpty())
+                    }
+                }
+            assertFalse("fee" in logs, logs)
         }
 
     @Test
@@ -303,6 +364,83 @@ class FonbnkReadsTest {
                 assertFalse(answering(body).quote(main, samples.receive500).unavailable().isTransient, body)
             }
         }
+
+    @Test
+    fun `a quote names its coin by contract or by code, and whatever it names must be ours`() =
+        runTest {
+            val upper = samples.CONTRACT.uppercase().replace("0X", "0x")
+            val named =
+                listOf(
+                    """"currencyDetails":{"contractAddress":"$upper"},""",
+                    """"currencyCode":"BASE_USDC",""",
+                    """"currencyDetails":{"currencyCode":"BASE_USDC"},""",
+                )
+            for (coin in named) {
+                val quote = answering(samples.quote(coin = coin)).quote(main, samples.receive500)
+                assertEquals("quote-1", quote.value().partnerQuoteId, coin)
+            }
+            val other = "0x00000000000000000000000000000000000000ff"
+            val refused =
+                mapOf(
+                    "" to "UNNAMED",
+                    """"currencyDetails":{"network":"BASE"},""" to "UNNAMED",
+                    """"currencyCode":"BASE_USDC","currencyDetails":{"contractAddress":"$other"},""" to "DIFFERS",
+                    """"currencyCode":"BASE_USDT","currencyDetails":{"contractAddress":"$upper"},""" to "DIFFERS",
+                    """"currencyDetails":{"contractAddress":"$upper","currencyCode":"X"},""" to "DIFFERS",
+                )
+            for ((coin, why) in refused) {
+                val logs =
+                    samples.logsOf {
+                        answering(samples.quote(coin = coin)).quote(main, samples.receive500).unavailable()
+                    }
+                assertTrue("currencies=$why" in logs, logs)
+                assertFalse("4.012345" in logs || other in logs, logs)
+            }
+            val payout = samples.quote().replace("\"currencyCode\":\"KES\"", "\"currencyCode\":\"UGX\"")
+            answering(payout).quote(main, samples.receive500).unavailable()
+        }
+
+    @Test
+    fun `an order in other money isn't read, and one that names none is, with a warning`() =
+        runTest {
+            val others = listOf(""""currencyCode":"BASE_USDT",""", """"currencyDetails":{"currencyCode":"ETH"},""")
+            for (coin in others) {
+                answering(samples.order(coin = coin)).order(main, samples.ORDER_ID).unavailable()
+            }
+            for (coin in listOf("", """"currencyDetails":{"contractAddress":"${samples.CONTRACT}"},""")) {
+                val logs =
+                    samples.logsOf {
+                        val order = answering(samples.order(coin = coin)).order(main, samples.ORDER_ID).value()
+                        assertEquals(samples.DEPOSIT_ADDRESS, order.depositAddress)
+                    }
+                assertTrue("currencies=UNNAMED" in logs, logs)
+            }
+        }
+
+    @Test
+    fun `a deposit address that isn't one is absent, and so is its amount`() =
+        runTest {
+            for (address in listOf("0xdd", "base:${samples.DEPOSIT_ADDRESS}", samples.DEPOSIT_ADDRESS.drop(2))) {
+                val order = answering(samples.order(address = address)).order(main, samples.ORDER_ID).value()
+                assertNull(order.depositAddress, address)
+                assertNull(order.depositAmount, address)
+            }
+        }
+
+    @Test
+    fun `only Fonbnk's own kinds of word are logged`() {
+        val private = listOf(samples.WALLET, samples.EMAIL, "254700000001", "TAB1CD2EF3", "")
+        for (text in private) {
+            for (word in listOf(codeWord(text), statusWord(text), fieldWord(text), idWord(text))) {
+                assertEquals("unprintable", word, text)
+            }
+        }
+        assertEquals("ROUTE_NOT_AVAILABLE", codeWord("ROUTE_NOT_AVAILABLE"))
+        assertEquals("payout_pending", statusWord("payout_pending"))
+        assertEquals("bankCode", fieldWord("bankCode"))
+        assertEquals(samples.ORDER_ID, idWord(samples.ORDER_ID))
+        assertEquals("none", codeWord(null))
+    }
 
     @Test
     fun `a route or an amount that isn't Fonbnk's is refused here, and nothing is sent`() =

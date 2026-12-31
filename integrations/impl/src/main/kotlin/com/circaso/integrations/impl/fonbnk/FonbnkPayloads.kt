@@ -94,7 +94,11 @@ internal data class ChannelReply(
 )
 
 @Serializable
-internal data class CurrencyDetails(val contractAddress: String? = null, val countryIsoCode: String? = null)
+internal data class CurrencyDetails(
+    val currencyCode: String? = null,
+    val contractAddress: String? = null,
+    val countryIsoCode: String? = null,
+)
 
 /**
  * The same currencies, read once more for `carriers` alone. The docs don't show an entry's shape, so it is read apart:
@@ -143,6 +147,7 @@ internal data class QuoteReply(
 @Serializable
 internal data class QuoteLeg(
     val currencyCode: String? = null,
+    val currencyDetails: CurrencyDetails? = null,
     val transferType: String? = null,
     val cashout: Cashout? = null,
     val fieldsToCreateOrder: List<AskedField> = emptyList(),
@@ -153,16 +158,26 @@ internal data class QuoteLeg(
 internal data class Cashout(
     @Serializable(with = ExactDecimal::class) val amountBeforeFees: BigDecimal? = null,
     @Serializable(with = ExactDecimal::class) val amountAfterFees: BigDecimal? = null,
-    val chargedFees: List<ChargedFee> = emptyList(),
 ) {
     override fun toString(): String = "Cashout(***)"
 }
 
+/** A quote read once more for its deposit's fees alone: they are only shown, so they never make a price unreadable. */
 @Serializable
-internal data class ChargedFee(
-    val id: String = "",
-    @Serializable(with = ExactDecimal::class) val amount: BigDecimal? = null,
-) {
+internal data class DepositFees(val deposit: FeeLeg? = null)
+
+/** The same for its payout's. Apart from the deposit's, so that one side's shape never costs the other its lines. */
+@Serializable
+internal data class PayoutFees(val payout: FeeLeg? = null)
+
+@Serializable
+internal data class FeeLeg(val cashout: FeeCashout? = null)
+
+@Serializable
+internal data class FeeCashout(val chargedFees: List<ChargedFee> = emptyList())
+
+@Serializable
+internal data class ChargedFee(val id: String = "", val amount: String? = null) {
     override fun toString(): String = "ChargedFee($id, ***)"
 }
 
@@ -203,6 +218,7 @@ internal data class OrderReply(
 @Serializable
 internal data class OrderLeg(
     val currencyCode: String? = null,
+    val currencyDetails: CurrencyDetails? = null,
     val cashout: Cashout? = null,
     val transferInstructions: TransferInstructions? = null,
     val transaction: LegTransaction? = null,

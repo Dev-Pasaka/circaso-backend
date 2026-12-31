@@ -55,22 +55,25 @@ internal object FonbnkSamples {
     fun partner(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData): FonbnkPartner =
         partner(FakeHttpClients(handler))
 
-    fun newOrder(needs: Set<PartnerNeed> = setOf(PartnerNeed.PAYEE_PHONE), ask: PayoutAsk = receive500) =
-        NewPartnerOrder(
-            reference = REFERENCE,
-            quote =
-                PartnerQuote(
-                    partnerQuoteId = "quote-1",
-                    expiresAt = clock.instant().plusSeconds(60),
-                    pay = Money(4_012_345, Asset.USDC),
-                    receive = FiatAmount.ofWholeUnits(500, "KES"),
-                    fees = emptyList(),
-                    needs = needs,
-                ),
-            ask = ask,
-            destination = PayoutDestination.MobileMoney(PhoneNumber.parse("+254700000001")!!),
-            customer = PartnerCustomer(EMAIL, "KE", IP, WALLET),
-        )
+    fun newOrder(
+        needs: Set<PartnerNeed> = setOf(PartnerNeed.PAYEE_PHONE),
+        ask: PayoutAsk = receive500,
+        phone: String = "+254700000001",
+    ) = NewPartnerOrder(
+        reference = REFERENCE,
+        quote =
+            PartnerQuote(
+                partnerQuoteId = "quote-1",
+                expiresAt = clock.instant().plusSeconds(60),
+                pay = Money(4_012_345, Asset.USDC),
+                receive = FiatAmount.ofWholeUnits(500, "KES"),
+                fees = emptyList(),
+                needs = needs,
+            ),
+        ask = ask,
+        destination = PayoutDestination.MobileMoney(PhoneNumber.parse(phone)!!),
+        customer = PartnerCustomer(EMAIL, "KE", IP, WALLET),
+    )
 
     fun currencies(
         carriers: String = """[{"code":"ke_safaricom","name":"Safaricom"},{"code":"ke_airtel"}]""",
@@ -97,14 +100,17 @@ internal object FonbnkSamples {
         receive: String = "500",
         fields: String = """[{"key":"phoneNumber","type":"phone","required":true}]""",
         transferType: String = "manual",
+        coinFees: String = """[{"id":"gas","recipient":"platform","type":"flat","amount":0.01}]""",
+        fees: String = """[{"id":"service_fee","recipient":"platform","type":"percentage","amount":12.501}]""",
+        coin: String = """"currencyCode":"BASE_USDC","currencyDetails":{"contractAddress":"$CONTRACT"},""",
     ) = """
         {"quoteId":"quote-1","quoteExpiresAt":"2025-12-31T05:50:00.000Z",
-         "deposit":{"currencyCode":"BASE_USDC","transferType":"$transferType","fieldsToCreateOrder":[],
+         "deposit":{$coin"transferType":"$transferType","fieldsToCreateOrder":[],
            "cashout":{"amountBeforeFees":$pay,"amountAfterFees":3.9,
-             "chargedFees":[{"id":"gas","recipient":"platform","type":"flat","amount":0.01}]}},
+             "chargedFees":$coinFees}},
          "payout":{"currencyCode":"KES","fieldsToCreateOrder":$fields,
            "cashout":{"amountBeforeFees":512.5,"amountAfterFees":$receive,
-             "chargedFees":[{"id":"service_fee","recipient":"platform","type":"percentage","amount":12.501}]}}}
+             "chargedFees":$fees}}}
         """.trimIndent()
 
     fun order(
@@ -115,12 +121,14 @@ internal object FonbnkSamples {
         transferType: String = "manual",
         payoutMeta: String = "{}",
         extra: String = "",
+        coin: String = """"currencyCode":"BASE_USDC",""",
+        address: String = DEPOSIT_ADDRESS,
     ) = """
         {"_id":"$id","status":"$status","updatedAt":"2025-12-31T05:46:40.123Z","expiresAt":"2025-12-31T06:16:40Z",
          ${reference?.let { "\"merchantOrderParams\":\"$it\"," }.orEmpty()}
-         "deposit":{"currencyCode":"BASE_USDC","cashout":{"amountBeforeFees":4.012345},
+         "deposit":{$coin"cashout":{"amountBeforeFees":4.012345},
            "transferInstructions":{"type":"$transferType","transferDetails":[
-             {"id":"recipientWalletAddress","label":"Address","value":"$DEPOSIT_ADDRESS"},
+             {"id":"recipientWalletAddress","label":"Address","value":"$address"},
              {"id":"amountToSend","label":"Amount","value":$amountToSend}]},
            "transaction":{"meta":{"transactionHash":"$TX_HASH"}}},
          "payout":{"currencyCode":"KES","cashout":{"amountAfterFees":500},"transaction":{"meta":$payoutMeta}}$extra}

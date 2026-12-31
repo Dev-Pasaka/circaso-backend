@@ -14,6 +14,7 @@ import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.shared.Network
+import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import kotlinx.serialization.KSerializer
 import org.slf4j.LoggerFactory
@@ -80,18 +81,32 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val legs =
             Rail.legs(ask) ?: return Resource.error(IntegrationError.Rejected("The partner can't price this amount."))
         val answer = fonbnk.price("quote", "/api/v2/quote", encode(QuoteBody.serializer(), legs))
-        return answer.toResource("quote") { text -> readOrNull(QuoteReply.serializer(), text)?.let(::priced) }
+        return answer.toResource("quote") { text ->
+            readOrNull(QuoteReply.serializer(), text)?.let {
+                priced(it, feesOf(text), ask.route.tokenAddress)
+            }
+        }
     }
 
     /** A quote we could not turn into an order is no price at all: the route is closed instead. */
-    private fun priced(reply: QuoteReply): Resource<PartnerQuote>? {
+    private fun priced(
+        reply: QuoteReply,
+        fees: FeeLines,
+        tokenAddress: String,
+    ): Resource<PartnerQuote>? {
+        val currencies = checkCurrencies(reply, tokenAddress)
+        if (currencies != CurrencyCheck.MATCHES) {
+            log.warn("fonbnk quote not used: currencies={}", currencies)
+            return null
+        }
         val unknownField = unknownFieldOf(reply)
         val transferType = reply.deposit?.transferType
         if (unknownField != null || (transferType != null && transferType != MANUAL_TRANSFER)) {
-            log.warn("fonbnk route closed: field={} transferType={}", wordOf(unknownField), wordOf(transferType))
+            log.warn("fonbnk route closed: field={} transferType={}", fieldWord(unknownField), statusWord(transferType))
             return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         }
-        return quoteOf(reply)?.let { Resource.success(it) }
+        if (!fees.isComplete) log.warn("fonbnk quote has a fee that can't be read: left out")
+        return quoteOf(reply, fees)?.let { Resource.success(it) }
     }
 
     override suspend fun order(network: Network, partnerOrderId: String): Resource<PartnerOrder> {
@@ -107,7 +122,7 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val answer = fonbnk.read("order_by_reference", ORDER_PATH, listOf("orderParams" to reference))
         val found =
             answer.toResource("order_by_reference") { text ->
-                orderOf(text)?.takeIf { it.reference == reference }?.let { Resource.success(it.noted()) }
+                orderIn(text)?.takeIf { it.reference == reference }?.let { Resource.success(it) }
             }
         val refusal = ((found as? Resource.Error)?.error as? IntegrationError.PartnerRefused)?.reason
         return if (refusal == PartnerRefusal.NO_SUCH_ORDER) Resource.success(null) else found
@@ -119,6 +134,14 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val fonbnk = on(network) ?: return PartnerReply.NotSent
         val legs = Rail.legs(order.ask)
         if (legs == null || !Rail.serves(order.ask.route)) return PartnerReply.NotSent
+        val phone =
+            when (val destination = order.destination) {
+                is PayoutDestination.MobileMoney -> destination.phone
+            }
+        if (!Rail.reaches(phone)) {
+            log.warn("fonbnk order not sent: the payee isn't a mobile number of the route's country")
+            return PartnerReply.NotSent
+        }
         val body =
             CreateOrderBody(
                 quoteId = order.quote.partnerQuoteId,
@@ -127,22 +150,20 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
                 userIp = order.customer.ipAddress,
                 deposit = legs.deposit,
                 payout = legs.payout,
-                fieldsToCreateOrder = fieldsFor(order),
+                fieldsToCreateOrder = fieldsFor(order, phone),
                 orderParams = order.reference,
             )
         val answer = fonbnk.order("create_order", ORDER_PATH, encode(CreateOrderBody.serializer(), body))
         return answer.toReply("create_order") { text ->
-            createdOrderOf(text)?.takeIf { it.reference == null || it.reference == order.reference }?.noted()
+            createdOrderIn(text, order.ask.route.tokenAddress)
+                ?.takeIf { it.reference == null || it.reference == order.reference }
         }
     }
 
     /** The refund address goes along only when the quote asked for it: Fonbnk may refuse a field it didn't name. */
-    private fun fieldsFor(order: NewPartnerOrder): OrderFields =
+    private fun fieldsFor(order: NewPartnerOrder, phone: PhoneNumber): OrderFields =
         OrderFields(
-            phoneNumber =
-                when (val destination = order.destination) {
-                    is PayoutDestination.MobileMoney -> destination.phone.e164.removePrefix("+")
-                },
+            phoneNumber = phone.e164.removePrefix("+"),
             blockchainWalletAddress =
                 order.customer.walletAddress.takeIf { PartnerNeed.REFUND_ADDRESS in order.quote.needs },
         )
@@ -225,7 +246,7 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
 
     private fun refusal(operation: String, answer: FonbnkAnswer.Replied): PartnerRefusal {
         val errorCode = readOrNull(ErrorReply.serializer(), answer.body)?.errorCode
-        log.warn("fonbnk refused: operation={} status={} code={}", operation, answer.status, wordOf(errorCode))
+        log.warn("fonbnk refused: operation={} status={} code={}", operation, answer.status, codeWord(errorCode))
         return when (answer.status) {
             UNAUTHORIZED -> PartnerRefusal.CREDENTIALS
             FORBIDDEN -> PartnerRefusal.ACCESS_DENIED
@@ -234,19 +255,44 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     }
 
     private fun <T> unsupported(errorCode: String?): Resource<T> {
-        log.warn("fonbnk route closed: code={}", wordOf(errorCode))
+        log.warn("fonbnk route closed: code={}", codeWord(errorCode))
         val reason = refusalOf(errorCode)
         return refused(if (reason == PartnerRefusal.OTHER) PartnerRefusal.ROUTE_UNAVAILABLE else reason)
     }
 
     private fun orderNamed(partnerOrderId: String, text: String): PartnerOrder? =
-        orderOf(text)?.takeIf { it.partnerOrderId == partnerOrderId }?.noted()
+        orderIn(text)?.takeIf { it.partnerOrderId == partnerOrderId }
 
-    private fun PartnerOrder.noted(): PartnerOrder {
-        if (status == PartnerOrderStatus.UNRECOGNISED) {
-            log.warn("fonbnk status not recognised: order={} status={}", wordOf(partnerOrderId), wordOf(rawStatus))
+    private fun orderIn(text: String): PartnerOrder? =
+        orderReplyOf(text)?.let { checked(it, isQuoteHonoured = null, receiptOf(text), tokenAddress = null) }
+
+    /** What a create answers. Without a word on whether the quote was used it can't be trusted, so it isn't read. */
+    private fun createdOrderIn(text: String, tokenAddress: String): PartnerOrder? {
+        val reply = readOrNull(CreateOrderReply.serializer(), text)
+        val order = reply?.order ?: return null
+        return checked(order, isQuoteHonoured = reply.quoteUsed ?: return null, receiptOf(text), tokenAddress)
+    }
+
+    /**
+     * An order in other money than ours is not read. One that names no money is, with a warning: it has been made, and
+     * must stay readable. [tokenAddress] is null where we have no contract to compare with.
+     */
+    private fun checked(
+        reply: OrderReply,
+        isQuoteHonoured: Boolean?,
+        receipt: String?,
+        tokenAddress: String?,
+    ): PartnerOrder? {
+        val currencies = checkCurrencies(reply, tokenAddress)
+        if (currencies != CurrencyCheck.MATCHES) {
+            log.warn("fonbnk order's currencies not confirmed: order={} currencies={}", idWord(reply.id), currencies)
         }
-        return this
+        if (currencies == CurrencyCheck.DIFFERS) return null
+        val order = orderOf(reply, isQuoteHonoured, receipt)
+        if (order?.status == PartnerOrderStatus.UNRECOGNISED) {
+            log.warn("fonbnk status not recognised: order={} status={}", idWord(reply.id), statusWord(reply.status))
+        }
+        return order
     }
 
     private fun <T> unreadable(operation: String, status: Int): Resource<T> {
@@ -287,12 +333,24 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     }
 }
 
-/** One of Fonbnk's own code words, safe to log; anything that doesn't look like one is not repeated. */
-internal fun wordOf(text: String?): String =
+// Fonbnk's own words, safe to log. Each kind has the narrowest pattern that fits it, so that an address, a phone or a
+// hash in its place is not repeated.
+
+/** An error code (`ROUTE_NOT_AVAILABLE`). */
+internal fun codeWord(text: String?): String = loggable(text, Regex("[A-Z_]{1,64}"))
+
+/** A status or a transfer type (`payout_pending`). */
+internal fun statusWord(text: String?): String = loggable(text, Regex("[a-z_]{1,64}"))
+
+/** The name of a form field (`bankCode`). */
+internal fun fieldWord(text: String?): String = loggable(text, Regex("[A-Za-z]{1,40}"))
+
+/** An order's id: 24 hex digits, which neither a phone number nor an address is. */
+internal fun idWord(text: String?): String = loggable(text, Regex("[0-9a-f]{24}"))
+
+private fun loggable(text: String?, pattern: Regex): String =
     when {
         text == null -> "none"
-        text.matches(CODE_WORD) -> text
+        text.matches(pattern) -> text
         else -> "unprintable"
     }
-
-private val CODE_WORD = Regex("(?=.*[A-Za-z])[A-Za-z0-9_-]{1,48}")
