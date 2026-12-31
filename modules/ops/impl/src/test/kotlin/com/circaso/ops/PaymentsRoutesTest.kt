@@ -122,7 +122,16 @@ class PaymentsRoutesTest {
         testApplication {
             application { harness.install(this) }
             val body = read("/partners/acme/check?network=MAINNET").bodyAsText()
-            assertTrue(""""contract":"DIFFERS"""" in body, body)
+            assertTrue(
+                """"operator":"SAFARICOM","carrier":"mpesa","tokenAddress":"0xabc","contract":"DIFFERS",""" +
+                    """"closed":"CONTRACT_DIFFERS"""" in body,
+                body,
+            )
+            assertTrue(
+                """"operator":null,"carrier":"new-code","tokenAddress":"0xabc","contract":"MATCHES",""" +
+                    """"closed":"OPERATOR_UNKNOWN"""" in body,
+                body,
+            )
             assertTrue(
                 """"limits":{"payMinMinor":"1000000","payMaxMinor":"500000000","receiveMinMinor":"10000",""" +
                     """"receiveMaxMinor":"6000000","receiveStepMinor":"100"}""" in body,

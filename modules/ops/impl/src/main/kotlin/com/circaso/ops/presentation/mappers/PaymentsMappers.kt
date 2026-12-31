@@ -57,9 +57,11 @@ private fun OpsPartnerRoute.toDto() =
         kind = kind,
         countryIso = countryIso,
         currency = currency,
+        operator = operator,
         carrier = carrier,
         tokenAddress = tokenAddress,
         contract = contract,
+        closed = closed,
         limits = limits?.toDto(),
         problem = problem,
     )

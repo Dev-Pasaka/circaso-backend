@@ -87,7 +87,9 @@ data class OpsPartnerCheck(
 
 /**
  * One way out at the partner. [contract] compares its USDC contract with our custody settings: `MATCHES`, `DIFFERS` or
- * `NOT_SET` (we hold no USDC contract on that chain); only a match is ever used. [limits] are the partner's now, or
+ * `NOT_SET` (we hold no USDC contract on that chain); only a match is ever used. [operator] is whose network it
+ * pays to, null when we don't know the partner's [carrier] code. [closed] says why the route is never used:
+ * `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS` or `CONTRACT_NOT_SET`; null when none of these holds. [limits] are the partner's now, or
  * null with [problem] saying why they couldn't be read.
  */
 data class OpsPartnerRoute(
@@ -96,9 +98,11 @@ data class OpsPartnerRoute(
     val kind: String,
     val countryIso: String,
     val currency: String,
+    val operator: String?,
     val carrier: String?,
     val tokenAddress: String,
     val contract: String,
+    val closed: String?,
     val limits: OpsPartnerLimits?,
     val problem: String?,
 )

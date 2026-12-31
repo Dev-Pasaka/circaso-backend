@@ -11,6 +11,7 @@ import com.circaso.infrastructure.api.Secrets
 import com.circaso.infrastructure.api.VendorHttpConfig
 import com.circaso.infrastructure.impl.http.VendorHttpClients
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.NewPartnerOrder
 import com.circaso.integrations.api.PartnerCustomer
 import com.circaso.integrations.api.PartnerNeed
@@ -173,7 +174,17 @@ class FonbnkSendsOnceTest {
         }
 
     private suspend fun PaymentPartner.create(): PartnerReply<PartnerOrder> {
-        val route = PayoutRoute("BASE", Asset.USDC, "0xc0", PayoutKind.MOBILE_MONEY, "KE", "KES", "ke_safaricom")
+        val route =
+            PayoutRoute(
+                "BASE",
+                Asset.USDC,
+                "0xc0",
+                PayoutKind.MOBILE_MONEY,
+                "KE",
+                "KES",
+                MobileOperator.SAFARICOM,
+                "ke_safaricom",
+            )
         val receive = FiatAmount.ofWholeUnits(500, "KES")
         return createOrder(
             Network.MAINNET,

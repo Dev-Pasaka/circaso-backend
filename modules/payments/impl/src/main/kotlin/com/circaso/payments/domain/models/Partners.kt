@@ -48,9 +48,26 @@ class PartnerCheck(
     val routes: List<RouteCheck>,
 )
 
+/** Why a route a partner offers is never used. */
+enum class RouteClosure {
+    /** The adapter doesn't know whose network the partner's code means. */
+    OPERATOR_UNKNOWN,
+    CONTRACT_DIFFERS,
+    CONTRACT_NOT_SET,
+}
+
 class RouteCheck(
     val route: PayoutRoute,
     val contract: ContractMatch,
     val limits: PartnerLimits?,
     val problem: String?,
-)
+) {
+    val closed: RouteClosure?
+        get() =
+            when {
+                route.kind == PayoutKind.MOBILE_MONEY && route.operator == null -> RouteClosure.OPERATOR_UNKNOWN
+                contract == ContractMatch.DIFFERS -> RouteClosure.CONTRACT_DIFFERS
+                contract == ContractMatch.NOT_SET -> RouteClosure.CONTRACT_NOT_SET
+                else -> null
+            }
+}

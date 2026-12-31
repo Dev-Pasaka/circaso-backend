@@ -97,8 +97,23 @@ class FakePaymentsAdmin : PaymentsAdmin {
                 FiatAmount(100, "KES"),
             )
         val route =
-            OpsPartnerRoute("BASE", "USDC", "MOBILE_MONEY", "KE", "KES", "mpesa", "0xabc", "DIFFERS", limits, null)
-        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route)))
+            OpsPartnerRoute(
+                blockchain = "BASE",
+                asset = "USDC",
+                kind = "MOBILE_MONEY",
+                countryIso = "KE",
+                currency = "KES",
+                operator = "SAFARICOM",
+                carrier = "mpesa",
+                tokenAddress = "0xabc",
+                contract = "DIFFERS",
+                closed = "CONTRACT_DIFFERS",
+                limits = limits,
+                problem = null,
+            )
+        val unknown =
+            route.copy(operator = null, carrier = "new-code", contract = "MATCHES", closed = "OPERATOR_UNKNOWN")
+        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route, unknown)))
     }
 
     companion object {
