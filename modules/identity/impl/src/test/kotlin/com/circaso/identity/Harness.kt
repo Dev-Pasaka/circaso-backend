@@ -234,7 +234,7 @@ class Harness(
     private val tokens = Ed25519Tokens(secrets, local = true, clock = clock)
     private val phones = KeyedPhoneProtection(secrets, local = true)
     private val keys = EcdsaDeviceKeyVerifier()
-    private val opener = SessionOpener(tokens, p.sessions, cache, clock)
+    private val opener = SessionOpener(tokens, p.sessions, cache, clock, config.refreshRetryWindow)
     private val proofs = DeviceProofs(keys, clock, config.proofWindow)
     private val ownership =
         PhoneOwnership(

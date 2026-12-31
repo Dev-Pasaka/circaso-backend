@@ -270,7 +270,7 @@ fun identityModule(config: Config): Module =
         single { ExpiredRows(get(named("identity.database"))) }
 
         // domain: helpers and use cases
-        single { SessionOpener(get(), get(), get(), clock) }
+        single { SessionOpener(get(), get(), get(), clock, identity.refreshRetryWindow) }
         single {
             PhoneOwnership(
                 get(),

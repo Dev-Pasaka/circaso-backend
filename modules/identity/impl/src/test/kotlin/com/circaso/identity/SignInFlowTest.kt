@@ -9,6 +9,7 @@ import com.circaso.identity.domain.models.DeviceProof
 import com.circaso.identity.domain.models.DeviceStatus
 import com.circaso.identity.domain.models.NextStep
 import com.circaso.identity.domain.models.RefreshCommand
+import com.circaso.identity.domain.models.RefreshedSession
 import com.circaso.identity.domain.models.RegisterDeviceCommand
 import com.circaso.identity.domain.models.StartPhoneCommand
 import com.circaso.identity.domain.models.VerifyCarrierCommand
@@ -245,12 +246,13 @@ class SignInFlowTest {
             val sessionId = copied.principalOf(session.accessToken).sessionId
             val refresh = session.refreshToken!!
 
-            suspend fun use(token: String) {
+            suspend fun use(token: String): Resource<RefreshedSession> {
                 val stamp = DeviceProof(Instant.now(), ByteArray(0))
                 val proof = DeviceProof(stamp.timestamp, phone.sign(DeviceProofs.refreshPayload(token, stamp)))
-                copied.refresh(RefreshCommand(token, phone.deviceId, proof))
+                return copied.refresh(RefreshCommand(token, phone.deviceId, proof))
             }
-            use(refresh)
+            val newer = use(refresh).data().session.refreshToken!!
+            use(newer)
             assertTrue(copied.store.events.none { it.type == SignedOut.TYPE }, "a refresh keeps the session")
             use(refresh)
             use(refresh)
@@ -281,9 +283,11 @@ class SignInFlowTest {
             assertNotEquals(oldRefresh, rotated.session.refreshToken)
             assertEquals(Scope.AGENT, h.principalOf(rotated.agentSession.accessToken).scope)
 
-            // The old token again: someone holds a copy, so the whole session ends, the new token included.
+            // The first token after the second was used: someone holds a copy, so the whole session ends, the newest
+            // token included. (The first alone may come back for a while: `LostRefreshAnswerTest`.)
+            val newest = h.refresh(command(rotated.session.refreshToken!!)).data()
             assertEquals("identity.session_revoked", h.refresh(command(oldRefresh)).errorCode())
-            assertEquals("identity.session_revoked", h.refresh(command(rotated.session.refreshToken!!)).errorCode())
+            assertEquals("identity.session_revoked", h.refresh(command(newest.session.refreshToken!!)).errorCode())
         }
 
     @Test

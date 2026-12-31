@@ -14,6 +14,12 @@ data class IdentityConfig(
     val maxCodeAttempts: Int = 5,
     val proofWindow: Duration = Duration.ofMinutes(5),
     /**
+     * How long after a refresh the token it replaced may ask for the same answer again (I7, decision 2027-01-01).
+     * It is also how far someone with a copy of the token and of the phone's key could stay ahead of the phone without
+     * the phone's own refresh showing it, so it stays under the 12 minutes after which the app next refreshes.
+     */
+    val refreshRetryWindow: Duration = Duration.ofMinutes(10),
+    /**
      * How long a deleted account stays recoverable before its rows go and `AccountDeleted` is published: 30 days
      * (decision 2026-10-27).
      */

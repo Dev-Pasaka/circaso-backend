@@ -7,7 +7,7 @@ import com.circaso.shared.Scope
 import com.circaso.shared.UserId
 import java.time.Duration
 
-/** Signs and publishes access tokens. */
+/** Signs and publishes access tokens, and makes the secrets refresh tokens rotate to. */
 interface TokenIssuer {
     fun issue(
         userId: UserId,
@@ -16,6 +16,13 @@ interface TokenIssuer {
         scope: Scope,
         sessionVersion: Int,
     ): IssuedToken
+
+    /**
+     * The secret of the refresh token that follows [refreshToken]: always the same one for the same token, and
+     * impossible to work out from the token without the server's key. So a refresh whose answer was lost can be
+     * answered again with the very token that was lost, though only hashes are stored.
+     */
+    fun nextRefreshSecret(refreshToken: String): String
 
     /** The public keys behind `/.well-known/jwks.json`, with a key id each. */
     fun publicKeys(): List<PublicKey>
