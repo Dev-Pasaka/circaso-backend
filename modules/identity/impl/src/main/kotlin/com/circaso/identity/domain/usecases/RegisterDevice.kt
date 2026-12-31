@@ -131,24 +131,26 @@ class RegisterDevice(
             )
         // Everything above was decided on the account as it was read; the lock confirms it is still that version. If
         // a second request for the same account got there first, this one's reading is stale.
-        val opened =
+        val (opened, written) =
             transactor.run("devices.register") {
                 if (accounts.lock(userId)?.version != account.version) return@run null
                 val opened = sessions.open(activated, command.deviceId, previous)
+                val written = events + opened.replaced.map { bus.envelope(it) }
                 store.write(
                     Changes(
                         accounts = listOf(activated),
                         devices = listOfNotNull(device, replacedOld),
                         sessions = opened.ended + opened.issued.session,
                         securityEvents = listOf(securityEvent),
-                        events = events,
+                        events = written,
                     ),
                 )
-                opened
+                opened to written
             } ?: return Resource.error(SharedError.InProgress)
-        store.publish(Changes(events = events))
+        // The ended sessions are refused before their sockets are closed, so none can connect again.
         sessions.afterCommit(activated, opened)
         oldSession?.let { cache.revoke(it) }
+        store.publish(Changes(events = written))
         if (newPhone) alertOldPhoneOwner(account.userId, command.model)
         if (account.status == AccountStatus.PENDING_PHONE) welcome(account.userId)
 

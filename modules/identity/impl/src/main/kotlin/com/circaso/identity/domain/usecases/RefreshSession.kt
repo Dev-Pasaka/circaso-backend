@@ -1,6 +1,7 @@
 package com.circaso.identity.domain.usecases
 
 import com.circaso.identity.api.AccountStatus
+import com.circaso.identity.api.SignedOut
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.Device
 import com.circaso.identity.domain.models.RefreshCommand
@@ -20,14 +21,16 @@ import com.circaso.identity.domain.support.DeviceProofs
 import com.circaso.identity.domain.support.RefreshOutcome
 import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.identity.domain.support.sha256Hex
+import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
+import com.circaso.shared.envelope
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 
 /**
  * I7: a new token pair for a signed refresh request. The old refresh token dies; presenting an old one again
- * ends the whole session. Only the registered, active phone can refresh.
+ * ends the whole session and closes its socket. Only the registered, active phone can refresh.
  *
  * The check and the rotation run in one transaction under the account's lock, so two refreshes with the same token
  * can't both rotate: the second sees the new hash and is treated as a reuse.
@@ -41,6 +44,7 @@ class RefreshSession(
     private val cache: IdentityCache,
     private val opener: SessionOpener,
     private val proofs: DeviceProofs,
+    private val bus: EventBus,
 ) {
     suspend operator fun invoke(command: RefreshCommand): Resource<RefreshedSession> {
         val sessionId =
@@ -61,6 +65,7 @@ class RefreshSession(
 
             is RefreshOutcome.Reused -> {
                 cache.revoke(outcome.session.sessionId)
+                store.publish(Changes(events = outcome.events))
                 Resource.error(IdentityError.SessionRevoked)
             }
 
@@ -88,6 +93,7 @@ class RefreshSession(
         val presented = sha256Hex(command.refreshToken)
         if (!MessageDigest.isEqual(presented.toByteArray(), session.currentTokenHash.toByteArray())) {
             // An old refresh token: someone holds a copy. End the session.
+            val events = listOf(bus.envelope(SignedOut(session.userId, session.sessionId)))
             store.write(
                 Changes(
                     sessions = listOf(session.copy(status = SessionStatus.REVOKED)),
@@ -95,9 +101,10 @@ class RefreshSession(
                         listOf(
                             SecurityEvent(session.userId, null, SecurityEventType.SESSION_REUSE, device?.model, null),
                         ),
+                    events = events,
                 ),
             )
-            return RefreshOutcome.Reused(session)
+            return RefreshOutcome.Reused(session, events)
         }
 
         val issued = opener.rotate(account, session)

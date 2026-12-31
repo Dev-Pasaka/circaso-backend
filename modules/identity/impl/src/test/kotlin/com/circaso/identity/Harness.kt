@@ -273,6 +273,7 @@ class Harness(
             proofs,
             tokens,
             phones,
+            bus,
             clock,
         )
     val startPhone = StartPhoneVerification(cache, p.accounts, phones, sms, config, vendor)
@@ -295,12 +296,12 @@ class Harness(
             config,
             clock,
         )
-    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs)
+    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs, bus)
     val signOut = SignOut(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, bus)
     val updatePushToken = UpdatePushToken(p.transactor, p.accounts, p.devices, p.store)
     val updateVoipToken = UpdateVoipToken(p.transactor, p.accounts, p.devices, p.store)
     val clearVoipToken = ClearVoipToken(p.transactor, p.accounts, p.devices, p.store)
-    val removeDevice = RemoveDevice(p.transactor, p.accounts, p.devices, p.sessions, p.store, cache)
+    val removeDevice = RemoveDevice(p.transactor, p.accounts, p.devices, p.sessions, p.store, cache, bus)
     val pushTarget = GetPushTarget(p.accounts, p.devices)
     val deviceService = DeviceService(registerDevice, updatePushToken, removeDevice, updateVoipToken)
     val verifyToken = VerifyAccessToken(tokens, cache)

@@ -288,7 +288,21 @@ fun identityModule(config: Config): Module =
         }
         single { IssueNonce(get()) }
         single {
-            SignInWithProvider(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), clock)
+            SignInWithProvider(
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                get(),
+                clock,
+            )
         }
         single { StartPhoneVerification(get(), get(), get(), get(), get(), get()) }
         single { VerifyPhoneCode(get(), get(), get(), get(), get(), get()) }
@@ -311,12 +325,12 @@ fun identityModule(config: Config): Module =
                 clock,
             )
         }
-        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SignOut(get(), get(), get(), get(), get(), get(), get()) }
         single { UpdatePushToken(get(), get(), get(), get()) }
         single { UpdateVoipToken(get(), get(), get(), get()) }
         single { ClearVoipToken(get(), get(), get(), get()) }
-        single { RemoveDevice(get(), get(), get(), get(), get(), get()) }
+        single { RemoveDevice(get(), get(), get(), get(), get(), get(), get()) }
         single { GetSecurityOverview(get(), get(), get()) }
         single { LinkProvider(get(), get(), get(), get(), get(), get(), clock) }
         single { UnlinkProvider(get(), get(), get(), get()) }

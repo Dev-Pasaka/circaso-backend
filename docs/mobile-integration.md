@@ -1049,7 +1049,7 @@ The flow: the caller **CL1** (gets `iceServers`), builds the peer connection wit
 | --- | --- | --- | --- | --- |
 | `PUT /v1/devices/current/push-token`<br>**I9** Store this phone's FCM or APNs token | `app` | PushTokenRequest → NoBody | **READY** | Send the FCM token on both platforms (on iOS, FCM's token, which Firebase maps to APNs). Used for message and group-add pushes (section 8). Update it whenever the platform rotates it. |
 | `PUT /v1/devices/current/voip-token`<br>**I9b** Store this iPhone's PushKit (VoIP) token, so calls ring with the app closed | `app` | VoipTokenRequest → NoBody | **READY** | iOS only. `{ "voipToken": "<hex>" }`; blank is `request.malformed`. Send on every PushKit `didUpdate` and after each sign-in; sign-out and I10 forget it. While set, incoming calls ring this phone through an APNs VoIP push instead of the FCM `call.ringing` push (section 8, `calls` / `call.ringing`). Errors: `request.malformed`. |
-| `DELETE /v1/devices/current`<br>**I10** Forget this phone; the next sign-in verifies the number again | `app` | — → NoBody | **READY** | Forget this phone; the next sign-in verifies the number again. |
+| `DELETE /v1/devices/current`<br>**I10** Forget this phone; the next sign-in verifies the number again | `app` | — → NoBody | **READY** | Forget this phone; the next sign-in verifies the number again. The server then closes this session's socket with 1008 `phone removed` and no frame first (section 8). |
 | `GET /v1/account/security`<br>**I11** Phone, linked sign-in accounts, this phone and verification status | `app` | — → SecurityOverviewResponse | **READY** |  |
 | `POST /v1/account/providers`<br>**I12** Link a Google or Apple login | `app` | LinkProviderRequest → NoBody | **READY** | Link Google or Apple. Errors: `identity.provider_in_use`, `identity.nonce_invalid`. |
 | `DELETE /v1/account/providers/{provider}`<br>**I12** Unlink a login, only if the other one stays | `app` | — → NoBody | **READY** | Only while the other login stays. Errors: `identity.provider_last`. |
@@ -1259,6 +1259,8 @@ While the app is open, keep one WebSocket to `wss://<host>/v1/ws` (Ktor `WebSock
 | 1008 | `invalid last` | `last` isn't a list of `{ "module", "seq" }` with whole numbers of 0 or more, or names a module twice (`[{"module":"users","seq":"x"}]`, `[{"module":"users","seq":-1}]` and the old object form `{"users":5}` are refused). Send `[]` or valid entries. |
 | 1008 | `unauthorized` | The token is expired, revoked or not an `app` token. Refresh, then reconnect; if refresh fails, show sign-in. |
 | 1008 | `session revoked` | Comes right after a `system` / `session.revoked` frame. Clear tokens, show sign-in; don't reconnect. |
+| 1008 | `session replaced` | This phone signed in again, so the socket's session is over and a new one took its place. No frame comes first. Keep the person signed in and connect with the new session's token; if the sign-in's answer isn't there yet, wait for it. |
+| 1008 | `phone removed` | This phone asked to be forgotten (`DELETE /v1/devices/current`), so its session is over. No frame comes first. Finish removing the phone from the call's answer; don't reconnect. |
 | 1009 | `Frame is too big: …` | You sent a frame over 64 KB. A client bug: don't resend it. |
 
 Any other close (network drop, server restart) means reconnect with backoff.
