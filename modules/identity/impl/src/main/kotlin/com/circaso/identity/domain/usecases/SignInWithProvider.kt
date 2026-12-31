@@ -14,6 +14,7 @@ import com.circaso.identity.domain.models.SignInCommand
 import com.circaso.identity.domain.models.SignInResult
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
@@ -26,9 +27,11 @@ import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.SocialIdentity
 import com.circaso.integrations.api.SocialSignIn
+import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.Scope
 import com.circaso.shared.UserId
+import com.circaso.shared.envelope
 import java.time.Clock
 
 /**
@@ -47,6 +50,8 @@ class SignInWithProvider(
     private val sessions: SessionOpener,
     private val proofs: DeviceProofs,
     private val tokens: TokenIssuer,
+    private val phones: PhoneProtection,
+    private val bus: EventBus,
     private val clock: Clock,
 ) {
     suspend operator fun invoke(command: SignInCommand): Resource<SignInResult> {
@@ -71,6 +76,7 @@ class SignInWithProvider(
 
         val account = findOrCreate(command, identity)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
+        if (account.status != AccountStatus.DELETED) keepNumber(account)
         return when (account.status) {
             AccountStatus.RECOVERY_PENDING -> Resource.error(IdentityError.RecoveryPending)
             AccountStatus.SUSPENDED -> Resource.error(IdentityError.AccountSuspended)
@@ -79,6 +85,15 @@ class SignInWithProvider(
             AccountStatus.PENDING_PHONE -> pendingPhone(account, command)
             AccountStatus.ACTIVE -> active(account, command)
         }
+    }
+
+    /**
+     * The owner came back, so a release of the account's number (I16) is off. Done as the sign-in starts, because one
+     * on a new phone stops at "verify your number" and opens no session, and an owner who lost the SIM gets no
+     * further. A suspended owner is refused below but has come back all the same: they may get the account back later.
+     */
+    private suspend fun keepNumber(account: Account) {
+        account.phone?.let { cache.cancelPhoneRelease(phones.hmac(it)) }
     }
 
     private suspend fun findOrCreate(command: SignInCommand, identity: SocialIdentity): Account {
@@ -138,7 +153,7 @@ class SignInWithProvider(
         }
 
         val previous = sessions.previous(account, command.device.deviceId)
-        val opened =
+        val (opened, replaced) =
             transactor.run("sessions.sign-in") {
                 // The phone was checked against the account read above; it must still be the active one.
                 val current =
@@ -147,6 +162,7 @@ class SignInWithProvider(
                         ?.takeIf { it.status == AccountStatus.ACTIVE && it.activeDeviceId == command.device.deviceId }
                         ?: return@run null
                 val opened = sessions.open(current, command.device.deviceId, previous)
+                val replaced = opened.replaced.map { bus.envelope(it) }
                 store.write(
                     Changes(
                         sessions = opened.ended + opened.issued.session,
@@ -154,11 +170,13 @@ class SignInWithProvider(
                             listOf(
                                 SecurityEvent(current.userId, null, SecurityEventType.SIGN_IN, registered?.model, null),
                             ),
+                        events = replaced,
                     ),
                 )
-                opened
+                opened to replaced
             } ?: return reverify(account, command)
         sessions.afterCommit(account, opened)
+        store.publish(Changes(events = replaced))
         return Resource.success(
             SignInResult(
                 NextStep.DONE,

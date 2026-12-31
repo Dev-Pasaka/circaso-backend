@@ -25,7 +25,9 @@ import java.time.Instant
  * declared abandoned. Verified accounts are recovered by support instead. The number changes hands the next time
  * the same person verifies it after the notice has run out (see `PhoneOwnership`). One request per number per 7 days.
  *
- * TODO(decision: how the old phone cancels the release) there is no route for it yet.
+ * The holder calls it off by coming back: signing in, refreshing or being verified before the number moves.
+ *
+ * TODO(decision: how the old phone cancels the release) there is no route to do it without using the account.
  */
 class RequestPhoneRelease(
     private val cache: IdentityCache,

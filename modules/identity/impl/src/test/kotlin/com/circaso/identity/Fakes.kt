@@ -14,6 +14,7 @@ import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
+import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.models.SupportRecovery
@@ -216,6 +217,9 @@ class MemoryStore :
                 session.also { sessions[it.sessionId] = it.copy(status = SessionStatus.REVOKED) }.sessionId
             }
 
+    override suspend fun usedSince(userId: UserId, since: Instant) =
+        sessions.values.any { it.userId == userId && !it.rotatedAt.isBefore(since) }
+
     override suspend fun list(
         userId: UserId,
         before: UUID?,
@@ -225,6 +229,12 @@ class MemoryStore :
             it.userId == userId
         }.reversed()
         .take(limit)
+
+    override suspend fun hasSince(
+        userId: UserId,
+        type: SecurityEventType,
+        since: Instant,
+    ) = log.any { it.userId == userId && it.type == type && !Uuid7.timestampOf(it.eventId!!)!!.isBefore(since) }
 
     override suspend fun find(requestId: UUID) = recoveries[requestId]
 
@@ -242,7 +252,7 @@ class MemoryStore :
                     it.provider == gone.provider
             }
         }
-        log += changes.securityEvents
+        log += changes.securityEvents.map { it.copy(eventId = it.eventId ?: Uuid7.generate()) }
         feedback += changes.deletionFeedback
         changes.recoveries.forEach { recoveries[it.requestId] = it }
         changes.vaults.forEach { vaults[it.userId] = it }
@@ -386,6 +396,10 @@ class MemoryCache : IdentityCache {
     }
 
     override suspend fun phoneRelease(phoneHmac: String) = releases[phoneHmac]
+
+    override suspend fun cancelPhoneRelease(phoneHmac: String) {
+        releases.remove(phoneHmac)
+    }
 
     override suspend fun countPhoneRelease(phoneHmac: String) = counters.putIfAbsent("release:$phoneHmac", 1L) == null
 

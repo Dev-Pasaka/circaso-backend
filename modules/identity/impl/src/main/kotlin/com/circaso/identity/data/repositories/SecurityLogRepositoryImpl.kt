@@ -13,10 +13,13 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.r2dbc.insert
+import org.jetbrains.exposed.v1.r2dbc.select
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 
 class SecurityLogRepositoryImpl(private val database: Database, private val clock: Clock) : SecurityLogRepository {
@@ -36,6 +39,25 @@ class SecurityLogRepositoryImpl(private val database: Database, private val cloc
                 .limit(limit)
                 .map { it.toSecurityEvent() }
                 .toList()
+        }
+
+    /** A range on the primary key: ids are UUIDv7, so those since a moment start at its millisecond. */
+    override suspend fun hasSince(
+        userId: UserId,
+        type: SecurityEventType,
+        since: Instant,
+    ): Boolean =
+        database.tx("security-log.has-since") {
+            val firstId = UUID(since.toEpochMilli() shl 16, 0)
+            SecurityLogTable
+                .select(SecurityLogTable.eventId)
+                .where {
+                    (SecurityLogTable.userId eq userId.value) and
+                        (SecurityLogTable.eventId greaterEq firstId) and
+                        (SecurityLogTable.type eq type.name)
+                }.limit(1)
+                .toList()
+                .isNotEmpty()
         }
 
     /** For the store: adds an entry inside the open transaction, under a new time-ordered id. */

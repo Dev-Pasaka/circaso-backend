@@ -84,6 +84,16 @@ enum class SocketPresence {
 /** The heartbeat, `{"type":"ping"}`, encoded once. */
 private val PING = CircasoJson.encodeToString(PingFrame.serializer(), PingFrame())
 
+/** Why a socket is closed with no `session.revoked` first; [reason] is what its phone reads in the close. */
+@Serializable
+enum class SilentClose(val reason: String) {
+    /** The same phone signed in again (I2, I6). */
+    SESSION_REPLACED("session replaced"),
+
+    /** The phone asked to be forgotten (I10). */
+    PHONE_REMOVED("phone removed"),
+}
+
 /** What a node publishes on `rt:node:{nodeId}` for the node that holds the user's socket, or on `rt:fanout` for all. */
 @Serializable
 internal sealed interface NodeMessage {
@@ -101,6 +111,10 @@ internal sealed interface NodeMessage {
     @Serializable
     data class Revoke(val userId: UserId, val deviceId: DeviceId? = null, val sessionId: SessionId? = null) :
         NodeMessage
+
+    /** On `rt:fanout`: close the sockets of [sessionId], which its own phone ended, without a frame. */
+    @Serializable
+    data class CloseSilently(val userId: UserId, val sessionId: SessionId, val why: SilentClose) : NodeMessage
 }
 
 /**
@@ -199,6 +213,7 @@ class SocketHub(
             is NodeMessage.Frame -> sendLocal(message.userId, message.frame)
             is NodeMessage.Frames -> message.userIds.forEach { sendLocal(it, message.frame) }
             is NodeMessage.Revoke -> revokeLocal(message)
+            is NodeMessage.CloseSilently -> closeSilentlyLocal(message)
         }
     }
 
@@ -281,6 +296,28 @@ class SocketHub(
                 sessionId,
             )
         redis.publish(FANOUT_CHANNEL, CircasoJson.encodeToString(NodeMessage.serializer(), message))
+    }
+
+    /**
+     * Closes the sockets of a session that its own phone ended, on every node, with nothing sent first:
+     * `session.revoked` makes the app sign the person out at once, while it may still wait for the answer with its new
+     * session, or be removing its key and the person's data. The session is on the deny-list already, so its token
+     * can't connect again.
+     */
+    suspend fun closeSilently(
+        userId: UserId,
+        sessionId: SessionId,
+        why: SilentClose,
+    ) {
+        val message = NodeMessage.CloseSilently(userId, sessionId, why)
+        redis.publish(FANOUT_CHANNEL, CircasoJson.encodeToString(NodeMessage.serializer(), message))
+    }
+
+    private suspend fun closeSilentlyLocal(message: NodeMessage.CloseSilently) {
+        val reason = CloseReason(CloseReason.Codes.VIOLATED_POLICY, message.why.reason)
+        connections[message.userId]
+            ?.filter { it.sessionId == message.sessionId }
+            ?.forEach { runCatching { it.session.close(reason) } }
     }
 
     /** The next `seq` for the gateway's own `system` frames, which are not replayed. */

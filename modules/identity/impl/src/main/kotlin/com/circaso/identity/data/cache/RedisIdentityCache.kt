@@ -154,6 +154,10 @@ class RedisIdentityCache(private val redis: RedisScope) : IdentityCache {
         )
     }
 
+    override suspend fun cancelPhoneRelease(phoneHmac: String) {
+        redis.delete("phone-release:$phoneHmac")
+    }
+
     override suspend fun countPhoneRelease(phoneHmac: String): Boolean =
         redis.setIfAbsent(
             "phone-release-rate:$phoneHmac",
