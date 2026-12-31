@@ -270,7 +270,13 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     private fun createdOrderIn(text: String, tokenAddress: String): PartnerOrder? {
         val reply = readOrNull(CreateOrderReply.serializer(), text)
         val order = reply?.order ?: return null
-        return checked(order, isQuoteHonoured = reply.quoteUsed ?: return null, receiptOf(text), tokenAddress)
+        val isQuoteHonoured = reply.quoteUsed ?: return null
+        val created = checked(order, isQuoteHonoured, receiptOf(text), tokenAddress) ?: return null
+        // The order exists, so it is still answered, but nobody can pay into it.
+        if (created.depositAddress == null) {
+            log.warn("fonbnk order created without a usable deposit address: order={}", idWord(order.id))
+        }
+        return created
     }
 
     /**
