@@ -19,7 +19,8 @@ data class IdentityConfig(
      * `rotated_at`, which is what the phone release reads to see that a holder still uses the account.
      *
      * It is no defence against someone who has both the token and the phone's key: they stay unseen for as long as the
-     * phone refreshes within it. That is accepted because the key can't leave the phone's hardware.
+     * phone refreshes within it. That is accepted because the app makes its key in the phone's hardware, which it can't
+     * leave; by design, not proven: Play Integrity and App Attest aren't built, so the server doesn't check it.
      */
     val refreshRetryWindow: Duration = Duration.ofHours(1),
     /**
