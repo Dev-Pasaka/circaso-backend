@@ -1,0 +1,87 @@
+package com.circaso.payments.domain.usecases
+
+import com.circaso.integrations.api.PaymentPartners
+import com.circaso.payments.domain.errors.PaymentsError
+import com.circaso.payments.domain.models.OfferedPartner
+import com.circaso.payments.domain.models.PaymentSettings
+import com.circaso.payments.domain.models.PreviewAccess
+import com.circaso.payments.domain.models.SettingsChange
+import com.circaso.payments.domain.models.SettingsView
+import com.circaso.payments.domain.repositories.PreviewAccessRepository
+import com.circaso.payments.domain.repositories.SettingsRepository
+import com.circaso.payments.domain.support.SettingsBook
+import com.circaso.shared.Network
+import com.circaso.shared.Resource
+import com.circaso.shared.UserId
+import java.time.Clock
+
+/** One network's settings, read from the table now (never the ten-second copy), and the partners to choose from. */
+class GetSettings(
+    private val rows: SettingsRepository,
+    private val book: SettingsBook,
+    private val partners: PaymentPartners,
+) {
+    suspend operator fun invoke(network: Network): Resource<SettingsView> {
+        val settings = rows.load()[network] ?: book.of(network)
+        val offered = partners.names.map { OfferedPartner(it, partners.named(it)?.isAvailable(network) == true) }
+        return Resource.success(SettingsView(settings, offered))
+    }
+}
+
+/**
+ * Replaces one network's settings, version-checked: `payments.settings_changed` when someone saved meanwhile. Only
+ * partners this server offers, each once.
+ */
+class UpdateSettings(
+    private val rows: SettingsRepository,
+    private val book: SettingsBook,
+    private val partners: PaymentPartners,
+    private val clock: Clock,
+) {
+    suspend operator fun invoke(settings: PaymentSettings, by: String): Resource<SettingsChange> {
+        problem(settings.offRampPartners)?.let {
+            return Resource.error(PaymentsError.SettingsInvalid("offRampPartners", it))
+        }
+        val before = rows.load()[settings.network] ?: book.of(settings.network)
+        val after =
+            rows.update(settings, by, clock.instant()) ?: return Resource.error(PaymentsError.SettingsChanged)
+        book.invalidate()
+        return Resource.success(SettingsChange(before, after))
+    }
+
+    private fun problem(names: List<String>): String? =
+        when {
+            names.distinct().size != names.size -> "names a partner twice"
+            names.any { it !in partners.names } -> "must be partners this server offers: ${offered()}"
+            else -> null
+        }
+
+    private fun offered(): String = partners.names.joinToString(", ").ifEmpty { "none" }
+}
+
+/** Who may cash out on a network while it is in `PREVIEW`, newest first. */
+class ListPreviewAccess(private val preview: PreviewAccessRepository) {
+    suspend operator fun invoke(network: Network): Resource<List<PreviewAccess>> =
+        Resource.success(preview.list(network, LIMIT))
+
+    private companion object {
+        const val LIMIT = 500
+    }
+}
+
+/** Puts a person on a network's preview list, or takes them off; whether anything changed. */
+class SetPreviewAccess(private val preview: PreviewAccessRepository, private val clock: Clock) {
+    suspend operator fun invoke(
+        userId: UserId,
+        network: Network,
+        enabled: Boolean,
+        by: String,
+    ): Resource<Boolean> =
+        Resource.success(
+            if (enabled) {
+                preview.grant(PreviewAccess(userId, network, by, clock.instant()))
+            } else {
+                preview.revoke(userId, network)
+            },
+        )
+}

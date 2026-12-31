@@ -72,6 +72,8 @@ dependencies {
     implementation(project(":modules:assistant:impl"))
     implementation(project(":modules:ramp:api"))
     implementation(project(":modules:ramp:impl"))
+    implementation(project(":modules:payments:api"))
+    implementation(project(":modules:payments:impl"))
 
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)
