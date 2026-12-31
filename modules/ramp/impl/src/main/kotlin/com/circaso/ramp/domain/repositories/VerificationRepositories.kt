@@ -44,7 +44,7 @@ interface VerificationRepository {
     ): Verification?
 
     /**
-     * Settles a row held as `identity_changed` ([Verification.isHeldAsSomebodyElse]) while it is still the one staff
+     * Settles a row held from its owner ([Verification.isHeldFromOwner]) while it is still the one staff
      * read, last moved at [readAt]: locked, and written as [settle] makes it, all but its keys and counts, which
      * never change here. The row as written, or null when it isn't held any more or moved since.
      */
@@ -54,14 +54,6 @@ interface VerificationRepository {
         readAt: Instant,
         settle: (Verification) -> Verification,
     ): Verification?
-
-    /** Whether another subject of the kind holds either key in [environment]. */
-    suspend fun isTaken(
-        subject: Subject,
-        environment: KycEnvironment,
-        identityKey: String?,
-        personKey: String?,
-    ): Boolean
 
     /**
      * Marks the row `VERIFIED` under the same guard, claiming [identityKey] and [personKey] when there are (the live

@@ -730,7 +730,7 @@ class KycDataTest {
 
     private val outbox = RecordingOutbox()
     private val held =
-        HeldIdentities(rows, blocks, kycProviders, identities, verifications, transactor, outbox, MemoryBus(), clock)
+        HeldIdentities(rows, kycProviders, identities, verifications, transactor, outbox, alerts, MemoryBus(), clock)
     private val stranger = KycDocument("KEN", "Identity Card", "200000066", "10000032")
 
     private val identityChanged =
@@ -747,7 +747,7 @@ class KycDataTest {
         verifications.start(subject, liveSettings())
         didit.approve(didit.sessionOf(subject), stranger)
         verifications.refresh(live(subject))
-        assertTrue(live(subject).isHeldAsSomebodyElse)
+        assertTrue(live(subject).isHeldFromOwner)
         return owners
     }
 
@@ -802,6 +802,51 @@ class KycDataTest {
                 linked.sessionId to later,
                 live(row.subject).let { it.approvedSessionId to it.approvedSessionAt },
             )
+        }
+
+    private fun approvedAt(subject: Subject): String? =
+        text("SELECT approved_at FROM ramp.verifications WHERE subject_id = '${subject.id}'")
+
+    @Test
+    fun `a date never outlives the session it is for, so an older server can't bring it back`() =
+        runBlocking<Unit> {
+            val row = started(user())
+            rows.verify(row.subject, row.environment, row.sessionId!!, "card-1", "person-1", now)
+            val second = started(row.subject)
+            assertNotNull(approvedAt(row.subject))
+            val later = now.plusSeconds(60)
+            val own = setOf(row.sessionId)
+            rows.verify(row.subject, row.environment, second.sessionId!!, "card-1", "person-1", later, own)
+            assertNull(approvedAt(row.subject), "the row's own session is the reference: verified_at says it")
+
+            // An older server starts a check: it knows neither column, and leaves both.
+            sql(
+                "UPDATE ramp.verifications SET session_id = 'older-${row.subject.id}', verified_at = NULL, " +
+                    "status = 'PENDING' WHERE subject_id = '${row.subject.id}'",
+            )
+            assertEquals(second.sessionId, live(row.subject).approvedSessionId)
+            assertNull(live(row.subject).approvedSessionAt, "unknown, which counts as recent, not the first date")
+        }
+
+    @Test
+    fun `a check without an ID number on a verified account survives the reset and goes back to the owner`() =
+        runBlocking<Unit> {
+            for (subject in listOf(user(), Subject.merchant(MerchantId.new()))) {
+                val first = started(subject)
+                rows.verify(subject, first.environment, first.sessionId!!, "card-1", "person-1", now)
+                rows.move(subject, first.environment, first.sessionId!!, documentExpired, now)
+                val second = started(subject)
+                rows.hold(subject, second.environment, second.sessionId!!, "unnumbered", now.plusSeconds(1))
+                val before = live(subject)
+
+                assertIs<Resource.Error>(verifications.reset(subject, KycEnvironment.LIVE))
+                assertEquals(before, live(subject))
+                assertIs<Resource.Success<Verification>>(keep(before))
+                assertEquals(listOf("card-1", "person-1"), live(subject).identityKeys)
+            }
+            val newcomer = started(user())
+            rows.hold(newcomer.subject, newcomer.environment, newcomer.sessionId!!, "first try", now)
+            assertIs<Resource.Success<Boolean>>(verifications.reset(newcomer.subject, KycEnvironment.LIVE))
         }
 
     @Test
@@ -894,40 +939,11 @@ class KycDataTest {
 
                 val reset = async(Dispatchers.Default) { verifications.reset(subject, KycEnvironment.LIVE) }
                 val holding = async(Dispatchers.Default) { verifications.refresh(pending) }
-                val isHeld = holding.await().verification.isHeldAsSomebodyElse
+                val isHeld = holding.await().verification.isHeldFromOwner
 
                 assertEquals(isHeld, reset.await() is Resource.Error, "a hold that came first is never erased")
-                assertEquals(isHeld, rows.find(subject, KycEnvironment.LIVE)?.isHeldAsSomebodyElse ?: false)
+                assertEquals(isHeld, rows.find(subject, KycEnvironment.LIVE)?.isHeldFromOwner ?: false)
                 rows.delete(subject, KycEnvironment.LIVE)
-            }
-        }
-
-    @Test
-    fun `accepting a misreading while the person is barred leaves nobody verified past the block`() =
-        runBlocking<Unit> {
-            val barring = BlockUser(rows, blocks, transactor, clock)
-            repeat(20) {
-                val owners = takenOver(user())
-                val before = live(owners.subject)
-                val by = owners.subject.userId!!
-
-                val accepted =
-                    async(Dispatchers.Default) {
-                        held.acceptMisreading(before.subject, before.environment, before.updatedAt)
-                    }
-                val barred = async(Dispatchers.Default) { barring(by, BlockReason.OPS, "why", "staff-1") }
-                barred.await()
-
-                val after = live(owners.subject)
-                val isAccepted = accepted.await() is Resource.Success
-                assertEquals(
-                    if (isAccepted) VerificationStatus.VERIFIED else VerificationStatus.IN_REVIEW,
-                    after.status,
-                )
-                assertEquals(owners.identityKeys to owners.sessionId, after.identityKeys to after.approvedSessionId)
-                assertTrue(verifications.isBlocked(by, KycEnvironment.LIVE))
-                blocks.removeUser(by)
-                rows.delete(owners.subject, KycEnvironment.LIVE)
             }
         }
 

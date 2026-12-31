@@ -80,11 +80,12 @@ private const val VERIFICATION_NOT_HELD = "ramp.verification_not_held"
 private const val VERIFICATION_CHANGED = "ramp.verification_changed"
 private const val KYC_UNAVAILABLE = "ramp.kyc_unavailable"
 private const val NOT_WHILE_HELD =
-    "Refused (`ramp.verification_held`) while the verification is `IN_REVIEW` `identity_changed`: it would erase the " +
-        "owner's identity, and the account would be whoever's verifies next. Keep the owner first."
+    "Refused (`ramp.verification_held`) while `canKeepOwner` is true: it would erase the owner's identity, and the " +
+        "account would be whoever's verifies next. Keep the owner first."
 private const val KEEP_OWNER =
-    "Audited with the reason. Only for a verification that is `IN_REVIEW` `identity_changed`: somebody else than the " +
-        "person the account was verified as was approved on it. Drops that approval and gives the account back to " +
+    "Audited with the reason. Only while `canKeepOwner` is true: the account was verified before, and somebody was " +
+        "approved on it since with another ID number (`identity_changed`) or none (`identity_unconfirmed`). " +
+        "Drops that approval and gives the account back to " +
         "its owner, `VERIFIED` or `EXPIRED` as the owner's own approval is at the provider now; an owner whose " +
         "approval no longer stands there is `EXPIRED` `session_expired` and verifies again, and only the same " +
         "person can. The provider is read, never changed. `updatedAt` is the verification's own, sent back exactly " +
@@ -437,7 +438,7 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     rampHeldIdentityWrites(ramp)
 }
 
-/** Settling a verification held as `identity_changed`: somebody else than the account's person was approved. */
+/** Settling a verification held from its owner: who was approved on it may be somebody else. */
 private fun Route.rampHeldIdentityWrites(ramp: RampService) {
     post("users/{userId}/verification/keep-owner") {
         val request = call.receive<RampVerificationKeepOwnerRequest>()

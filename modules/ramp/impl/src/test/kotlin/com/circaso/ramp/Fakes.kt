@@ -314,6 +314,12 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
     /** Why reading a decision fails while sessions still start. */
     var decisionFailure: IntegrationError? = null
 
+    /** Runs once, right after the next decision was read: what happens behind the reader's back. */
+    var afterDecision: (() -> Unit)? = null
+
+    /** Thrown by the next reads instead of an answer. */
+    var crash: Exception? = null
+
     private class Kept(val request: KycSessionRequest, val session: KycSession, var decision: KycDecision)
 
     private val sessions = mutableListOf<Kept>()
@@ -382,11 +388,15 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> {
+        crash?.let { throw it }
         (failure ?: decisionFailure)?.let { return Resource.error(it) }
         if (environment !in available) return Resource.error(IntegrationError.NotConfigured("fake"))
         decisionQueries += sessionId
         val found = sessions.firstOrNull { it.session.sessionId == sessionId && it.request.environment == environment }
-        return found?.let { Resource.success(it.decision) } ?: Resource.error(IntegrationError.Rejected("No session."))
+        val answer =
+            found?.let { Resource.success(it.decision) } ?: Resource.error(IntegrationError.Rejected("No session."))
+        afterDecision?.also { afterDecision = null }?.invoke()
+        return answer
     }
 
     private fun kept(sessionId: String) = sessions.first { it.session.sessionId == sessionId }

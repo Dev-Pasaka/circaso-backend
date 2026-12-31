@@ -81,7 +81,6 @@ import com.circaso.ramp.domain.support.TestPayouts
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
-import com.circaso.ramp.domain.usecases.AcceptMisreadIdentity
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
@@ -476,17 +475,16 @@ class Harness {
     val heldIdentities =
         HeldIdentities(
             verificationRows,
-            blocks,
             kycProviders,
             identities,
             verifications,
             transactor,
             outbox,
+            alerts,
             bus,
             clock,
         )
     val keepOwner = KeepVerifiedOwner(merchants, heldIdentities)
-    val acceptMisread = AcceptMisreadIdentity(heldIdentities)
     val announceVerifications = AnnounceVerifications(verificationRows, verifications, outbox, bus, clock)
     val createQuote = CreateQuote(gates, accounts, pricing, quotes, clock, payoutFees, collectionFees)
     val purchases = PurchaseRouting(engine, flow, counters, clock)

@@ -1422,6 +1422,7 @@ class MemoryVerifications : VerificationRepository {
                 identityKey = identityKey ?: row.identityKey,
                 personKey = personKey ?: row.personKey,
                 approvedIn = row.approvedAgain(linkedSessions),
+                approvedAt = row.approvedSessionAt.takeIf { row.approvedAgain(linkedSessions) != sessionId },
                 sessionToken = null,
                 sessionUrl = null,
                 sessionExpiresAt = null,
@@ -1485,7 +1486,7 @@ class MemoryVerifications : VerificationRepository {
 
     override suspend fun lock(subject: Subject) = ofSubject(subject)
 
-    override suspend fun isTaken(
+    private fun isTaken(
         subject: Subject,
         environment: KycEnvironment,
         identityKey: String?,
@@ -1506,7 +1507,7 @@ class MemoryVerifications : VerificationRepository {
         settle: (Verification) -> Verification,
     ): Verification? =
         rows[subject to environment]
-            ?.takeIf { it.isHeldAsSomebodyElse && it.updatedAt == readAt }
+            ?.takeIf { it.isHeldFromOwner && it.updatedAt == readAt }
             ?.let(settle)
             ?.also { rows[subject to environment] = it }
 

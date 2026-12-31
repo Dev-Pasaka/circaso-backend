@@ -31,10 +31,10 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
-    /** Staff settle only an account held as `identity_changed`; this one isn't, or somebody just settled it. */
+    /** Staff settle only an account held from its owner; this one isn't, or somebody just settled it. */
     data object VerificationNotHeld : RampError(
         "ramp.verification_not_held",
-        "This account isn't held for a changed identity. Reload it.",
+        "There is no owner to keep on this account. Reload it.",
         ErrorKind.CONFLICT,
     )
 
@@ -49,13 +49,6 @@ sealed class RampError(
     data object VerificationHeld : RampError(
         "ramp.verification_held",
         "This account is held because somebody else may have verified it. Keep the owner instead of resetting it.",
-        ErrorKind.CONFLICT,
-    )
-
-    /** The new approval no longer stands, gives no ID number, or is somebody's who is barred or has an account. */
-    data object VerificationNotAcceptable : RampError(
-        "ramp.verification_not_acceptable",
-        "The new approval can't be accepted for this account.",
         ErrorKind.CONFLICT,
     )
 

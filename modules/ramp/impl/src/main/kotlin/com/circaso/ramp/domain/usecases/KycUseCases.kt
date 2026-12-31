@@ -252,7 +252,7 @@ class UnblockUser(private val blocks: BlockRepository) {
 /**
  * Staff's way out of a dead end: removes a subject's verification in one environment, which frees the identity it
  * holds, so the person can verify again (on this account or another). Whether there was one to remove. Refused while
- * the account is held as somebody else's: [KeepVerifiedOwner] is the way out of that.
+ * the account is held from its owner: [KeepVerifiedOwner] is the way out of that.
  */
 class ResetVerification(private val verifications: Verifications) {
     suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> =
@@ -273,18 +273,6 @@ class KeepVerifiedOwner(private val merchants: MerchantRepository, private val h
         if (isUnknownMerchant) return Resource.error(RampError.MerchantNotFound)
         return held.keepOwner(subject, environment, readAt)
     }
-}
-
-/**
- * Staff proved that a held account's new approval is the same person's, their ID number read wrongly once.
- * **Nothing calls this:** it waits for the approval of two ADMINs, which the ops module doesn't have yet (ops.md).
- */
-class AcceptMisreadIdentity(private val held: HeldIdentities) {
-    suspend operator fun invoke(
-        subject: Subject,
-        environment: KycEnvironment,
-        readAt: Instant,
-    ): Resource<Verification> = held.acceptMisreading(subject, environment, readAt)
 }
 
 /**

@@ -153,7 +153,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         settle: (Verification) -> Verification,
     ): Verification? =
         database.tx("verifications.settle-held") {
-            val held = locked(row(subject, environment))?.takeIf { it.isHeldAsSomebodyElse && it.updatedAt == readAt }
+            val held = locked(row(subject, environment))?.takeIf { it.isHeldFromOwner && it.updatedAt == readAt }
             val settled = held?.let(settle)
             if (settled != null) {
                 VerificationsTable.update({ row(subject, environment) }) {
@@ -188,7 +188,11 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         return claim(onSession(subject, environment, sessionId), identityKey, personKey, verified, at) { row, update ->
             if (identityKey != null) update[VerificationsTable.identityKey] = identityKey
             if (personKey != null) update[VerificationsTable.personKey] = personKey
-            update[VerificationsTable.approvedSessionId] = row.approvedAgain(linkedSessions)
+            val reference = row.approvedAgain(linkedSessions)
+            update[VerificationsTable.approvedSessionId] = reference
+            // Its date is verified_at now. The one before it goes, or an older server's next check, which clears
+            // only verified_at, would leave this session with a date from years ago.
+            update[VerificationsTable.approvedAt] = row.approvedSessionAt.takeIf { reference != sessionId }
             update[VerificationsTable.sessionToken] = null
             update[VerificationsTable.sessionUrl] = null
             update[VerificationsTable.sessionExpiresAt] = null
@@ -272,7 +276,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             .map { it.toVerification() }
             .singleOrNull()
 
-    override suspend fun isTaken(
+    private suspend fun isTaken(
         subject: Subject,
         environment: KycEnvironment,
         identityKey: String?,

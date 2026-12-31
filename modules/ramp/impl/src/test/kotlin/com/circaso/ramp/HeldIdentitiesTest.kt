@@ -3,8 +3,6 @@ package com.circaso.ramp
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
-import com.circaso.integrations.api.KycMatch
-import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.UserVerificationChanged
@@ -16,6 +14,7 @@ import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.usecases.ResetMerchantVerification
+import com.circaso.ramp.presentation.api.toOps
 import com.circaso.shared.Resource
 import com.circaso.shared.decode
 import kotlinx.coroutines.test.runTest
@@ -29,9 +28,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Staff settling an account held as `identity_changed` (2027-01-01): the owner keeps it, or the new approval was the
- * same person's after all. Whatever they decide, the account's keys and the session its face is known from are never
- * handed to the newcomer.
+ * Staff settling an account that somebody was approved on who isn't known to be its owner (2027-01-01): the owner
+ * keeps it, with the keys and the session their face is known from.
  */
 class HeldIdentitiesTest {
     private val ramp = Harness()
@@ -58,16 +56,13 @@ class HeldIdentitiesTest {
         val owners = account()
         ramp.clock.advance(60)
         ramp.verified(amina, newcomer)
-        assertEquals(VerificationReason.IDENTITY_CHANGED, account().reason)
+        assertEquals(VerificationStatus.IN_REVIEW, account().status)
         ramp.clock.advance(60)
         return owners
     }
 
     private suspend fun keep(readAt: Instant = account().updatedAt) =
         ramp.keepOwner(subject, KycEnvironment.LIVE, readAt)
-
-    private suspend fun accept(readAt: Instant = account().updatedAt) =
-        ramp.acceptMisread(subject, KycEnvironment.LIVE, readAt)
 
     /** A pass of the sweep long after any row was last asked about. */
     private suspend fun swept() {
@@ -176,7 +171,7 @@ class HeldIdentitiesTest {
             ramp.webhook(session, KycEnvironment.LIVE)
             ramp.didit.approve(session, stranger)
             ramp.webhook(session, KycEnvironment.LIVE)
-            assertTrue(account().isHeldAsSomebodyElse)
+            assertTrue(account().isHeldFromOwner)
 
             val kept = keep().value()
 
@@ -197,7 +192,6 @@ class HeldIdentitiesTest {
             ramp.didit.failure = null
             ramp.masterKey = null
             assertEquals(RampError.VerificationUnreadable, keep().error(), "no key: no document could be recognised")
-            assertEquals(RampError.VerificationUnreadable, accept().error())
             assertEquals(before, account())
             ramp.masterKey = MASTER_KEY
             val started = ramp.didit.started.size
@@ -257,7 +251,7 @@ class HeldIdentitiesTest {
             ramp.didit.set(owners.sessionId!!, KycStatus.DOCUMENT_EXPIRED, passport)
             ramp.webhook(owners.sessionId, KycEnvironment.LIVE)
             ramp.verified(ramp.crynce, stranger)
-            assertTrue(account(merchant).isHeldAsSomebodyElse)
+            assertTrue(account(merchant).isHeldFromOwner)
             val resetting = ResetMerchantVerification(ramp.merchants, ramp.verifications)
             val reset = resetting(ramp.crynce.merchantId, KycEnvironment.LIVE)
             assertEquals(RampError.VerificationHeld, reset.error())
@@ -266,15 +260,110 @@ class HeldIdentitiesTest {
             assertEquals(VerificationReason.DOCUMENT_EXPIRED, kept.reason)
             assertEquals(owners.identityKeys to owners.sessionId, kept.identityKeys to kept.sessionId)
 
+            ramp.verified(ramp.crynce, unnumbered)
+            assertEquals(VerificationReason.IDENTITY_UNCONFIRMED, account(merchant).reason)
+            assertEquals(RampError.VerificationHeld, resetting(ramp.crynce.merchantId, KycEnvironment.LIVE).error())
+            val again = ramp.keepOwner(merchant, KycEnvironment.LIVE, account(merchant).updatedAt).value()
+            assertEquals(owners.identityKeys, again.identityKeys)
+
             val nobody = Subject.merchant(MerchantId.new())
             val missing = ramp.keepOwner(nobody, KycEnvironment.LIVE, kept.updatedAt)
             assertEquals(RampError.MerchantNotFound, missing.error())
         }
 
+    // Approved without an ID number: nobody can say whose it is
+
+    private val unnumbered = KycDocument("KEN", "Passport", "ZZ0000099")
+
+    @Test
+    fun `an approval without an ID number on a verified account is the owner's to keep, and never reset`() =
+        runTest {
+            val owners = takenOver(unnumbered)
+            val held = account()
+            assertEquals(VerificationReason.IDENTITY_UNCONFIRMED, held.reason)
+            assertTrue(held.toOps().canKeepOwner)
+            assertEquals(RampError.VerificationHeld, ramp.resetVerification(subject, KycEnvironment.LIVE).error())
+            assertEquals(held, account())
+
+            val kept = keep().value()
+
+            assertEquals(VerificationReason.DOCUMENT_EXPIRED, kept.reason)
+            assertEquals(owners.identityKeys to owners.sessionId, kept.identityKeys to kept.sessionId)
+            assertEquals(owners.verifiedAt, kept.verifiedAt)
+            assertFalse(kept.toOps().canKeepOwner)
+            ramp.webhook(held.sessionId!!, KycEnvironment.LIVE)
+            swept()
+            assertEquals(VerificationReason.DOCUMENT_EXPIRED, account().reason)
+        }
+
+    @Test
+    fun `a newcomer dropped once who comes back without an ID number is held from the owner again`() =
+        runTest {
+            val owners = takenOver()
+            ramp.didit.decline(owners.sessionId!!)
+            keep().value()
+            ramp.verified(amina, unnumbered)
+            assertEquals(VerificationReason.IDENTITY_UNCONFIRMED, account().reason)
+
+            assertEquals(RampError.VerificationHeld, ramp.resetVerification(subject, KycEnvironment.LIVE).error())
+            assertEquals(owners.identityKeys, keep().value().identityKeys)
+        }
+
+    @Test
+    fun `a first try without an ID number has no owner - it is reset, and there is nobody to keep`() =
+        runTest {
+            live()
+            ramp.verified(amina, unnumbered)
+            assertEquals(VerificationReason.IDENTITY_UNCONFIRMED, account().reason)
+            assertFalse(account().toOps().canKeepOwner)
+            assertEquals(RampError.VerificationNotHeld, keep().error())
+            assertTrue(ramp.resetVerification(subject, KycEnvironment.LIVE).value())
+        }
+
+    // An approval taken back while staff decide
+
+    @Test
+    fun `an owner's approval taken back between the read and the commit doesn't stay verified`() =
+        runTest {
+            val owners = takenOver()
+            ramp.didit.approve(owners.sessionId!!, card)
+            ramp.didit.afterDecision = { ramp.didit.decline(owners.sessionId) }
+
+            val kept = keep().value()
+
+            assertEquals(VerificationStatus.DECLINED, kept.status)
+            assertEquals(kept, account())
+            assertEquals(owners.identityKeys, kept.identityKeys)
+        }
+
+    @Test
+    fun `a second read that fails leaves the settled account as it is, and says so`() =
+        runTest {
+            val failures =
+                listOf<() -> Unit>(
+                    { ramp.didit.failure = IntegrationError.Unavailable("fake") },
+                    { ramp.didit.crash = IllegalStateException("the database went away") },
+                )
+            for (fail in failures) {
+                val owners = takenOver()
+                ramp.didit.approve(owners.sessionId!!, card)
+                ramp.didit.afterDecision = fail
+
+                assertEquals(VerificationStatus.VERIFIED, keep().value().status)
+
+                assertEquals(VerificationStatus.VERIFIED, account().status)
+                assertTrue("second_read_failed" in ramp.alerts.stuck)
+                ramp.alerts.stuck.clear()
+                ramp.didit.failure = null
+                ramp.didit.crash = null
+                ramp.verificationRows.rows.clear()
+            }
+        }
+
     // Rows that aren't theirs to settle
 
     @Test
-    fun `any row that isn't held as somebody else's is refused, by both`() =
+    fun `any row that isn't held as somebody else's is refused`() =
         runTest {
             live()
             val now = ramp.clock.instant()
@@ -287,7 +376,6 @@ class HeldIdentitiesTest {
                     VerificationStatus.VERIFIED to null,
                     VerificationStatus.PENDING to null,
                     VerificationStatus.IN_REVIEW to null,
-                    VerificationStatus.IN_REVIEW to VerificationReason.IDENTITY_UNCONFIRMED,
                     VerificationStatus.DECLINED to VerificationReason.BLOCKED,
                     VerificationStatus.DECLINED to VerificationReason.IDENTITY_IN_USE,
                     VerificationStatus.EXPIRED to VerificationReason.DOCUMENT_EXPIRED,
@@ -296,7 +384,6 @@ class HeldIdentitiesTest {
                 val row = verified.copy(status = status, reason = reason)
                 ramp.verificationRows.rows[key] = row
                 assertEquals(RampError.VerificationNotHeld, keep().error(), "$status $reason")
-                assertEquals(RampError.VerificationNotHeld, accept().error(), "$status $reason")
                 assertEquals(row, account())
             }
         }
@@ -308,12 +395,10 @@ class HeldIdentitiesTest {
             val before = account()
             val stale = before.updatedAt.minusSeconds(1)
             assertEquals(RampError.VerificationChanged, keep(stale).error())
-            assertEquals(RampError.VerificationChanged, accept(stale).error())
             assertEquals(before, account())
 
             keep().value()
             assertEquals(RampError.VerificationNotHeld, keep(before.updatedAt).error())
-            assertEquals(RampError.VerificationNotHeld, accept(before.updatedAt).error())
         }
 
     @Test
@@ -327,106 +412,6 @@ class HeldIdentitiesTest {
 
             keep().value()
             assertTrue(ramp.resetVerification(subject, KycEnvironment.LIVE).value())
-        }
-
-    // The same person, misread
-
-    private val misread = KycDocument("KEN", "Identity Card", "200000017", "10000009")
-
-    private fun linkedTo(vararg sessions: String?) =
-        KycProofs(true, true, true, false, true, emptyList(), sessions.map { KycMatch("user:$amina", it, false) })
-
-    @Test
-    fun `a misread number is accepted for the account, which keeps its keys and its reference session`() =
-        runTest {
-            val owners = takenOver(misread)
-            val theirs = account().sessionId
-
-            val accepted = accept().value()
-
-            assertEquals(VerificationStatus.VERIFIED to null, accepted.status to accepted.reason)
-            assertEquals(theirs, accepted.sessionId)
-            assertEquals(ramp.clock.instant(), accepted.verifiedAt, "recent, so a recovery asks for two ADMINs")
-            assertEquals(owners.identityKeys, accepted.identityKeys, "never the newcomer's")
-            assertEquals(owners.sessionId, accepted.approvedSessionId)
-            assertEquals(owners.verifiedAt, accepted.approvedSessionAt)
-            assertEquals(
-                KycState.VERIFIED,
-                ramp.frames.kyc
-                    .last()
-                    .third.state,
-            )
-            assertEquals(ramp.bus.published.last(), ramp.outbox.written.last())
-
-            swept()
-            ramp.webhook(theirs!!, KycEnvironment.LIVE)
-            assertEquals(VerificationStatus.VERIFIED, account().status)
-        }
-
-    @Test
-    fun `an accepted approval becomes the reference only when the provider links its face to the owner's`() =
-        runTest {
-            val owners = takenOver(misread)
-            val theirs = account().sessionId!!
-            ramp.didit.set(theirs, KycStatus.APPROVED, misread, proofs = linkedTo(null, "another"))
-            assertEquals(owners.sessionId, accept().value().approvedSessionId)
-
-            ramp.didit.set(theirs, KycStatus.DOCUMENT_EXPIRED)
-            ramp.webhook(theirs, KycEnvironment.LIVE)
-            ramp.verified(amina, misread)
-            val again = account().sessionId!!
-            ramp.didit.set(again, KycStatus.APPROVED, misread, proofs = linkedTo(owners.sessionId))
-            assertEquals(again, accept().value().approvedSessionId)
-        }
-
-    @Test
-    fun `an unknown reference stays unknown however the faces are linked`() =
-        runTest {
-            takenOver(misread)
-            val key = subject to KycEnvironment.LIVE
-            ramp.verificationRows.rows[key] = account().copy(approvedIn = Verification.UNKNOWN_SESSION)
-            ramp.didit.set(account().sessionId!!, KycStatus.APPROVED, misread, proofs = linkedTo("another"))
-            assertNull(accept().value().approvedSessionId)
-        }
-
-    @Test
-    fun `an approval that is barred, somebody else's, unnumbered or taken back is never accepted`() =
-        runTest {
-            takenOver()
-            val theirs = account().sessionId!!
-            val before = account()
-
-            suspend fun refused(why: String) {
-                assertEquals(RampError.VerificationNotAcceptable, accept().error(), why)
-                assertEquals(before, account(), why)
-            }
-
-            val other = ramp.user("+254700000032")
-            ramp.verified(other, stranger)
-            refused("another account is that person's")
-
-            ramp.blockUser(other, BlockReason.OPS, "why", "staff-1")
-            ramp.verificationRows.rows.remove(Subject.user(other) to KycEnvironment.LIVE)
-            refused("that person is barred")
-            ramp.unblockUser(other)
-
-            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
-            refused("the account is barred")
-            ramp.unblockUser(amina)
-
-            ramp.didit.approve(theirs, KycDocument("KEN", "Identity Card", "200000066"))
-            refused("no ID number")
-            ramp.didit.approve(theirs, null)
-            refused("no document")
-            ramp.didit.set(theirs, KycStatus.APPROVED, stranger, subject = "user:$other")
-            refused("about another account")
-            ramp.didit.decline(theirs)
-            refused("taken back")
-            ramp.didit.forget(theirs)
-            refused("gone")
-            ramp.didit.failure = IntegrationError.Unavailable("fake")
-            assertEquals(RampError.VerificationUnreadable, accept().error())
-            assertIs<Resource.Error>(accept())
         }
 
     private companion object {

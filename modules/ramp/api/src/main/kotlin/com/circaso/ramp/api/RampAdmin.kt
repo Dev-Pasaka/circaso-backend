@@ -30,6 +30,11 @@ data class OpsRampVerification(
     val startedAt: Instant?,
     val verifiedAt: Instant?,
     val updatedAt: Instant,
+    /**
+     * The verification is held from the person the account was verified as, so [RampAdmin.keepVerifiedUser] (or the
+     * merchant's) settles it and a reset is refused.
+     */
+    val canKeepOwner: Boolean,
 )
 
 /** A user barred from the ramp. [reason]: `OPS`, `REVERSAL`, or `IDENTITY` (they verified as a barred identity). */
@@ -389,8 +394,8 @@ interface RampAdmin {
 
     /**
      * Removes a user's verification in [environment] (`SANDBOX` or `LIVE`), freeing the identity it holds, so the
-     * person can verify again on this account or another; true when there was one. `ramp.verification_held` while it
-     * is held as `identity_changed`: a reset would hand the account to whoever verifies next, so [keepVerifiedUser]
+     * person can verify again on this account or another; true when there was one. `ramp.verification_held` while
+     * [OpsRampVerification.canKeepOwner]: a reset would hand the account to whoever verifies next, so [keepVerifiedUser]
      * comes first.
      */
     suspend fun resetUserVerification(
@@ -407,11 +412,11 @@ interface RampAdmin {
     ): Resource<Boolean>
 
     /**
-     * Settles a user's verification held as `identity_changed` for the person the account was verified as: the new
-     * approval is dropped and the owner keeps the account, `VERIFIED` or `EXPIRED` as their own approval is at the
-     * provider now. [updatedAt] is the one staff read; `ramp.verification_changed` when it moved since,
-     * `ramp.verification_not_held` for any other row, and `ramp.kyc_unavailable`, with nothing changed, while the
-     * provider can't be asked. The row afterwards.
+     * Settles a user's held verification ([OpsRampVerification.canKeepOwner]) for the person the account was
+     * verified as: the new approval is dropped and the owner keeps the account, `VERIFIED` or `EXPIRED` as their own
+     * approval is at the provider now. [updatedAt] is the one staff read; `ramp.verification_changed` when it moved
+     * since, `ramp.verification_not_held` for any other row, and `ramp.kyc_unavailable`, with nothing changed, while
+     * the provider can't be asked. The row afterwards.
      */
     suspend fun keepVerifiedUser(
         userId: UserId,

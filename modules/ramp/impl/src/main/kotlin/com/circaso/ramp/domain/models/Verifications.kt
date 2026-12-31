@@ -176,9 +176,19 @@ data class Verification(
                 else -> approvedAt
             }
 
-    /** Approved as somebody else than the account's person, and waiting for staff to say whose it is. */
-    val isHeldAsSomebodyElse: Boolean
-        get() = status == VerificationStatus.IN_REVIEW && reason == VerificationReason.IDENTITY_CHANGED
+    /**
+     * Approved in a check that may be somebody else's than the account's person: another ID number, or none on an
+     * account that was verified before. It holds the owner's keys, so staff keep the owner and never reset it. A
+     * first try without an ID number has no owner to lose.
+     */
+    val isHeldFromOwner: Boolean
+        get() =
+            status == VerificationStatus.IN_REVIEW &&
+                when (reason) {
+                    VerificationReason.IDENTITY_CHANGED -> true
+                    VerificationReason.IDENTITY_UNCONFIRMED -> wasVerified
+                    else -> false
+                }
 
     /** The approval the keys came from, for reading its document again: the row's own while it stands. */
     val keyedSessionId: String? get() = if (stands) sessionId else approvedSessionId
@@ -252,7 +262,7 @@ data class Verification(
             sessionUrl = null,
             sessionExpiresAt = null,
             approvedIn = approvedBefore(owners),
-            approvedAt = approvedSessionAt,
+            approvedAt = approvedSessionAt.takeIf { owners == null },
             // The held session's; when the owner's was started isn't kept.
             startedAt = null,
             // A date nobody knows counts as new: a recovery then asks for two ADMINs.
@@ -261,25 +271,6 @@ data class Verification(
             updatedAt = at,
         )
     }
-
-    /**
-     * The held row verified after all, by the same person. The keys stay as they were: which of the two numbers was
-     * misread can't be known here, and if staff were deceived the account must still be the owner's to recover. For
-     * the same reason the session their face is known from moves only as it always does ([approvedAgain]).
-     */
-    fun acceptedAsMisread(linkedSessions: Set<String>, at: Instant): Verification =
-        copy(
-            status = VerificationStatus.VERIFIED,
-            reason = null,
-            isSubmitted = false,
-            sessionToken = null,
-            sessionUrl = null,
-            sessionExpiresAt = null,
-            approvedIn = approvedAgain(linkedSessions),
-            verifiedAt = at,
-            checkedAt = at,
-            updatedAt = at,
-        )
 
     /**
      * Whether somebody was ever verified here, so that the keys are the account's person's. Without it a key is only

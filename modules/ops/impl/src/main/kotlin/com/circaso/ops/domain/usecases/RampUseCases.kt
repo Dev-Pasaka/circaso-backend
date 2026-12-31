@@ -363,8 +363,8 @@ class ResetRampMerchantVerification(private val ramp: RampAdmin, private val tra
 }
 
 /**
- * Settles a user's held verification for the owner the account already had (the ramp's `identity_changed`): the new
- * approval is dropped. A reason is required and audited; the line says how the row stands afterwards.
+ * Settles a user's held verification for the owner the account already had: the new approval is dropped. A reason is
+ * required and audited; the line says how the row stands afterwards.
  */
 class KeepRampUserOwner(private val ramp: RampAdmin, private val trail: AuditTrail) {
     suspend operator fun invoke(

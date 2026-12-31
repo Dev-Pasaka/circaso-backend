@@ -18,7 +18,7 @@ data class RampMerchantOrdersQuery(
 )
 
 /**
- * Settling a verification held as `identity_changed`: the environment, the `updatedAt` it was read at (staff decide
+ * Settling a verification held from its owner: the environment, the `updatedAt` it was read at (staff decide
  * on that check, not on one that came after), and why.
  */
 data class HeldVerificationDecision(val environment: String, val updatedAt: Instant, val reason: String)

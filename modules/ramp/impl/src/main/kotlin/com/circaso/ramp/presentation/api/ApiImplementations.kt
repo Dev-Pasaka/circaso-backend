@@ -394,6 +394,7 @@ internal fun Verification.toOps() =
         startedAt = startedAt,
         verifiedAt = verifiedAt,
         updatedAt = updatedAt,
+        canKeepOwner = isHeldFromOwner,
     )
 
 /** A user's block for staff; an identity's own row is never listed. */

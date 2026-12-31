@@ -73,6 +73,7 @@ class RampKycRoutesTest {
         startedAt = at,
         verifiedAt = at.takeIf { status == "VERIFIED" },
         updatedAt = at,
+        canKeepOwner = reason == "identity_changed",
     )
 
     @Test
@@ -120,7 +121,7 @@ class RampKycRoutesTest {
             assertTrue(
                 """{"environment":"SANDBOX","status":"VERIFIED","reason":null,"provider":"didit","attempts":2,""" +
                     """"hasIdentity":false,"startedAt":"2026-11-22T12:00:00Z","verifiedAt":"2026-11-22T12:00:00Z",""" +
-                    """"updatedAt":"2026-11-22T12:00:00Z"}""" in found,
+                    """"updatedAt":"2026-11-22T12:00:00Z","canKeepOwner":false}""" in found,
                 found,
             )
             assertTrue("\"status\":\"DECLINED\",\"reason\":\"identity_in_use\"" in found, found)

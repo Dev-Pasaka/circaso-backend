@@ -233,14 +233,14 @@ class Verifications(
     /**
      * Removes the subject's verification in [environment], freeing its keys; whether there was one. A user's live
      * one going away takes their verified badge with it (`ramp.UserVerificationChanged`). Refused, under the row's
-     * lock, while it is held as somebody else's: without its keys and its approved session the account would be
+     * lock, while it is held from its owner: without its keys and its approved session the account would be
      * whoever verifies next, and that may be the very person it is held for.
      */
     suspend fun reset(subject: Subject, environment: KycEnvironment): Resource<Boolean> {
         val now = clock.instant()
         val (removed, event) =
             transactor.run("kyc.reset") {
-                val isHeld = rows.lock(subject).any { it.environment == environment && it.isHeldAsSomebodyElse }
+                val isHeld = rows.lock(subject).any { it.environment == environment && it.isHeldFromOwner }
                 if (isHeld) {
                     null
                 } else {
@@ -483,7 +483,7 @@ class Verifications(
      * that names its session, and is said not to be blocklisted, counts. One that is there counts however full the
      * list; one the list left out is no link.
      */
-    fun linkedSessions(row: Verification, proofs: KycProofs?): Set<String> {
+    private fun linkedSessions(row: Verification, proofs: KycProofs?): Set<String> {
         val isFaceProven = proofs != null && proofs.isLivenessApproved && proofs.isFaceMatchApproved
         if (!isFaceProven) return emptySet()
         return proofs.faceMatches

@@ -178,13 +178,13 @@ class FakeRampAdmin : RampAdmin {
         updatedAt: Instant,
     ): Resource<OpsRampVerification> {
         refused()?.let { return it }
-        val row = held?.firstOrNull { it.environment == environment.uppercase() && it.reason == "identity_changed" }
+        val row = held?.firstOrNull { it.environment == environment.uppercase() && it.canKeepOwner }
         if (row == null) return Resource.Error(RampRefusal("ramp.verification_not_held", ErrorKind.CONFLICT))
         if (row.updatedAt != updatedAt) {
             return Resource.Error(RampRefusal("ramp.verification_changed", ErrorKind.CONFLICT))
         }
         kept += Triple(who, row.environment, updatedAt)
-        return Resource.success(row.copy(status = "EXPIRED", reason = "document_expired"))
+        return Resource.success(row.copy(status = "EXPIRED", reason = "document_expired", canKeepOwner = false))
     }
 
     override suspend fun keepVerifiedUser(
