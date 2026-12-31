@@ -35,7 +35,7 @@ The error body format is on the Error Codes page; we never show it to a user and
 
 ## `POST /emails` with a stored template
 
-Headers: `Idempotency-Key` (optional, unique per request, expires after 24 hours, up to 256 characters). `EmailGateway.send(..., idempotencyKey)` passes it on; the welcome email uses `welcome-<userId>` so a retry delivers once. Security notices send none.
+Headers: `Idempotency-Key` (optional, unique per request, expires after 24 hours, up to 256 characters). `EmailGateway.send(..., idempotencyKey)` passes it on; the welcome email uses `welcome-<userId>` so a retry delivers once. Two of identity's security notices send one too: the PIN Vault's (`vault-opened-<eventId>`) and a phone release's (`phone-release-<hash of the verification id>`). The new-phone and support recovery (I15) notices send none.
 
 Body (what we send):
 
