@@ -175,3 +175,13 @@ data class AccessClaims(
 interface AccessTokenVerifier {
     fun verify(token: String): AccessClaims?
 }
+
+/**
+ * What came of a refresh token that isn't the live one (I7), for watching how often each happens. The time since the
+ * session last rotated is all it is told: never whose session, or which token.
+ */
+interface RefreshLog {
+    fun answeredAgain(rotatedAgo: Duration)
+
+    fun reuseEndedSession(rotatedAgo: Duration)
+}

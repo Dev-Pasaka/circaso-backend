@@ -8,6 +8,7 @@ import com.circaso.identity.api.PushRegistrations
 import com.circaso.identity.api.SupportAccounts
 import com.circaso.identity.api.TokenVerifier
 import com.circaso.identity.data.cache.RedisIdentityCache
+import com.circaso.identity.data.logging.LoggedRefreshLog
 import com.circaso.identity.data.repositories.AccountAdminRepositoryImpl
 import com.circaso.identity.data.repositories.AccountRepositoryImpl
 import com.circaso.identity.data.repositories.DatabaseTransactor
@@ -42,6 +43,7 @@ import com.circaso.identity.domain.ports.AttestationVerifier
 import com.circaso.identity.domain.ports.DeviceKeyVerifier
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PhoneProtection
+import com.circaso.identity.domain.ports.RefreshLog
 import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountAdminRepository
@@ -325,7 +327,8 @@ fun identityModule(config: Config): Module =
                 clock,
             )
         }
-        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single<RefreshLog> { LoggedRefreshLog() }
+        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SignOut(get(), get(), get(), get(), get(), get(), get()) }
         single { UpdatePushToken(get(), get(), get(), get()) }
         single { UpdateVoipToken(get(), get(), get(), get()) }

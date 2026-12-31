@@ -11,6 +11,7 @@ import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.ports.RefreshLog
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.repositories.Changes
@@ -18,6 +19,7 @@ import com.circaso.identity.domain.repositories.DeviceRepository
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.SessionRepository
 import com.circaso.identity.domain.support.DeviceProofs
+import com.circaso.identity.domain.support.IssuedSession
 import com.circaso.identity.domain.support.RefreshOutcome
 import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.identity.domain.support.isLive
@@ -48,6 +50,7 @@ class RefreshSession(
     private val opener: SessionOpener,
     private val proofs: DeviceProofs,
     private val bus: EventBus,
+    private val log: RefreshLog,
 ) {
     suspend operator fun invoke(command: RefreshCommand): Resource<RefreshedSession> {
         val sessionId =
@@ -67,16 +70,24 @@ class RefreshSession(
             }
 
             is RefreshOutcome.Reused -> {
+                log.reuseEndedSession(outcome.rotatedAgo)
                 cache.revoke(outcome.session.sessionId)
                 store.publish(Changes(events = outcome.events))
                 Resource.error(IdentityError.SessionRevoked)
             }
 
-            is RefreshOutcome.Answered -> {
-                Resource.success(RefreshedSession(outcome.issued.appTokens(), outcome.issued.agentTokens()))
+            is RefreshOutcome.AnsweredAgain -> {
+                log.answeredAgain(outcome.rotatedAgo)
+                Resource.success(outcome.issued.refreshed())
+            }
+
+            is RefreshOutcome.Rotated -> {
+                Resource.success(outcome.issued.refreshed())
             }
         }
     }
+
+    private fun IssuedSession.refreshed() = RefreshedSession(appTokens(), agentTokens())
 
     /** Inside the transaction: refuse, rotate, answer a missed answer again, or end the session on a reused token. */
     private suspend fun decide(command: RefreshCommand, session: Session): RefreshOutcome {
@@ -94,7 +105,10 @@ class RefreshSession(
         }
 
         if (!session.isLive(command.refreshToken)) {
-            opener.missedAnswer(account, session, command.refreshToken)?.let { return RefreshOutcome.Answered(it) }
+            val rotatedAgo = opener.sinceRotation(session)
+            opener.missedAnswer(account, session, command.refreshToken)?.let { missed ->
+                return RefreshOutcome.AnsweredAgain(missed, rotatedAgo)
+            }
             // An old refresh token: someone holds a copy. End the session.
             val events = listOf(bus.envelope(SignedOut(session.userId, session.sessionId)))
             store.write(
@@ -107,13 +121,13 @@ class RefreshSession(
                     events = events,
                 ),
             )
-            return RefreshOutcome.Reused(session, events)
+            return RefreshOutcome.Reused(session, events, rotatedAgo)
         }
 
         val issued = opener.rotate(account, session, command.refreshToken)
         store.write(Changes(sessions = listOf(issued.session)))
         markSeen(device, issued.session.rotatedAt)
-        return RefreshOutcome.Answered(issued)
+        return RefreshOutcome.Rotated(issued)
     }
 
     /**

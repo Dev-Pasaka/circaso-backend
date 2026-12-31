@@ -2,6 +2,7 @@ package com.circaso.identity
 
 import com.circaso.identity.api.DeletionGuard
 import com.circaso.identity.api.Principal
+import com.circaso.identity.data.logging.LoggedRefreshLog
 import com.circaso.identity.data.security.EcdsaDeviceKeyVerifier
 import com.circaso.identity.data.security.Ed25519Tokens
 import com.circaso.identity.data.security.KeyedPhoneProtection
@@ -296,7 +297,19 @@ class Harness(
             config,
             clock,
         )
-    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs, bus)
+    val refresh =
+        RefreshSession(
+            p.transactor,
+            p.sessions,
+            p.accounts,
+            p.devices,
+            p.store,
+            cache,
+            opener,
+            proofs,
+            bus,
+            LoggedRefreshLog(),
+        )
     val signOut = SignOut(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, bus)
     val updatePushToken = UpdatePushToken(p.transactor, p.accounts, p.devices, p.store)
     val updateVoipToken = UpdateVoipToken(p.transactor, p.accounts, p.devices, p.store)

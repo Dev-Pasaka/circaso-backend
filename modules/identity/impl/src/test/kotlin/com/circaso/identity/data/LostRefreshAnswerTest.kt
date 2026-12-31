@@ -1,5 +1,9 @@
 package com.circaso.identity.data
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.circaso.identity.Harness
 import com.circaso.identity.Phone
 import com.circaso.identity.api.SignedOut
@@ -17,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.BeforeTest
@@ -24,6 +29,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * I7 when the answer to a refresh never reaches the phone, on PostgreSQL: the phone asks again with the token it still
@@ -98,13 +105,13 @@ class LostRefreshAnswerTest {
         runBlocking<Unit> {
             val old = signedUp()
             val lost = refresh(old).token()
-            rotated(Duration.ofMinutes(9))
+            rotated(Duration.ofMinutes(59))
             val rotatedAt = session(old).rotatedAt
 
             repeat(3) { assertEquals(lost, refresh(old).token()) }
 
             assertEquals(rotatedAt, session(old).rotatedAt, "a retry isn't a rotation")
-            rotated(Duration.ofMinutes(11))
+            rotated(Duration.ofMinutes(61))
             assertEquals("identity.session_revoked", refresh(old).code())
             assertEnded(old)
         }
@@ -138,7 +145,7 @@ class LostRefreshAnswerTest {
         runBlocking<Unit> {
             val old = signedUp()
             refresh(old).token()
-            rotated(Duration.ofMinutes(11))
+            rotated(Duration.ofMinutes(61))
 
             assertEquals("identity.session_revoked", refresh(old).code())
 
@@ -200,4 +207,52 @@ class LostRefreshAnswerTest {
 
             assertEquals("identity.device_proof_invalid", refresh(old).code())
         }
+
+    @Test
+    fun `a lost answer and a reuse each log one line, with the age of the rotation and nothing else`() =
+        runBlocking<Unit> {
+            val old = signedUp()
+            refresh(old).token()
+            rotated(Duration.ofSeconds(57))
+
+            val lostAnswer = logged { refresh(old).token() }
+            rotated(Duration.ofMinutes(61))
+            val reuse = logged { assertEquals("identity.session_revoked", refresh(old).code()) }
+
+            assertOnlyTheAge(lostAnswer, Level.INFO, "lost refresh answer served again: rotatedSecondsAgo=", 57)
+            assertOnlyTheAge(reuse, Level.WARN, "old refresh token ended its session: rotatedSecondsAgo=", 3_660)
+        }
+
+    /** The whole line is [text] and an age of [seconds] (or a little more, on a slow machine). */
+    private fun assertOnlyTheAge(
+        lines: List<ILoggingEvent>,
+        level: Level,
+        text: String,
+        seconds: Long,
+    ) {
+        val line = lines.single()
+        assertEquals(level, line.level)
+        val age = line.argumentArray.single() as Long
+        assertTrue(age in seconds..seconds + 60, "age $age")
+        assertEquals("$text$age", line.formattedMessage)
+        assertNull(line.throwableProxy)
+        assertTrue(line.mdcPropertyMap.isEmpty())
+        assertNull(line.keyValuePairs)
+    }
+
+    /** Everything identity logs while [block] runs, at any level. */
+    private suspend fun logged(block: suspend () -> Unit): List<ILoggingEvent> {
+        val captured = ListAppender<ILoggingEvent>().apply { start() }
+        val logger = LoggerFactory.getLogger("com.circaso.identity") as Logger
+        val level = logger.level
+        logger.level = Level.ALL
+        logger.addAppender(captured)
+        try {
+            block()
+        } finally {
+            logger.detachAppender(captured)
+            logger.level = level
+        }
+        return captured.list.toList()
+    }
 }

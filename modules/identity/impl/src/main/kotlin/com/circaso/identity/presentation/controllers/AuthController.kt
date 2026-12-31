@@ -72,7 +72,7 @@ fun Route.authController(auth: AuthService) {
             ),
             notes =
                 "No bearer token; the phone proves itself by signing `refreshToken|timestamp` with its device key. " +
-                    "If the answer was lost, send it again with the same refresh token within 10 minutes: you get " +
+                    "If the answer was lost, send it again with the same refresh token within an hour: you get " +
                     "the new refresh token you missed.",
         )
 

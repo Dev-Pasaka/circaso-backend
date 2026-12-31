@@ -513,7 +513,7 @@ Before the access token ends (and on a `401`), `POST /v1/auth/refresh`:
 ```
 → new `session` (access and refresh) and `agentSession`. The old refresh token is dead the moment this succeeds: **store the new one before using it**, and refresh single-flight.
 
-**No answer (timeout, lost connection)?** Keep the session and send the refresh again with the token you still hold, signed anew: for **10 minutes** after the server rotated it, and as long as the new token was never used, you get the same new refresh token you missed (2027-01-01). Later than that, or with any older token, the answer is `identity.session_revoked` and the session is over.
+**No answer (timeout, lost connection)?** Keep the session and send the refresh again with the token you still hold, signed anew: for **1 hour** after the server rotated it, and as long as the new token was never used, you get the same new refresh token you missed (2027-01-01). Later than that, or with any older token, the answer is `identity.session_revoked` and the session is over.
 
 ### F. Ending a session
 
@@ -544,7 +544,7 @@ Every route the phone calls, in the order a person meets them. **Scope** is the 
 | --- | --- | --- | --- | --- |
 | `POST /v1/auth/nonce`<br>**I1** One-time nonce for the Google or Apple request, valid 5 minutes | `none` | — → NonceResponse | **READY** | Valid 5 minutes, single use. |
 | `POST /v1/auth/social`<br>**I2** Verify the Google or Apple ID token and learn the next step | `none` | SocialSignInRequest → SignInResponse | **READY** | `next` is `VERIFY_PHONE`, `REVERIFY_PHONE`, `REGISTER_DEVICE` or `DONE`; the session is an `onboarding` session unless `next` is `DONE`. Google verified on the dev server. Apple: the iOS bundle id `com.circaso.app` is configured, not yet tried with a real token. Errors: `identity.nonce_invalid`, `identity.provider_token_invalid`, `identity.recovery_pending`, `identity.account_suspended`, `identity.account_blocked`, `identity.account_deleted`, `identity.support_account_not_on_mobile`. |
-| `POST /v1/auth/refresh`<br>**I7** New token pair for a signed refresh request; the old refresh token dies | `none` | RefreshRequest → RefreshResponse | **READY** | No bearer token; the phone proves itself by signing `refreshToken\|timestamp` with its device key. Needs the device-key signature (section 5). If the answer was lost, send it again with the same refresh token within 10 minutes. Errors: `identity.session_revoked`, `identity.device_proof_invalid`, `identity.support_account_not_on_mobile`. |
+| `POST /v1/auth/refresh`<br>**I7** New token pair for a signed refresh request; the old refresh token dies | `none` | RefreshRequest → RefreshResponse | **READY** | No bearer token; the phone proves itself by signing `refreshToken\|timestamp` with its device key. Needs the device-key signature (section 5). If the answer was lost, send it again with the same refresh token within an hour. Errors: `identity.session_revoked`, `identity.device_proof_invalid`, `identity.support_account_not_on_mobile`. |
 | `POST /v1/auth/signout`<br>**I8** End this session; the phone stays registered | `app` | — → NoBody | **READY** | The phone stays registered. The server then sends `system` / `session.revoked` on this session's socket and closes it (section 8); no push follows. |
 | `GET /v1/.well-known/jwks.json`<br>Public keys the access tokens are signed with | `none` | — → JwksResponse | **READY** | The app does not need it; the server verifies its own tokens. |
 

@@ -122,10 +122,12 @@ class SessionOpener(
         session: Session,
         presented: String,
     ): IssuedSession? {
-        if (Duration.between(session.rotatedAt, clock.instant()) > retryWindow) return null
+        if (sinceRotation(session) > retryWindow) return null
         val refresh = successor(session.sessionId, presented)
         return if (session.isLive(refresh)) issue(account, session, refresh) else null
     }
+
+    fun sinceRotation(session: Session): Duration = Duration.between(session.rotatedAt, clock.instant())
 
     private fun successor(sessionId: SessionId, presented: String): String =
         refreshString(sessionId, tokens.nextRefreshSecret(presented))
@@ -178,11 +180,13 @@ internal fun Session.isLive(refreshToken: String): Boolean =
 
 /** What a refresh's transaction decided (I7): rotate, answer again, refuse, or end the session on a reused token. */
 sealed interface RefreshOutcome {
-    /** A token pair to hand over: the session rotated, or the phone gets the answer it missed. */
-    data class Answered(val issued: IssuedSession) : RefreshOutcome
+    data class Rotated(val issued: IssuedSession) : RefreshOutcome
+
+    /** The phone gets the answer it missed, of the rotation made [rotatedAgo]. */
+    data class AnsweredAgain(val issued: IssuedSession, val rotatedAgo: Duration) : RefreshOutcome
 
     /** [events], written with it, close the session's socket. */
-    data class Reused(val session: Session, val events: List<EventEnvelope>) : RefreshOutcome
+    data class Reused(val session: Session, val events: List<EventEnvelope>, val rotatedAgo: Duration) : RefreshOutcome
 
     data class Refused(val error: IdentityError) : RefreshOutcome
 }
