@@ -18,6 +18,7 @@ import com.circaso.shared.WalletNetworkGate
 import com.circaso.wallet.api.FeeAdmin
 import com.circaso.wallet.api.FeeWalletAdmin
 import com.circaso.wallet.api.NetworkAdmin
+import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.wallet.api.WalletFrames
 import com.circaso.wallet.api.WalletReports
 import com.circaso.wallet.api.Wallets
@@ -132,6 +133,7 @@ import com.circaso.wallet.domain.support.Payees
 import com.circaso.wallet.domain.support.PaymentCoins
 import com.circaso.wallet.domain.support.PaymentPlanner
 import com.circaso.wallet.domain.support.Reconciler
+import com.circaso.wallet.domain.support.SaleDeposits
 import com.circaso.wallet.domain.support.SenderRules
 import com.circaso.wallet.domain.support.SetupProgress
 import com.circaso.wallet.domain.support.SplitPayments
@@ -167,6 +169,7 @@ import com.circaso.wallet.domain.usecases.FindDepositAddress
 import com.circaso.wallet.domain.usecases.FindGroupWallet
 import com.circaso.wallet.domain.usecases.FindGroupWallets
 import com.circaso.wallet.domain.usecases.FindSpaceWallet
+import com.circaso.wallet.domain.usecases.FindTransferForOrder
 import com.circaso.wallet.domain.usecases.GetCoinIcon
 import com.circaso.wallet.domain.usecases.GetGroupWallet
 import com.circaso.wallet.domain.usecases.GetNetworkAccess
@@ -449,7 +452,11 @@ fun walletModule(config: Config): Module =
         single { NetworkCosts(get(), get(), clock) }
         single { FeeCalculator(get(), get(), get(), get(), get(), get(), clock, get()) }
         single { PaymentCoins(get(), get(), get()) }
-        single { PaymentPlanner(get(), get(), get(), get(), getOrNull(), get(), getOrNull()) }
+        single {
+            val koin = this
+            SaleDeposits { koin.getAll<RampSaleDeposits>() }
+        }
+        single { PaymentPlanner(get(), get(), get(), get(), getOrNull(), get(), get()) }
         single { FeeQuotes(get(), clock) }
         single { FeeSettlement(get(), get(), get()) }
         single { TransferEvents(get()) }
@@ -500,6 +507,7 @@ fun walletModule(config: Config): Module =
                 get(),
                 get(),
                 approvalsRequired = payoutApprovals,
+                sales = get(),
             )
         }
         single { TransferQuoter(get(), get(), get(), clock) }
@@ -520,6 +528,7 @@ fun walletModule(config: Config): Module =
         single { ReconcileWallets(get(), get(), get(), jobs, clock) }
         single { ReplayFrames(get()) }
         single { LookupTransfer(get()) }
+        single { FindTransferForOrder(get()) }
         single { ListNetworks(get(), get()) }
         single { GetNetworkAccess(get()) }
         single { SetNetworkAccess(get(), clock) }
@@ -538,7 +547,21 @@ fun walletModule(config: Config): Module =
         single { EstimateFee(get(), get()) }
         single { WalletAgentService(get(), get(), get(), get(), get(), get(), get()) }
         single { RecipientService(get(), get()) }
-        single { WalletDirectoryService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single {
+            WalletDirectoryService(
+                hasWallet = get(),
+                checkFundsBeforeDeletion = get(),
+                applyCustodyUpdate = get(),
+                replayFrames = get(),
+                lookupTransfer = get(),
+                findGroupWallet = get(),
+                findSpaceWallet = get(),
+                checkSpaceWalletFunds = get(),
+                applyWalletChallenge = get(),
+                findDepositAddress = get(),
+                findTransferForOrder = get(),
+            )
+        }
         single { FindDepositAddress(get()) }
         if (spacesEnabled) single { SpaceWalletService(get(), get()) }
         single { SettleSplitPayments(get(), get(), get(), get(), get(), jobs, clock) }

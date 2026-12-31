@@ -54,6 +54,16 @@ sealed class WalletError(
         ErrorKind.CONFLICT,
     )
 
+    /**
+     * The payment names an order that takes its exact payment or none (a payment partner's), and isn't it, or the
+     * order no longer waits. Refused before anything can be signed: nobody at Circaso could give the money back.
+     */
+    data object RampOrderMismatch : WalletError(
+        "wallet.ramp_order_mismatch",
+        "This payment doesn't match your sale, or the sale has ended. Nothing was sent.",
+        ErrorKind.CONFLICT,
+    )
+
     data object CustodyUnavailable : WalletError(
         "wallet.custody_unavailable",
         "Wallets are unavailable right now. Try again in a moment.",

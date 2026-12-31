@@ -940,7 +940,8 @@ fun rampModule(config: Config): Module =
         // Cash Out carries no wallet fee (decision 2026-11-24): the wallet asks what funds an open sale.
         single { FindSaleDeposit(get(), get(), clock) }
         single { SaleDepositService(get()) }
-        single<RampSaleDeposits> { RampSaleDepositsImpl(get()) }
+        // Named, because payments binds its own beside it (2026-12-31); the wallet asks every one there is.
+        single<RampSaleDeposits>(named("ramp.sale-deposits")) { RampSaleDepositsImpl(get()) }
         single<RampAdmin> { RampAdminImpl(get(), getOrNull()) }
         single<RampEngineAdmin> { RampEngineAdminImpl(get()) }
         single { RampRatesService(get(), get(), get()) }

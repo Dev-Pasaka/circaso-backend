@@ -41,6 +41,7 @@ import com.circaso.wallet.domain.support.OutgoingUpdates
 import com.circaso.wallet.domain.support.Payees
 import com.circaso.wallet.domain.support.PaymentPlanner
 import com.circaso.wallet.domain.support.Reconciler
+import com.circaso.wallet.domain.support.SaleDeposits
 import com.circaso.wallet.domain.support.SenderRules
 import com.circaso.wallet.domain.support.SplitPayments
 import com.circaso.wallet.domain.support.SupportAccountRule
@@ -151,7 +152,11 @@ class Harness(
 
     /** Ramp's open sales, as the wallet asks about them (decision 2026-11-24). */
     val sales = FakeRampSales(clock)
-    private val planner = PaymentPlanner(rules, payees, fees, limits, spaces, coins, sales)
+
+    /** A payment partner's orders, which take their exact payment or none (2026-12-31). */
+    val partnerSales = FakeRampSales(clock, isExact = true)
+    private val saleDeposits = SaleDeposits { listOf(sales, partnerSales) }
+    private val planner = PaymentPlanner(rules, payees, fees, limits, spaces, coins, saleDeposits)
     private val quotes = FeeQuotes(quoteRows, clock)
     val quoter = TransferQuoter(holders, planner, quotes, clock)
     val quoteTransfer = QuoteTransfer(quoter)
@@ -217,6 +222,7 @@ class Harness(
             holders,
             approvals,
             approvalsRequired,
+            saleDeposits,
         )
     val getTransfer = GetTransfer(transfers, chats, spaces)
     val listTransactions = ListTransactions(transactions, Counterparties(profiles, wallets, owners), rates, holders)
@@ -278,6 +284,8 @@ class Harness(
                 .ApplyWalletChallenge(progress),
             com.circaso.wallet.domain.usecases
                 .FindDepositAddress(wallets),
+            com.circaso.wallet.domain.usecases
+                .FindTransferForOrder(transfers),
         )
 
     suspend fun wallet(userId: UserId, currency: String? = null) = getWallet(WalletQuery(userId, currency))

@@ -4,7 +4,6 @@ import com.circaso.shared.Asset
 import com.circaso.shared.Money
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
-import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.wallet.api.SpaceWalletPolicy
 import com.circaso.wallet.domain.errors.WalletError
 import com.circaso.wallet.domain.models.Allowance
@@ -71,8 +70,8 @@ class PaymentPlanner(
     private val spaces: SpaceWalletPolicy? = null,
     /** Finds the coin the payment names on the chain (2026-11-07: any held coin). */
     private val coins: PaymentCoins? = null,
-    /** Ramp's open sales (decision 2026-11-24): a payment that funds one exactly carries no fee. */
-    private val sales: RampSaleDeposits? = null,
+    /** Open sales (decision 2026-11-24): a payment that funds one exactly carries no fee, and some take no other. */
+    private val sales: SaleDeposits? = null,
 ) {
     suspend fun plan(
         owner: WalletOwner,
@@ -113,6 +112,9 @@ class PaymentPlanner(
         // turn gave, and a balance read whose answer isn't needed is cancelled. A coin whose holding is already known
         // needs no read at all.
         val sale = saleFunded(owner, command, sender, destination, coin, amount)
+        if (!sale && command.rampOrderId?.let { sales?.mustMatch(it) } == true) {
+            return Resource.error(WalletError.RampOrderMismatch)
+        }
         return coroutineScope {
             val priced =
                 async {
@@ -149,7 +151,8 @@ class PaymentPlanner(
      * that ramp says still waits for its USDC; it leaves the payer's own wallet (never a group's or a space's), and the
      * sale is theirs; it goes on the sale's chain, to the sale's deposit address (an address, not a person); it is the
      * USDC contract the sale takes; and it is **exactly** the sale's amount. Any other amount is priced normally: the
-     * ramp refunds a wrong amount whole, so a waived over- or under-funding would be a free round trip.
+     * ramp refunds a wrong amount whole, so a waived over- or under-funding would be a free round trip. An order that
+     * must be matched ([SaleDeposits.mustMatch]) is refused instead of priced.
      */
     private suspend fun saleFunded(
         owner: WalletOwner,

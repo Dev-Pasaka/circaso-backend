@@ -38,12 +38,14 @@ import com.circaso.wallet.domain.support.Limits
 import com.circaso.wallet.domain.support.OrderedIds
 import com.circaso.wallet.domain.support.PaymentPlan
 import com.circaso.wallet.domain.support.PaymentPlanner
+import com.circaso.wallet.domain.support.SaleDeposits
 import com.circaso.wallet.domain.support.Sender
 import com.circaso.wallet.domain.support.TransferEvents
 import com.circaso.wallet.domain.support.isRefusal
 import com.circaso.wallet.domain.support.orTransferError
 import java.math.BigInteger
 import java.time.Clock
+import java.util.UUID
 
 /**
  * W4 `POST /wallet/transfers`: checks the rules in order (account `ACTIVE`; wallet active on the transfer's chain; no
@@ -88,6 +90,7 @@ class PrepareTransfer(
      * every payment out needs a payout the admins approved.
      */
     private val approvalsRequired: Boolean = false,
+    private val sales: SaleDeposits? = null,
 ) {
     suspend operator fun invoke(command: TransferCommand): Resource<PreparedTransfer> {
         // The wallet it leaves (decision 2026-11-03): the caller's own, or a group wallet they sign for.
@@ -264,11 +267,17 @@ class PrepareTransfer(
         val unsigned = PreparedTransfer(transfer, challengeId = null, sdk = null)
         val signable = transfer.state == TransferState.AWAITING_SIGNATURE && clock.instant() < transfer.expiresAt
         if (!signable) return Resource.success(unsigned)
+        // Its sale may have ended since: a challenge handed out now would still send the money.
+        if (transfer.rampOrderId?.let { isOver(it) } == true) return Resource.error(WalletError.RampOrderMismatch)
         val user = wallets.circleUser(transfer.senderId)
         val wallet = wallets.wallet(transfer.senderWalletId)
         if (user == null || wallet == null) return Resource.success(unsigned)
         return challenge(Sender(user, wallet), transfer)
     }
+
+    /** Whether [orderId] must be matched and no longer waits for its payment. */
+    private suspend fun isOver(orderId: UUID): Boolean =
+        sales != null && sales.mustMatch(orderId) && sales.awaiting(orderId) == null
 
     /** One challenge: a plain transfer, or with a fee the batch that pays the payee and Circaso's fee wallet together. */
     private suspend fun challenge(sender: Sender, transfer: Transfer): Resource<PreparedTransfer> {
