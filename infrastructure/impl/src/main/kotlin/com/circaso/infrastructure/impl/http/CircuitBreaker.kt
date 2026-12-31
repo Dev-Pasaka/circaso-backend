@@ -2,9 +2,12 @@ package com.circaso.infrastructure.impl.http
 
 import com.circaso.infrastructure.api.CircuitOpenException
 import com.circaso.infrastructure.impl.logging.kv
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import org.slf4j.LoggerFactory
 import java.time.Clock
 import java.time.Duration
@@ -15,7 +18,8 @@ private val log = LoggerFactory.getLogger("com.circaso.infrastructure.impl.http.
 /**
  * After [threshold] failures in a row the circuit opens for [openFor] and calls fail at once, so a vendor outage
  * doesn't pile up waiting requests. When the time is up one probe call goes through: success closes the
- * circuit, failure opens it again. A failure is an exception or a 5xx answer.
+ * circuit, failure opens it again. A failure is an exception, a timeout or a 5xx answer; a caller that goes away
+ * before the answer says nothing about the vendor, and leaves the next call to be the probe.
  */
 class CircuitBreaker(
     val vendor: String,
@@ -30,11 +34,19 @@ class CircuitBreaker(
     @get:Synchronized
     val isOpen: Boolean get() = openedAt != null
 
+    /** Lets a call through or throws. True when the call is the probe, for [onAbandoned]. */
     @Synchronized
-    fun beforeCall() {
-        val opened = openedAt ?: return
+    fun beforeCall(): Boolean {
+        val opened = openedAt ?: return false
         if (clock.instant().isBefore(opened.plus(openFor)) || probing) throw CircuitOpenException(vendor)
         probing = true
+        return true
+    }
+
+    /** The call ended without an answer or a failure: a probe gives its turn back, or the circuit would never close. */
+    @Synchronized
+    fun onAbandoned(isProbe: Boolean) {
+        if (isProbe) probing = false
     }
 
     @Synchronized
@@ -80,12 +92,13 @@ val CircuitBreakerPlugin =
         val breaker = pluginConfig.breaker
         on(Send) { request ->
             if (request.isWebSocketUpgrade()) return@on proceed(request)
-            breaker.beforeCall()
+            val isProbe = breaker.beforeCall()
             try {
                 val call = proceed(request)
                 if (call.response.status.value >= 500) breaker.onFailure() else breaker.onSuccess()
                 call
             } catch (e: CancellationException) {
+                if (isRequestTimeout(e)) breaker.onFailure() else breaker.onAbandoned(isProbe)
                 throw e
             } catch (e: Exception) {
                 breaker.onFailure()
@@ -93,3 +106,16 @@ val CircuitBreakerPlugin =
             }
         }
     }
+
+/**
+ * `HttpTimeout` gives a request up by cancelling it, so a vendor that never answers arrives here as a cancellation too.
+ * It is that one only while the caller itself is still there: a caller can be cancelled because of another request's
+ * timeout, which would then be the cause of both.
+ */
+private suspend fun isRequestTimeout(cancellation: CancellationException): Boolean =
+    currentCoroutineContext().isActive &&
+        generateSequence<Throwable>(cancellation) { it.cause }
+            .take(CAUSE_DEPTH)
+            .any { it is HttpRequestTimeoutException }
+
+private const val CAUSE_DEPTH = 8
