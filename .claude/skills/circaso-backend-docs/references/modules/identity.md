@@ -267,7 +267,7 @@ I16 doesn't refuse an account that is in use or holds money: that would tell who
 **Release step (once, with the change of 2026-12-31).** On the older code a sign-in on a new phone left the release in place and no trace of itself, so the checks above can't see it. Once no instance of the older code runs:
 
 1. Count the waiting releases in production. The keys hold phone HMACs, so print only the count: `redis-cli --scan --pattern 'idn:phone-release:*' | wc -l`.
-2. If there are any, and only with Pasaka's yes, delete them together with the `idn:phone-release-rate:*` keys, so the requesters can ask again at once. Their 7 days start over, with a new notice to the holder.
+2. If there are any, and only with Pasaka's yes, delete them, and only after that the `idn:phone-release-rate:*` keys, so the requesters can ask again at once. Keep this order: with the rate keys gone first, somebody could ask again in between, lose the new release to the second delete, and be locked out for 7 days. Their 7 days start over, with a new notice to the holder.
 
 ## Sign-in decision table
 
