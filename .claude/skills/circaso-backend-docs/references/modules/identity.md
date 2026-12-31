@@ -521,7 +521,7 @@ Identity's own codes; the shared `request.*`, `auth.*` and `internal.error` code
 | `identity.provider_token_invalid` | UNAUTHORIZED → 401 | Google/Apple token fails verification |
 | `identity.account_suspended` | FORBIDDEN → 403 | Account suspended |
 | `identity.account_blocked` | FORBIDDEN → 403 | Account blocked |
-| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period). At I2 `details.userId` is the account's id: the login was just verified and is linked to it. Not at I6 |
+| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period). At I2 `details.userId` is the account's id: the login was just verified and is linked to it. Not at I6. The app erases its data only if it remembers sending an I14 that was never answered, for that same id; an account taken over (I16) is `DELETED` too, and its owner asked for nothing |
 | `identity.recovery_pending` | CONFLICT → 409 | A support recovery is running |
 | `identity.phone_invalid` | INVALID → 400 | Not a valid E.164 number |
 | `identity.phone_taken` | CONFLICT → 409 | Number belongs to another account |

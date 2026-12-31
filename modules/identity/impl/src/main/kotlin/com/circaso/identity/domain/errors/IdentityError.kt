@@ -38,7 +38,8 @@ sealed class IdentityError(
 
     /**
      * [owner] at I2 only, where the caller has just proved with Google or Apple that the account is theirs: an app that
-     * never got the deletion's answer then knows whose data on this phone to wipe. Everywhere else it stays null.
+     * sent a deletion and never got its answer can then tell that it was this one. It is no reason to wipe by itself: an
+     * account taken over with its number (I16) is deleted too. Everywhere else it stays null.
      */
     class AccountDeleted(owner: UserId? = null) :
         IdentityError(
