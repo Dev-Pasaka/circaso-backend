@@ -1,5 +1,6 @@
 package com.circaso.integrations.impl.didit
 
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycEnvironment
@@ -299,6 +300,31 @@ class DiditKycTest {
             )
         assertNull((pending as Resource.Success).data.document, "a document is only handed over with an approval")
     }
+
+    @Test
+    fun `an approved person is read from the decision, and a refusal or an outage is an error`() =
+        runBlocking<Unit> {
+            status = 200
+            reply =
+                """{"session_id":"$sessionId","status":"Approved","id_verifications":[{"status":"Approved",
+                   "document_type":"Passport","document_subtype":"EPASSPORT","issuing_state":"KEN",
+                   "document_number":"ZZ0000001","personal_number":"10000008","first_name":"AMINA NJERI",
+                   "last_name":"OTIENO","date_of_birth":"1990-01-02","warnings":[],
+                   "mrz":{"document_number":"ZZ0000001","personal_number":"10000008","optional_data_hash":"1",
+                          "birth_date":"900102","errors":[]}}]}"""
+            val read = didit.approvedPerson(KycEnvironment.SANDBOX, sessionId)
+            val person = assertIs<ApprovedPerson.Found>((read as Resource.Success).data).person
+            assertEquals("10000008", person.nationalIdNumber)
+
+            val noKey = didit.approvedPerson(KycEnvironment.LIVE, sessionId)
+            assertIs<IntegrationError.NotConfigured>((noKey as Resource.Error).error)
+            status = 404
+            val gone = didit.approvedPerson(KycEnvironment.SANDBOX, sessionId)
+            assertIs<IntegrationError.Rejected>((gone as Resource.Error).error)
+            down = true
+            val unreachable = didit.approvedPerson(KycEnvironment.SANDBOX, sessionId)
+            assertIs<IntegrationError.Unavailable>((unreachable as Resource.Error).error)
+        }
 
     @Test
     fun `a declined decision says which check declined it, in our words`() {

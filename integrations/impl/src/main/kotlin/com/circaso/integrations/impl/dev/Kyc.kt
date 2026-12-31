@@ -1,5 +1,6 @@
 package com.circaso.integrations.impl.dev
 
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
@@ -9,6 +10,7 @@ import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
 import com.circaso.integrations.api.KycStatus
+import com.circaso.integrations.api.UnclearPerson
 import com.circaso.shared.Resource
 import org.slf4j.LoggerFactory
 import java.time.Clock
@@ -98,6 +100,23 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
             ?: Resource.error(IntegrationError.Rejected("No such session."))
     }
 
+    /** What [approvedPerson] answers for a session; an approved one with nothing here is a document we can't use. */
+    val people: MutableMap<String, ApprovedPerson> = ConcurrentHashMap()
+
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
+        failure?.let { return Resource.error(it) }
+        if (environment !in available) return notConfigured(environment)
+        val kept = kept(sessionId)?.takeIf { it.request.environment == environment }
+        return when {
+            kept == null -> Resource.error(IntegrationError.Rejected("No such session."))
+            kept.decision.status != KycStatus.APPROVED -> unclear(UnclearPerson.NOT_APPROVED)
+            else -> people[sessionId]?.let { Resource.success(it) } ?: unclear(UnclearPerson.DOCUMENT_NOT_PROVEN)
+        }
+    }
+
+    private fun unclear(reason: UnclearPerson): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(reason))
+
     private fun kept(sessionId: String): Kept? = sessions.firstOrNull { it.session.sessionId == sessionId }
 
     private fun open(request: KycSessionRequest): Kept? =
@@ -146,6 +165,10 @@ class LogKyc : KycProvider {
                 document = KycDocument(COUNTRY, DOCUMENT_TYPE, sessionId.filter { it.isLetterOrDigit() }.uppercase()),
             ),
         )
+
+    /** Its document is made up, so there is nobody whose details could be handed on. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
     private companion object {
         const val COUNTRY = "KEN"

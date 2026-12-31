@@ -3,6 +3,7 @@ package com.circaso.ramp
 import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.AccountKind
 import com.circaso.identity.api.AccountStatus
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.BalanceReading
 import com.circaso.integrations.api.CollectionBalances
 import com.circaso.integrations.api.CollectionCredentials
@@ -53,6 +54,7 @@ import com.circaso.integrations.api.TreasuryTransactionState
 import com.circaso.integrations.api.TreasuryTransfer
 import com.circaso.integrations.api.TreasuryWallet
 import com.circaso.integrations.api.TreasuryWalletRequest
+import com.circaso.integrations.api.UnclearPerson
 import com.circaso.messaging.api.ChatId
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
@@ -368,6 +370,10 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         return Resource.success(session)
     }
 
+    /** The ramp never asks who a person is. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
+
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> {
         failure?.let { return Resource.error(it) }
         if (environment !in available) return Resource.error(IntegrationError.NotConfigured("fake"))
@@ -389,6 +395,10 @@ class InstantKycProvider : KycProvider {
 
     override suspend fun startSession(request: KycSessionRequest): Resource<KycSession> =
         Resource.success(KycSession("instant-${request.subject}", token = null, url = null, expiresAt = null))
+
+    /** The ramp never asks who a person is. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
 
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> =
         Resource.success(KycDecision(KycStatus.APPROVED, null, KycDocument("KEN", "Local", sessionId)))

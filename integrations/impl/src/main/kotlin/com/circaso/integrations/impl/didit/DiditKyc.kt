@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.didit
 
 import com.circaso.infrastructure.api.CircuitOpenException
 import com.circaso.infrastructure.api.operation
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
@@ -110,6 +111,25 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 isSubmitted = isSubmitted(account, environment, sessionId, reply.status),
             ),
         )
+    }
+
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
+        val account = accounts[environment] ?: return notConfigured(environment)
+        if (runCatching { UUID.fromString(sessionId) }.isFailure) return rejected("That isn't a session id.")
+        return call("session_person", environment) {
+            account.http.get("/v3/session/$sessionId/decision/") {
+                operation("session_person")
+                header(API_KEY_HEADER, account.apiKey)
+            }
+        }.flatMapBody("session_person", environment) { text ->
+            val reply = diditJson.decodeFromString(PersonReply.serializer(), text)
+            DiditPersonRules.personOf(reply).also { person ->
+                if (person is ApprovedPerson.Unclear) {
+                    val subtypes = reply.idVerifications.orEmpty().map { it.documentSubtype }
+                    log.info("didit person unclear: reason={} subtypes={}", person.reason, subtypes)
+                }
+            }
+        }
     }
 
     /**

@@ -42,7 +42,7 @@ internal data class CreateSessionReply(
 /**
  * `GET /v3/session/{id}/decision/`, the V3 shape: every feature's result is a plural array (never the V2 singular
  * fields). Only what a verification rests on is read: the session's status, our reference, and for the document its
- * issuing state, type and number. Names, dates of birth and images are never decoded.
+ * issuing state, type and number. Names and dates of birth are decoded only by [PersonReply]; images never are.
  */
 @Serializable
 internal data class DecisionReply(
@@ -68,6 +68,64 @@ internal data class IdVerification(
     val warnings: List<Warning>? = null,
 ) {
     override fun toString(): String = "IdVerification(***)"
+}
+
+/**
+ * The same decision, read for the person's own details ([DiditPersonRules]). Apart from [DecisionReply] so that the
+ * everyday read of a decision still never decodes a name or a date of birth.
+ */
+@Serializable
+internal data class PersonReply(
+    val status: String = "",
+    /** Our own reference for the person the session is about. */
+    @SerialName("vendor_data") val vendorData: String? = null,
+    @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
+    @SerialName("id_verifications") val idVerifications: List<PersonDocument>? = null,
+) {
+    override fun toString(): String = "PersonReply(***)"
+}
+
+@Serializable
+internal data class PersonDocument(
+    val status: String = "",
+    @SerialName("document_type") val documentType: String? = null,
+    @SerialName("document_subtype") val documentSubtype: String? = null,
+    @SerialName("issuing_state") val issuingState: String? = null,
+    @SerialName("document_number") val documentNumber: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    @SerialName("first_name") val firstName: String? = null,
+    @SerialName("last_name") val lastName: String? = null,
+    /** `YYYY-MM-DD`. */
+    @SerialName("date_of_birth") val dateOfBirth: String? = null,
+    val mrz: PersonMrz? = null,
+    val warnings: List<Warning>? = null,
+    val matches: List<PersonMatch>? = null,
+) {
+    override fun toString(): String = "PersonDocument(***)"
+}
+
+/** The selfie's result, read for the other sessions the same face was seen in. */
+@Serializable
+internal data class PersonLiveness(val warnings: List<Warning>? = null, val matches: List<PersonMatch>? = null)
+
+/** Another session Didit thinks is the same person, by whose it is: [vendorData] is our own reference. */
+@Serializable
+internal data class PersonMatch(
+    @SerialName("vendor_data") val vendorData: String? = null,
+    @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
+)
+
+/** The machine-readable zone. [personalNumber] and [optionalDataHash] are a passport's. */
+@Serializable
+internal data class PersonMrz(
+    @SerialName("document_number") val documentNumber: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    /** The check digit over the passport's personal number. */
+    @SerialName("optional_data_hash") val optionalDataHash: String? = null,
+    /** `YYMMDD`. */
+    @SerialName("birth_date") val birthDate: String? = null,
+) {
+    override fun toString(): String = "PersonMrz(***)"
 }
 
 /** One feature's result, of which only its own status is read. */
