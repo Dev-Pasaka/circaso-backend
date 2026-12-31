@@ -22,6 +22,7 @@ import com.circaso.identity.domain.repositories.DeviceRepository
 import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.KeyBackupRepository
 import com.circaso.identity.domain.repositories.ProviderRepository
+import com.circaso.identity.domain.repositories.SecurityLogRepository
 import com.circaso.identity.domain.repositories.SessionRepository
 import com.circaso.identity.domain.repositories.VaultRepository
 import com.circaso.identity.domain.support.DeletionScheduler
@@ -201,12 +202,13 @@ class IdentityPorts(
     val providers: ProviderRepository,
     val devices: DeviceRepository,
     val sessions: SessionRepository,
+    val log: SecurityLogRepository,
     val store: IdentityStore,
     val vaults: VaultRepository,
     val keyBackups: KeyBackupRepository,
 )
 
-fun MemoryStore.ports() = IdentityPorts(this, this, this, this, this, this, vaultRepository, keyBackupRepository)
+fun MemoryStore.ports() = IdentityPorts(this, this, this, this, this, this, this, vaultRepository, keyBackupRepository)
 
 class Harness(
     attestation: AttestationMode = AttestationMode.LOG,
@@ -235,7 +237,19 @@ class Harness(
     private val opener = SessionOpener(tokens, p.sessions, cache, clock)
     private val proofs = DeviceProofs(keys, clock, config.proofWindow)
     private val ownership =
-        PhoneOwnership(p.transactor, p.accounts, p.sessions, p.store, cache, phones, bus, config, clock)
+        PhoneOwnership(
+            p.transactor,
+            p.accounts,
+            p.sessions,
+            p.log,
+            guards,
+            p.store,
+            cache,
+            phones,
+            bus,
+            config,
+            clock,
+        )
     private val attestationVerifier =
         object : AttestationVerifier {
             override suspend fun verify(
@@ -258,6 +272,8 @@ class Harness(
             opener,
             proofs,
             tokens,
+            phones,
+            bus,
             clock,
         )
     val startPhone = StartPhoneVerification(cache, p.accounts, phones, sms, config, vendor)
@@ -280,12 +296,12 @@ class Harness(
             config,
             clock,
         )
-    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs)
+    val refresh = RefreshSession(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, opener, proofs, bus)
     val signOut = SignOut(p.transactor, p.sessions, p.accounts, p.devices, p.store, cache, bus)
     val updatePushToken = UpdatePushToken(p.transactor, p.accounts, p.devices, p.store)
     val updateVoipToken = UpdateVoipToken(p.transactor, p.accounts, p.devices, p.store)
     val clearVoipToken = ClearVoipToken(p.transactor, p.accounts, p.devices, p.store)
-    val removeDevice = RemoveDevice(p.transactor, p.accounts, p.devices, p.sessions, p.store, cache)
+    val removeDevice = RemoveDevice(p.transactor, p.accounts, p.devices, p.sessions, p.store, cache, bus)
     val pushTarget = GetPushTarget(p.accounts, p.devices)
     val deviceService = DeviceService(registerDevice, updatePushToken, removeDevice, updateVoipToken)
     val verifyToken = VerifyAccessToken(tokens, cache)

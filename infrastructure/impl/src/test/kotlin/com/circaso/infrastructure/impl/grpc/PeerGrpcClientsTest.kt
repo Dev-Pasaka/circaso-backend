@@ -2,6 +2,9 @@ package com.circaso.infrastructure.impl.grpc
 
 import com.circaso.infrastructure.api.GrpcClientConfig
 import io.grpc.CallOptions
+import io.grpc.Channel
+import io.grpc.ClientCall
+import io.grpc.ClientInterceptor
 import io.grpc.ManagedChannel
 import io.grpc.MethodDescriptor
 import io.grpc.Server
@@ -14,7 +17,11 @@ import io.grpc.stub.ClientCalls
 import io.grpc.stub.ServerCalls
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -162,6 +169,78 @@ class PeerGrpcClientsTest {
         assertEquals(Status.Code.UNAVAILABLE, failure.status.code)
         assertNotNull(failure.status.description)
         assertEquals(3, calls.get(), "an open circuit must not call the peer")
+    }
+
+    @Test
+    fun `a probe that fails to start gives its turn back`() {
+        serve { call, _ ->
+            if (call ==
+                1
+            ) {
+                Result.failure(Status.INTERNAL.asRuntimeException())
+            } else {
+                Result.success("ok")
+            }
+        }
+        var isBroken = false
+        val breaks =
+            object : ClientInterceptor {
+                override fun <ReqT, RespT> interceptCall(
+                    method: MethodDescriptor<ReqT, RespT>,
+                    options: CallOptions,
+                    next: Channel,
+                ): ClientCall<ReqT, RespT> = if (isBroken) error("can't start") else next.newCall(method, options)
+            }
+        PeerGrpcClients(builderFor = { InProcessChannelBuilder.forName(it).intercept(breaks) }).use { clients ->
+            val channel =
+                clients.channel("echo") {
+                    target = serverName
+                    tls = false
+                    circuitFailureThreshold = 1
+                    circuitOpenFor = Duration.ZERO
+                }
+            assertFailsWith<StatusRuntimeException> { call(channel) }
+
+            isBroken = true
+            assertFailsWith<IllegalStateException> { call(channel) }
+            isBroken = false
+
+            assertEquals("ok", call(channel))
+        }
+    }
+
+    @Test
+    fun `a cancelled call says nothing about the peer, so a cancelled probe doesn't close the circuit`() {
+        serve { call, _ ->
+            Result.failure((if (call == 3) Status.CANCELLED else Status.INTERNAL).asRuntimeException())
+        }
+        var now = Instant.EPOCH
+        val clock =
+            object : Clock() {
+                override fun instant(): Instant = now
+
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = this
+            }
+        PeerGrpcClients(clock = clock, builderFor = { InProcessChannelBuilder.forName(it) }).use { clients ->
+            val channel =
+                clients.channel("echo") {
+                    target = serverName
+                    tls = false
+                    circuitFailureThreshold = 2
+                }
+            repeat(2) { assertFailsWith<StatusRuntimeException> { call(channel) } }
+            now = now.plusSeconds(31)
+
+            val probe = assertFailsWith<StatusRuntimeException> { call(channel) }
+            assertEquals(Status.Code.CANCELLED, probe.status.code)
+
+            assertFailsWith<StatusRuntimeException> { call(channel) } // the next probe, which fails
+            assertEquals(4, calls.get())
+            assertFailsWith<StatusRuntimeException> { call(channel) }
+            assertEquals(4, calls.get(), "one failed probe is enough: the circuit was never closed")
+        }
     }
 
     @Test

@@ -40,13 +40,44 @@ data class DeviceReplaced(val userId: UserId, val oldDeviceId: DeviceId, val new
     }
 }
 
-/** I8: the phone signed out of [sessionId]; the gateway closes that session's socket (decision 2026-10-25). */
+/**
+ * [sessionId] is over and its phone must sign in again: it signed out (I8), or somebody used an old refresh token of
+ * it (I7). The gateway tells that session's socket and closes it (decision 2026-10-25).
+ */
 @Serializable
 data class SignedOut(val userId: UserId, val sessionId: SessionId) : DomainEvent {
     override val type: String get() = TYPE
 
     companion object {
         const val TYPE = "identity.SignedOut"
+    }
+}
+
+/**
+ * The same phone signed in again, so a new session took over from [sessionId] (I2 `DONE`, or I6 on the same phone). The
+ * gateway closes that session's socket **without** `session.revoked`: the phone may still be waiting for the answer
+ * with its new session, and the frame would make it sign the person out.
+ */
+@Serializable
+data class SessionReplaced(val userId: UserId, val sessionId: SessionId) : DomainEvent {
+    override val type: String get() = TYPE
+
+    companion object {
+        const val TYPE = "identity.SessionReplaced"
+    }
+}
+
+/**
+ * I10: the phone asked to be forgotten, which ended [sessionId]. The gateway closes that session's socket **without**
+ * `session.revoked`: the phone asked for it itself, and the frame could reach it before the answer and interrupt the app
+ * while it removes its key and the person's data.
+ */
+@Serializable
+data class DeviceRemoved(val userId: UserId, val sessionId: SessionId) : DomainEvent {
+    override val type: String get() = TYPE
+
+    companion object {
+        const val TYPE = "identity.DeviceRemoved"
     }
 }
 
