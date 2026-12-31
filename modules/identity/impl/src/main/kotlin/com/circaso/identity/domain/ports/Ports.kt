@@ -126,6 +126,9 @@ interface IdentityCache {
 
     suspend fun phoneRelease(phoneHmac: String): PhoneRelease?
 
+    /** Calls off the release of a number, if one was asked for; the limit of one request per 7 days stays counted. */
+    suspend fun cancelPhoneRelease(phoneHmac: String)
+
     suspend fun countPhoneRelease(phoneHmac: String): Boolean
 
     /** Counts one PIN Vault opening in the account's hour-long window; how many it holds, this one included. */

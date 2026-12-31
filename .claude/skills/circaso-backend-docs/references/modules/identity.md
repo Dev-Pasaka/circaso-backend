@@ -251,7 +251,16 @@ Debug builds are compiled with the staging API address, so they can't reach prod
 // → data { "releaseAt": "2026-10-28T18:30:00Z" }
 ```
 
-Recovery requests only proceed for accounts with `verification = VERIFIED`; the agent checks ID and a live selfie, then the relink happens 48 h after the old phone and email are notified. The user id doesn't change, so the Circle user and its wallets carry over. Phone release only applies to unverified accounts, waits 7 days with the same notices, and can be cancelled from the old phone, so a SIM swap alone can't wipe someone's account.
+Recovery requests only proceed for accounts with `verification = VERIFIED`; the agent checks ID and a live selfie, then the relink happens 48 h after the old phone and email are notified. The user id doesn't change, so the Circle user and its wallets carry over.
+
+**Phone release, as built.** I16 checks that the caller proved the SIM, that another account holds the number and that it isn't verified, at most once per number per 7 days. It sends one email to the holder's sign-in address (`RECOVERY_STARTED`) and writes `PHONE_RELEASE_REQUESTED` in their security log; no push or SMS goes out, and none when the number moves. The number moves when the requester next verifies it (I4 or I5), after the 7 days and before the release expires 14 days after the request.
+
+At that moment `PhoneOwnership` asks again whether the account is still abandoned (decision 2026-12-31), and otherwise closes nothing and answers `identity.phone_taken`:
+
+- **Before the transaction:** every `DeletionGuard`, as for I14. The wallet refuses while the holder's wallets, or a group wallet they sign for, hold money, and when Circle can't answer. The release stays, so the requester can verify again later within its 14 days.
+- **Under the holder's lock:** the account still holds the number; it is a person's; it is `ACTIVE`, `PENDING_PHONE` or `DELETED` (never `SUSPENDED`, `BLOCKED` or `RECOVERY_PENDING`); it isn't `VERIFIED` and ramp reported no change of its verification since the notice began; and none of its sessions, ended or not, was opened or refreshed since then (`sessions.rotated_at`; the notice began 7 days before `releaseAt`).
+
+**The holder keeps the account by using it.** A refresh or a completed sign-in is a session row, checked as above. A sign-in with the holder's Google or Apple login also deletes the release from Redis as it starts, because on a new phone it stops at "verify your number" and opens no session. There is no route to cancel a release (open question in decisions.md).
 
 ## Sign-in decision table
 
@@ -431,7 +440,7 @@ CREATE TABLE identity.saved_names (                    -- V8 (2026-11-12): a per
 
 | Table | Expiry | How the race is settled |
 | --- | --- | --- |
-| `accounts` | — (a `DELETED` account is removed by `identity.complete-deletions` at `delete_after`, 30 days after the request; a `PENDING_PHONE` one by the 30-day sweep) | The number is claimed by `AccountRepository.claimPhone` (setting `phone`) inside the verifying transaction (one `Transactor.attempt`); the unique index refuses a second account's write, `claimPhone` answers false, the transaction is rolled back and the answer is `identity.phone_taken`. A take-over after an I16 release closes the abandoned account in the same transaction, like a deletion (I14): `DELETED`, `delete_after` set, its sessions ended and `AccountStatusChanged` written; a lost claim rolls that back too. A repeated I14 changes nothing. Every write checks the `version` it read, and every operation that changes an account, its devices, sessions or logins locks the account row first (`SELECT … FOR UPDATE`), so two requests for one person run one after the other |
+| `accounts` | — (a `DELETED` account is removed by `identity.complete-deletions` at `delete_after`, 30 days after the request; a `PENDING_PHONE` one by the 30-day sweep) | The number is claimed by `AccountRepository.claimPhone` (setting `phone`) inside the verifying transaction (one `Transactor.attempt`); the unique index refuses a second account's write, `claimPhone` answers false, the transaction is rolled back and the answer is `identity.phone_taken`. A take-over after an I16 release checks again, under the holder's lock, that the account is still abandoned (see I16), then closes it in the same transaction, like a deletion (I14): `DELETED`, `delete_after` set, its sessions ended and `AccountStatusChanged` written; a lost claim rolls that back too. A repeated I14 changes nothing. Every write checks the `version` it read, and every operation that changes an account, its devices, sessions or logins locks the account row first (`SELECT … FOR UPDATE`), so two requests for one person run one after the other |
 | `provider_links` | — | A new login claims the link with `insertIgnore` and inserts the account in the same transaction only when it won; `insertedCount = 0` means another tap won, so nothing is written and the winner's account is read |
 | `devices` | — | Under the account's lock |
 | `sessions` | `expires_at`, purged by `identity.purge-expired` | Sign-out is `UPDATE … WHERE status = 'ACTIVE' RETURNING`, so one caller ends a session; a refresh checks and rotates under the account's lock, so a second refresh with the same token is a reuse |
@@ -453,7 +462,8 @@ Refresh tokens have the form `rt_<sessionId>.<secret>`, so a refresh reads one r
 | `idn:otp:{verificationId}` | hash: phone HMAC, code hash, attempts, userId | 5 min | Pending SMS code |
 | `idn:otp-rate:phone:{phoneHmac}` / `idn:otp-rate:device:{deviceId}` | counter | 10 min / 24 h | 3 codes per number per 10 min, 10 per device per day |
 | `idn:revoked:{sessionId}` | `1` | 15 min | Gateway deny-list for access tokens of a revoked session |
-| `idn:phone-release:{phoneHmac}` | pending release info | 7 days | Phone release waiting period |
+| `idn:phone-release:{phoneHmac}` | holder, requester, `releaseAt` | 14 days | Phone release: the 7-day notice, then 7 days to verify the number again; deleted when the holder signs in (I2) |
+| `idn:phone-release-rate:{phoneHmac}` | `1` | 7 days | One release request per number per 7 days |
 | `idn:vault-open:{userId}` | counter | 1 h from the first opening | V2: at most 5 PIN Vault openings per account per hour |
 
 ## Events published
@@ -504,7 +514,7 @@ Identity's own codes; the shared `request.*`, `auth.*` and `internal.error` code
 | `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period) |
 | `identity.recovery_pending` | CONFLICT → 409 | A support recovery is running |
 | `identity.phone_invalid` | INVALID → 400 | Not a valid E.164 number |
-| `identity.phone_taken` | CONFLICT → 409 | Number belongs to another account |
+| `identity.phone_taken` | CONFLICT → 409 | Number belongs to another account, or its release (I16) isn't due or was refused because the account is no longer abandoned |
 | `identity.phone_mismatch` | CONFLICT → 409 | New phone verifying a number that isn't the account's |
 | `identity.code_invalid` | INVALID → 400 | Wrong SMS code; message says attempts left |
 | `identity.code_expired` | INVALID → 400 | Code older than 5 min |

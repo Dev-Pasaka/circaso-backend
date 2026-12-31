@@ -108,6 +108,12 @@ interface SessionRepository {
 
     /** Ends every active session of [userId] the same way; the ones this call ended, for the gateway's deny-list. */
     suspend fun revokeAll(userId: UserId): List<SessionId>
+
+    /**
+     * Whether any session of [userId], ended since or not, was opened or refreshed at or after [since]. Reaches back
+     * 30 days at most, when expired sessions are purged.
+     */
+    suspend fun usedSince(userId: UserId, since: Instant): Boolean
 }
 
 interface SecurityLogRepository {

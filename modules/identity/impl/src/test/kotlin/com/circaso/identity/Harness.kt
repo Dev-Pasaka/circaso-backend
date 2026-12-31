@@ -235,7 +235,7 @@ class Harness(
     private val opener = SessionOpener(tokens, p.sessions, cache, clock)
     private val proofs = DeviceProofs(keys, clock, config.proofWindow)
     private val ownership =
-        PhoneOwnership(p.transactor, p.accounts, p.sessions, p.store, cache, phones, bus, config, clock)
+        PhoneOwnership(p.transactor, p.accounts, p.sessions, guards, p.store, cache, phones, bus, config, clock)
     private val attestationVerifier =
         object : AttestationVerifier {
             override suspend fun verify(
@@ -258,6 +258,7 @@ class Harness(
             opener,
             proofs,
             tokens,
+            phones,
             clock,
         )
     val startPhone = StartPhoneVerification(cache, p.accounts, phones, sms, config, vendor)

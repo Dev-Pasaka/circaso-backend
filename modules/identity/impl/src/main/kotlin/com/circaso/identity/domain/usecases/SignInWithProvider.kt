@@ -14,6 +14,7 @@ import com.circaso.identity.domain.models.SignInCommand
 import com.circaso.identity.domain.models.SignInResult
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
@@ -47,6 +48,7 @@ class SignInWithProvider(
     private val sessions: SessionOpener,
     private val proofs: DeviceProofs,
     private val tokens: TokenIssuer,
+    private val phones: PhoneProtection,
     private val clock: Clock,
 ) {
     suspend operator fun invoke(command: SignInCommand): Resource<SignInResult> {
@@ -79,6 +81,14 @@ class SignInWithProvider(
             AccountStatus.PENDING_PHONE -> pendingPhone(account, command)
             AccountStatus.ACTIVE -> active(account, command)
         }
+    }
+
+    /**
+     * The owner came back, so a release of the account's number (I16) is off. Done as the sign-in starts, because one on
+     * a new phone stops at "verify your number" and opens no session, and an owner who lost the SIM gets no further.
+     */
+    private suspend fun keepNumber(account: Account) {
+        account.phone?.let { cache.cancelPhoneRelease(phones.hmac(it)) }
     }
 
     private suspend fun findOrCreate(command: SignInCommand, identity: SocialIdentity): Account {
@@ -117,6 +127,7 @@ class SignInWithProvider(
         )
 
     private suspend fun pendingPhone(account: Account, command: SignInCommand): Resource<SignInResult> {
+        keepNumber(account)
         val next =
             if (account.phone != null && cache.isPhoneVerified(account.userId, command.device.deviceId)) {
                 NextStep.REGISTER_DEVICE
@@ -127,6 +138,7 @@ class SignInWithProvider(
     }
 
     private suspend fun active(account: Account, command: SignInCommand): Resource<SignInResult> {
+        keepNumber(account)
         val registered =
             account.activeDeviceId
                 ?.takeIf {

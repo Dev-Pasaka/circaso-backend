@@ -2,12 +2,14 @@ package com.circaso.identity.domain.support
 
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.AccountStatusChanged
+import com.circaso.identity.api.DeletionGuard
 import com.circaso.identity.domain.errors.IdentityError
 import com.circaso.identity.domain.models.Account
 import com.circaso.identity.domain.models.NextStep
 import com.circaso.identity.domain.models.PhoneVerifiedResult
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
+import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.PhoneRelease
@@ -23,12 +25,13 @@ import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.envelope
 import java.time.Clock
+import java.time.Instant
 
 /**
  * What a proven SIM means, whether it was proven by an SMS code (I4) or a carrier token (I5): on sign-up the
  * number is claimed for the account; on a new phone it must be the account's own number. One account per number,
  * never merged. A number held by an abandoned, unverified account is taken over once its 7-day release notice
- * (I16) has run out, and only by the person who asked for the release.
+ * (I16) has run out, only by the person who asked for the release, and only if it is still abandoned by then.
  *
  * The claim is a write through the unique index on `accounts.phone` (`AccountRepository.claimPhone`), inside
  * `Transactor.attempt`: a number another account holds is refused, and everything the operation wrote before is
@@ -38,6 +41,7 @@ class PhoneOwnership(
     private val transactor: Transactor,
     private val accounts: AccountRepository,
     private val sessions: SessionRepository,
+    private val guards: List<DeletionGuard>,
     private val store: IdentityStore,
     private val cache: IdentityCache,
     private val phones: PhoneProtection,
@@ -97,20 +101,30 @@ class PhoneOwnership(
      * started has run out. The closed account is deleted like any other (I14): `deleteAfter` set, its sessions ended
      * and `AccountStatusChanged` written, so it is completed after the grace period. The release lives in Redis, so it
      * is read before the transaction; the event is published and the sessions denied after the commit.
+     *
+     * The request checked only that the account wasn't verified, and that was a week ago or more, so whether it is
+     * abandoned is decided here: the [guards] (the wallet, which refuses while the account holds funds and when it can't say) before the
+     * transaction, and what identity knows itself under the holder's lock ([isStillAbandoned]). Every refusal is
+     * `identity.phone_taken`, the answer the app already gives for a number that isn't free.
      */
     private suspend fun takeOverIfReleased(
         phone: PhoneNumber,
         holderId: UserId,
         requester: UserId,
     ): Resource<Unit> {
-        val release = cache.phoneRelease(phones.hmac(phone))
-        if (!isDue(release, holderId, requester)) return Resource.error(IdentityError.PhoneTaken)
+        val release =
+            cache.phoneRelease(phones.hmac(phone))?.takeIf { isDue(it, holderId, requester) }
+                ?: return Resource.error(IdentityError.PhoneTaken)
+        if (guards.any { it.canDelete(holderId) is Resource.Error }) return Resource.error(IdentityError.PhoneTaken)
+        val noticeStart = Instant.ofEpochMilli(release.releaseAtEpochMillis).minus(config.phoneReleaseNotice)
         val closed = Changes(events = listOf(bus.envelope(AccountStatusChanged(holderId, AccountStatus.DELETED))))
         val ended =
             transactor.attempt("accounts.take-over-phone") {
                 val holder = accounts.lock(holderId)?.takeIf { it.phone == phone }
                 val account = accounts.lock(requester)?.takeIf { it.status == AccountStatus.PENDING_PHONE }
-                if (holder == null || account == null) return@attempt Resource.error(IdentityError.PhoneTaken)
+                if (holder == null || account == null || !isStillAbandoned(holder, noticeStart)) {
+                    return@attempt Resource.error(IdentityError.PhoneTaken)
+                }
                 val ended = sessions.revokeAll(holderId)
                 // The abandoned account lets go of the number first, so the claim below doesn't meet itself.
                 store.write(closed.copy(accounts = listOf(close(holder))))
@@ -139,6 +153,18 @@ class PhoneOwnership(
         return Resource.success(Unit)
     }
 
+    /**
+     * Inside the transaction, on the locked [holder]: nobody came back to it since [noticeStart]. It isn't verified,
+     * and no verification was reported since; no session was opened or refreshed since; and it isn't suspended,
+     * blocked or being recovered, which are staff's to end, nor a support account.
+     */
+    private suspend fun isStillAbandoned(holder: Account, noticeStart: Instant): Boolean {
+        if (holder.isSupport || holder.status !in RELEASABLE) return false
+        if (holder.verification == Verification.VERIFIED) return false
+        if (holder.verificationChangedAt?.isBefore(noticeStart) == false) return false
+        return !sessions.usedSince(holder.userId, noticeStart)
+    }
+
     private fun close(holder: Account) =
         holder.copy(
             status = AccountStatus.DELETED,
@@ -148,12 +174,16 @@ class PhoneOwnership(
         )
 
     private fun isDue(
-        release: PhoneRelease?,
+        release: PhoneRelease,
         holderId: UserId,
         requester: UserId,
     ): Boolean =
-        release != null &&
-            release.ownerUserId == holderId &&
+        release.ownerUserId == holderId &&
             release.requesterUserId == requester &&
             release.releaseAtEpochMillis <= clock.millis()
+
+    private companion object {
+        /** In use, never finished signing up, or already on its way out by its owner's own request (I14). */
+        val RELEASABLE = setOf(AccountStatus.ACTIVE, AccountStatus.PENDING_PHONE, AccountStatus.DELETED)
+    }
 }

@@ -216,6 +216,9 @@ class MemoryStore :
                 session.also { sessions[it.sessionId] = it.copy(status = SessionStatus.REVOKED) }.sessionId
             }
 
+    override suspend fun usedSince(userId: UserId, since: Instant) =
+        sessions.values.any { it.userId == userId && !it.rotatedAt.isBefore(since) }
+
     override suspend fun list(
         userId: UserId,
         before: UUID?,
@@ -386,6 +389,10 @@ class MemoryCache : IdentityCache {
     }
 
     override suspend fun phoneRelease(phoneHmac: String) = releases[phoneHmac]
+
+    override suspend fun cancelPhoneRelease(phoneHmac: String) {
+        releases.remove(phoneHmac)
+    }
 
     override suspend fun countPhoneRelease(phoneHmac: String) = counters.putIfAbsent("release:$phoneHmac", 1L) == null
 
