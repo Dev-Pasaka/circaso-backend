@@ -1,7 +1,7 @@
 package com.circaso.identity.domain.usecases
 
+import com.circaso.identity.api.DeviceRemoved
 import com.circaso.identity.api.Principal
-import com.circaso.identity.api.SignedOut
 import com.circaso.identity.domain.models.DeviceStatus
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
@@ -20,7 +20,7 @@ import com.circaso.shared.envelope
 
 /**
  * I10: forgets this phone. The next sign-in anywhere, this phone included, verifies the number again. Its session ends
- * like a sign-out's: `SignedOut` closes its socket.
+ * with it, and `DeviceRemoved` closes that session's socket.
  */
 class RemoveDevice(
     private val transactor: Transactor,
@@ -38,7 +38,7 @@ class RemoveDevice(
                 val device = devices.find(principal.userId, principal.deviceId) ?: return@run null
                 val session = sessions.find(principal.sessionId)?.takeIf { it.status == SessionStatus.ACTIVE }
                 val activeDeviceId = account.activeDeviceId.takeIf { it != device.deviceId }
-                val events = listOfNotNull(session?.let { bus.envelope(SignedOut(it.userId, it.sessionId)) })
+                val events = listOfNotNull(session?.let { bus.envelope(DeviceRemoved(it.userId, it.sessionId)) })
                 store.write(
                     Changes(
                         accounts = listOf(account.copy(activeDeviceId = activeDeviceId)),

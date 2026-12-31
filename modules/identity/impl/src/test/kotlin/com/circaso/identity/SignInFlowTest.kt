@@ -1,6 +1,7 @@
 package com.circaso.identity
 
 import com.circaso.identity.api.AccountStatus
+import com.circaso.identity.api.DeviceRemoved
 import com.circaso.identity.api.SessionReplaced
 import com.circaso.identity.api.SignedOut
 import com.circaso.identity.domain.errors.IdentityError
@@ -221,18 +222,24 @@ class SignInFlowTest {
         }
 
     @Test
-    fun `removing the phone or using an old refresh token ends the session's socket like a sign-out`() =
+    fun `removing the phone ends its session's socket, but not like a sign-out`() =
         runTest {
             val h = Harness()
             val phone = Phone()
             val removed = h.principalOf(h.signUp("amina", phone, number).session.accessToken)
             h.removeDevice(removed).data()
-            val first =
+            val ended =
                 h.store.events
-                    .single { it.type == SignedOut.TYPE }
-                    .decode<SignedOut>()
-            assertEquals(SignedOut(removed.userId, removed.sessionId), first)
+                    .single { it.type == DeviceRemoved.TYPE }
+                    .decode<DeviceRemoved>()
+            assertEquals(DeviceRemoved(removed.userId, removed.sessionId), ended)
+            assertTrue(h.store.events.none { it.type == SignedOut.TYPE }, "the phone asked for it: it isn't told")
+        }
 
+    @Test
+    fun `using an old refresh token ends the session's socket like a sign-out`() =
+        runTest {
+            val phone = Phone()
             val copied = Harness()
             val session = copied.signUp("amina", phone, number).session
             val sessionId = copied.principalOf(session.accessToken).sessionId

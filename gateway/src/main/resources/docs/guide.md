@@ -297,6 +297,7 @@ When the server closes the socket it says why:
 | 1008 | `unauthorized` | The access token is expired, revoked or not an app token: refresh it, then reconnect |
 | 1008 | `session revoked` | Sent after a `system` / `session.revoked` frame: this session ended (signed out, a new phone, or the account closed) |
 | 1008 | `session replaced` | The same phone signed in again and this session was replaced. No frame first: connect with the new session's token |
+| 1008 | `phone removed` | The phone asked to be forgotten (`DELETE /v1/devices/current`). No frame first: finish removing it from the call's answer, and don't reconnect |
 | 1009 | `Frame is too big: …` | A frame over 64 KB |
 
 Signing out (`POST /v1/auth/signout`) closes that session's socket the same way, after the `session.revoked` frame.
