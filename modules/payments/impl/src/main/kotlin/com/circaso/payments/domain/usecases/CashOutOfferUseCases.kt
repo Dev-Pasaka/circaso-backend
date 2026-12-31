@@ -10,7 +10,7 @@ import com.circaso.payments.domain.repositories.ConsentRepository
 import com.circaso.payments.domain.support.CashOutChains
 import com.circaso.payments.domain.support.CashOutGate
 import com.circaso.payments.domain.support.CashOutViews
-import com.circaso.payments.domain.support.PartnerChoice
+import com.circaso.payments.domain.support.LiveLimits
 import com.circaso.payments.domain.support.RoutePartner
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -30,7 +30,7 @@ class IsPartnerRoute(private val gate: CashOutGate) {
  */
 class GetCashOutOffer(
     private val gate: CashOutGate,
-    private val choice: PartnerChoice,
+    private val live: LiveLimits,
     private val emails: SignInEmails,
     private val views: CashOutViews,
 ) {
@@ -49,9 +49,7 @@ class GetCashOutOffer(
 
     /** With no order left to allow, nothing can be taken, whatever the partner says. */
     private suspend fun limits(settings: PaymentSettings) =
-        settings.takeIf { it.ordersAllowed > 0 }?.let {
-            choice.openFor(it.network, CashOutChains.way(it.network))?.limits
-        }
+        settings.takeIf { it.ordersAllowed > 0 }?.let { live.on(it.network) }
 }
 
 /** The wording a person is shown, and when they agreed to it. */
@@ -68,8 +66,9 @@ class GetConsent(private val gate: CashOutGate) {
 }
 
 /**
- * Records that a person agreed to the wording that was on their screen. Any other version than the one in force is
- * `payments.consent_outdated`; agreeing again keeps the first time.
+ * Records that a person agreed to the wording that was on their screen, for the partner it names: which one is asked
+ * for next may have changed since. A version nobody offered has is `payments.consent_outdated`; agreeing again keeps
+ * the first time.
  */
 class RecordConsent(private val gate: CashOutGate, private val consents: ConsentRepository, private val clock: Clock) {
     suspend operator fun invoke(
@@ -82,8 +81,8 @@ class RecordConsent(private val gate: CashOutGate, private val consents: Consent
                 is Resource.Error -> return route
                 is Resource.Success -> route.data
             }
-        val partner = gate.partnerOf(userId, settings) ?: return Resource.error(PaymentsError.Unavailable)
-        if (version != partner.wording.version) return Resource.error(PaymentsError.ConsentOutdated)
+        val partner =
+            gate.partnerWith(version, userId, settings) ?: return Resource.error(PaymentsError.ConsentOutdated)
         consents.record(Consent(userId, partner.name, version, clock.instant()))
         return Resource.success(partner.toView(consents.find(userId, partner.name, version)))
     }

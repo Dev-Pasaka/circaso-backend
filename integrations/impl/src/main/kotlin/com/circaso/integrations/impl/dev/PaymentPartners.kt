@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * `local`: a payment partner that calls nobody and pays nobody, for running a whole cash-out on a developer's machine
- * (`CIRCASO_ENV=local` only, testnet only). Its orders live in memory and are gone when the server restarts.
+ * (`CIRCASO_ENV` set to `local`, testnet only). Its orders live in memory and are gone when the server restarts.
  *
  * What becomes of an order is chosen by the last two digits of the whole shillings received, once it is told of the
  * deposit:

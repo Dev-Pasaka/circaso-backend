@@ -215,8 +215,10 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
                     .select(OrdersTable.assetMinor)
                     .where {
                         (OrdersTable.network eq network.name) and
-                            OrdersTable.fundedAt.isNotNull() and
-                            (OrdersTable.state inList UNFINISHED)
+                            (
+                                (OrdersTable.state eq CashOutState.REVIEW.name) or
+                                    (OrdersTable.fundedAt.isNotNull() and (OrdersTable.state inList UNFINISHED))
+                            )
                     }.map { BigInteger.valueOf(it[OrdersTable.assetMinor]) }
                     .toList()
             MoneyAtRisk(amounts.size, Money(amounts.fold(BigInteger.ZERO, BigInteger::add), Asset.USDC))

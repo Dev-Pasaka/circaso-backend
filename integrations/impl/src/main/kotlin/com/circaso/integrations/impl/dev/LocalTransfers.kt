@@ -25,7 +25,7 @@ import java.util.UUID
 /**
  * What a phone and a chain would do for [LogCustody] on a developer's machine, where there is neither: every wallet
  * always holds 1 000 USDC, and a prepared payment counts as signed and is confirmed after [settledAfter], with a made
- * up hash. So a sale goes from its order to its payout by itself. Testnet on `CIRCASO_ENV=local` only.
+ * up hash. So a sale goes from its order to its payout by itself. Testnet on `CIRCASO_ENV` set to `local` only.
  */
 class LocalTransfers(
     private val clock: Clock = Clock.systemUTC(),

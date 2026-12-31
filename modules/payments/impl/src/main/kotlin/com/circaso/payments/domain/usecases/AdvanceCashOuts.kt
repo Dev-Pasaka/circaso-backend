@@ -7,7 +7,11 @@ import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.repositories.CashOutRepository
 import com.circaso.payments.domain.support.CashOutDriver
+import com.circaso.payments.domain.support.CashOutFlow
 import com.circaso.payments.domain.support.CheckSchedule
+import com.circaso.payments.domain.support.Driven
+import com.circaso.payments.domain.support.OrderAlerts
+import com.circaso.payments.domain.support.Telling
 import com.circaso.shared.Resource
 import com.circaso.shared.WalletNetwork
 import com.circaso.wallet.api.TransferId
@@ -15,8 +19,8 @@ import com.circaso.wallet.api.Wallets
 import kotlinx.coroutines.withContext
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -44,12 +48,11 @@ class HandleCashOutTransfer(
 class SweepCashOuts(
     private val orders: CashOutRepository,
     private val driver: CashOutDriver,
+    private val flow: CashOutFlow,
     private val alerts: PaymentAlerts,
+    private val said: OrderAlerts,
     private val clock: Clock,
 ) {
-    /** The orders staff were already told are quiet by this process. */
-    private val said = ConcurrentHashMap.newKeySet<PaymentOrderId>()
-
     /** How many were looked at. */
     suspend operator fun invoke(): Int {
         val due = orders.due(clock.instant(), LIMIT)
@@ -69,27 +72,33 @@ class SweepCashOuts(
     private suspend fun look(order: CashOut) {
         val driven = withContext(WalletNetwork(order.network)) { driver.advance(order) }
         val after = driven.order
-        val next = CheckSchedule.next(after, clock.instant())
-        val retryAt = driven.retryAt
-        orders.scheduleCheck(
-            after.orderId,
-            after.state,
-            if (next != null && retryAt != null) maxOf(next, retryAt) else next,
-        )
-        alertIfQuiet(after)
+        val telling = driver.tellingOf(after)
+        orders.scheduleCheck(after.orderId, after.state, nextLook(driven, telling))
+        flow.sayReview(after)
+        val isUntold = telling == Telling.NOT_TRIED && isPast(after.funding?.at, CheckSchedule.UNCONFIRMED_AFTER)
+        sayIf(isUntold, OrderAlert.UNCONFIRMED, after)
+        val waitsSince = after.funding?.at ?: after.payBy.takeIf { after.state == CashOutState.AWAITING_TRANSFER }
+        sayIf(after.state.isOpen && isPast(waitsSince, QUIET_AFTER), OrderAlert.QUIET, after)
     }
 
-    private fun alertIfQuiet(order: CashOut) {
-        val since = order.funding?.at ?: order.payBy.takeIf { order.state == CashOutState.AWAITING_TRANSFER }
-        val isWaiting = order.state.isOpen && since != null
-        if (!isWaiting) {
-            said -= order.orderId
-            return
-        }
-        if (clock.instant().isAfter(since.plus(QUIET_AFTER)) && said.add(order.orderId)) {
-            alerts.order(OrderAlert.QUIET, order)
-        }
+    /** A partner that asks to be left alone is, except by an order it still has to be told of. */
+    private fun nextLook(driven: Driven, telling: Telling): Instant? {
+        val now = clock.instant()
+        val next = CheckSchedule.next(driven.order, now)
+        val retryAt = driven.retryAt
+        if (next == null || retryAt == null) return next
+        val wait = driven.order.funding?.let { CheckSchedule.untilTold(telling, it.at, retryAt, now) } ?: retryAt
+        return maxOf(next, wait)
     }
+
+    private fun isPast(since: Instant?, time: Duration): Boolean =
+        since != null && !clock.instant().isBefore(since.plus(time))
+
+    private fun sayIf(
+        isSo: Boolean,
+        what: OrderAlert,
+        order: CashOut,
+    ) = if (isSo) said.once(what, order) else said.over(what, order.orderId)
 
     private companion object {
         const val LIMIT = 100

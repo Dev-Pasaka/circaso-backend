@@ -5,6 +5,7 @@ import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.messaging.api.ChatId
 import com.circaso.payments.CashOutHarness.Companion.ADDRESS
 import com.circaso.payments.CashOutHarness.Companion.DEPOSIT
 import com.circaso.payments.CashOutHarness.Companion.NETWORK
@@ -25,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
+import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -69,7 +71,8 @@ class CashOutFlowTest {
             val funded = harness.paid(order)
             assertEquals(CashOutState.FUNDED, funded.state)
             assertEquals("0xpaid-${order.orderId}", funded.funding?.txHash)
-            assertEquals(1, confirms())
+            val told = "po-${order.orderId}" to "0xpaid-${order.orderId}"
+            assertEquals(listOf(told), harness.partner.confirmed.toList())
 
             assertEquals(CashOutState.PAYING_OUT, reads(order, PartnerOrderStatus.PAYING_OUT).state)
             val done = reads(order, PartnerOrderStatus.COMPLETED) { it.copy(payoutReference = "SGH7XYZ123") }
@@ -125,6 +128,8 @@ class CashOutFlowTest {
                     { it.copy(blockchain = "BASE") },
                     { it.copy(senderId = UserId.new()) },
                     { it.copy(signerId = UserId.new()) },
+                    { it.copy(fromGroupId = ChatId.new()) },
+                    { it.copy(rampOrderId = UUID.randomUUID()) },
                 )
             harness.allow(wrong.size)
             for (change in wrong) {
@@ -262,6 +267,139 @@ class CashOutFlowTest {
             harness.reconcile()
             assertReview(CashOutReason.CONFIRM_UNRESOLVED, harness.row(order))
             assertEquals(1, confirms())
+        }
+
+    private fun unreadable(retryAfterSeconds: Long? = null) {
+        val error = IntegrationError.Unavailable("acme", retryAfterSeconds = retryAfterSeconds)
+        harness.partner.found = Resource.error(error)
+    }
+
+    private fun said(line: String): Int = harness.alerts.lines.count { it == line }
+
+    @Test
+    fun `a partner that can't be read is told of the payment all the same, once, after a minute and a half`() =
+        runBlocking {
+            val order = harness.opened()
+            // It asks to be left alone for longer than the person's USDC may go unannounced.
+            unreadable(retryAfterSeconds = 600)
+            harness.paid(order)
+            harness.later(Duration.ofSeconds(10))
+            harness.later(Duration.ofSeconds(79))
+            assertEquals(0, confirms())
+            harness.later(Duration.ofSeconds(1))
+            assertEquals(listOf("po-${order.orderId}" to "0xpaid-${order.orderId}"), harness.partner.confirmed.toList())
+            assertEquals(0, harness.later(Duration.ofSeconds(599)), "told, it is left alone as it asked")
+
+            assertEquals(CashOutState.FUNDED, reads(order, PartnerOrderStatus.AWAITING_DEPOSIT).state)
+            assertEquals(CashOutState.COMPLETED, reads(order, PartnerOrderStatus.COMPLETED).state)
+            assertEquals(1, confirms())
+            assertEquals(0, said("UNCONFIRMED"))
+        }
+
+    @Test
+    fun `a confirmation sent unread is never sent again, and only a partner seen to wait makes it one for a person`() =
+        runBlocking {
+            for (reply in listOf(PartnerReply.Refused(PartnerRefusal.OTHER), PartnerReply.Unknown)) {
+                harness.partner.posts.clear()
+                harness.partner.confirming = { reply }
+                val order = harness.opened()
+                unreadable()
+                harness.paid(order)
+                repeat(12) { harness.later(Duration.ofMinutes(1)) }
+                assertEquals(CashOutState.FUNDED, harness.row(order).state, "nobody knows what it came to")
+                assertReview(CashOutReason.CONFIRM_UNRESOLVED, reads(order, PartnerOrderStatus.AWAITING_DEPOSIT))
+                assertEquals(1, confirms())
+            }
+        }
+
+    @Test
+    fun `a confirmation that never left goes again within a minute, though the partner asks not to be read`() =
+        runBlocking {
+            harness.partner.confirming = { PartnerReply.NotSent }
+            val order = harness.opened()
+            unreadable(retryAfterSeconds = 600)
+            harness.paid(order)
+            harness.later(Duration.ofSeconds(10))
+            harness.later(Duration.ofSeconds(80))
+            assertEquals(1, confirms())
+            harness.partner.confirming = { PartnerReply.Unknown }
+            harness.later(Duration.ofMinutes(1))
+            assertEquals(2, confirms(), "the first provably never left")
+            harness.later(Duration.ofMinutes(10))
+            harness.later(Duration.ofMinutes(10))
+            assertEquals(2, confirms(), "the second may have arrived")
+        }
+
+    @Test
+    fun `a partner whose last word was that the order is over is told nothing unread, and staff hear of it`() =
+        runBlocking {
+            val order = harness.opened()
+            harness.partnerSays(PartnerOrderStatus.EXPIRED)
+            harness.later(Duration.ofMinutes(15))
+            unreadable(retryAfterSeconds = 600)
+            assertEquals(CashOutState.FUNDED, harness.paid(order).state)
+            harness.later(Duration.ofSeconds(10))
+            harness.later(Duration.ofSeconds(80))
+            harness.later(Duration.ofSeconds(209))
+            assertEquals(0, said("UNCONFIRMED"))
+            harness.later(Duration.ofSeconds(1))
+            assertEquals(1, said("UNCONFIRMED"), "within five minutes, whatever it asked")
+            harness.later(Duration.ofMinutes(10))
+            harness.later(Duration.ofMinutes(10))
+            assertEquals(1, said("UNCONFIRMED"))
+            assertEquals(0, confirms())
+        }
+
+    @Test
+    fun `an order found with staff is said once by every server, also when the first stopped before saying it`() =
+        runBlocking {
+            val order = harness.opened()
+            harness.partnerSays(PartnerOrderStatus.EXPIRED)
+            assertReview(CashOutReason.SENT_AFTER_EXPIRY, harness.paid(order))
+            repeat(3) { harness.later(Duration.ofMinutes(1)) }
+            assertEquals(1, said("NEEDS_REVIEW sent_after_expiry"))
+
+            harness.alerts.lines.clear()
+            val sweep = harness.sweepOfNewServer()
+            repeat(3) {
+                harness.clock.pass(Duration.ofMinutes(1))
+                assertEquals(1, sweep())
+            }
+            assertEquals(1, said("NEEDS_REVIEW sent_after_expiry"))
+        }
+
+    @Test
+    fun `a payment that differs is said once, also for an order staff have for another reason`() =
+        runBlocking {
+            val order = harness.opened()
+            reads(order, PartnerOrderStatus.COMPLETED)
+            harness.later(Duration.ofMinutes(15))
+            assertReview(CashOutReason.PARTNER_MISMATCH, harness.row(order))
+            val wrong = harness.paymentOf(order).copy(destinationAddress = ADDRESS)
+            harness.wallets.transfers[wrong.transferId] = wrong
+            repeat(3) { harness.later(Duration.ofMinutes(1)) }
+            assertEquals(1, said("DIFFERS transfer_address"))
+        }
+
+    @Test
+    fun `an unresolved confirmation takes no order back that has gone on meanwhile`() =
+        runBlocking {
+            val stale = funded()
+            assertEquals(CashOutState.PAYING_OUT, reads(stale, PartnerOrderStatus.PAYING_OUT).state)
+            assertEquals(CashOutState.FUNDED, stale.state)
+            val after = harness.driver.toReview(stale, CashOutReason.CONFIRM_UNRESOLVED)
+            assertEquals(CashOutState.PAYING_OUT, after.state)
+        }
+
+    @Test
+    fun `USDC that may be at the partner counts as money at risk, also without the wallet's proof`() =
+        runBlocking {
+            val order = harness.opened()
+            assertEquals(0, harness.orders.atRisk(NETWORK).orders)
+            harness.paid(order, harness.paymentOf(order).copy(tokenAddress = null))
+            assertNull(harness.row(order).funding)
+            val atRisk = harness.orders.atRisk(NETWORK)
+            assertEquals(1 to PAY, atRisk.orders to atRisk.amount)
         }
 
     // ---- the partner's word ----------------------------------------------------------------------------------

@@ -17,6 +17,7 @@ import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PartnerCallKey
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
+import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.wallet.api.TransferSummary
 import com.circaso.wallet.api.Wallets
@@ -28,6 +29,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** [retryAt]: the partner asked not to be called again before then. */
 class Driven(val order: CashOut, val retryAt: Instant? = null)
+
+/** [DONE] too when there is nothing to tell, or when it may have arrived: it isn't sent again. */
+enum class Telling { NOT_TRIED, NOT_SENT, DONE }
 
 /**
  * Takes an order as far as it can go now, whoever rang: the wallet's event, the partner's webhook, the job or staff.
@@ -42,6 +46,7 @@ class CashOutDriver(
     private val calls: PartnerCalls,
     private val gate: CashOutGate,
     private val alerts: PaymentAlerts,
+    private val said: OrderAlerts,
     private val clock: Clock,
 ) {
     suspend fun advance(order: CashOut): Driven =
@@ -125,9 +130,7 @@ class CashOutDriver(
         val txHash = transfer.txHash ?: return Driven(order)
         val difference = differenceOf(order, transfer)
         if (difference != null) {
-            if (order.failureReason != CashOutReason.TRANSFER_MISMATCH) {
-                alerts.order(OrderAlert.DIFFERS, order, "transfer_$difference")
-            }
+            said.once(OrderAlert.DIFFERS, order, "transfer_$difference")
             return Driven(toReview(order, CashOutReason.TRANSFER_MISMATCH))
         }
         val now = clock.instant().truncatedTo(ChronoUnit.MICROS)
@@ -175,12 +178,36 @@ class CashOutDriver(
 
     private suspend fun paid(order: CashOut): Driven {
         val read = read(order) ?: return Driven(order)
-        val fresh = read.order ?: return Driven(order, read.retryAt)
+        val fresh = read.order ?: return Driven(unread(order, read.partner), read.retryAt)
         val current = apply(order, fresh)
         if (current.state != CashOutState.FUNDED || fresh.status != PartnerOrderStatus.AWAITING_DEPOSIT) {
             return Driven(current)
         }
-        return Driven(confirm(current, read.partner))
+        return Driven(confirm(current, read.partner, isSeenWaiting = true))
+    }
+
+    /**
+     * [partner] can't be read. Reading first only keeps us from telling it what it knows; the USDC has left, so after a
+     * while it is told unread, by the same single request. Not when it last said anything but that it waits.
+     */
+    private suspend fun unread(order: CashOut, partner: PaymentPartner): CashOut {
+        val paidAt = order.funding?.at ?: return order
+        if (clock.instant().isBefore(paidAt.plus(CheckSchedule.CONFIRM_UNREAD_AFTER))) return order
+        val current = flow.move(order.orderId, MoveSource.SWEEP) { null } ?: return order
+        val isWaiting = current.partnerSide?.status == PartnerOrderStatus.AWAITING_DEPOSIT
+        if (current.state != CashOutState.FUNDED || !isWaiting) return current
+        return confirm(current, partner, isSeenWaiting = false)
+    }
+
+    /** How far telling the partner of a payment has come. */
+    suspend fun tellingOf(order: CashOut): Telling {
+        if (order.state != CashOutState.FUNDED) return Telling.DONE
+        val call = calls.made(order.orderId, CallKind.CONFIRM_DEPOSIT)
+        return when (call?.outcome) {
+            null -> Telling.NOT_TRIED
+            CallOutcome.NOT_SENT -> Telling.NOT_SENT
+            else -> Telling.DONE
+        }
     }
 
     /** Takes [fresh], read from the partner just now, as the truth about [order]. */
@@ -190,9 +217,13 @@ class CashOutDriver(
     /**
      * Tells the partner which transaction paid it, once. A confirmation that provably never left may go again, which
      * [PartnerCalls] alone decides; one that may have arrived never does. When the partner still waits a while after
-     * such a one, a person looks.
+     * such a one, a person looks; [isSeenWaiting] is whether it was read just now and does.
      */
-    private suspend fun confirm(order: CashOut, partner: PaymentPartner): CashOut {
+    private suspend fun confirm(
+        order: CashOut,
+        partner: PaymentPartner,
+        isSeenWaiting: Boolean,
+    ): CashOut {
         val partnerOrderId = order.partnerOrderId ?: return order
         val txHash = order.funding?.txHash ?: return order
         val key =
@@ -207,7 +238,8 @@ class CashOutDriver(
             }
 
             is PartnerCallResult.AlreadyMade -> {
-                if (isUnresolved(result.call)) toReview(order, CashOutReason.CONFIRM_UNRESOLVED) else order
+                val needsPerson = isSeenWaiting && isUnresolved(result.call)
+                if (needsPerson) toReview(order, CashOutReason.CONFIRM_UNRESOLVED) else order
             }
         }
     }
@@ -229,8 +261,17 @@ class CashOutDriver(
 
     suspend fun toReview(order: CashOut, reason: CashOutReason): CashOut =
         flow.move(order.orderId, MoveSource.SWEEP) { current ->
-            current.takeUnless { it.state.isFinal || it.state == CashOutState.REVIEW }?.toReview(reason)
+            current.takeIf { mayNeedReview(it, reason) }?.toReview(reason)
         } ?: order
+
+    /** Asked of the locked row: another server may have taken the order on since [toReview]'s caller read it. */
+    private fun mayNeedReview(order: CashOut, reason: CashOutReason): Boolean =
+        if (reason == CashOutReason.CONFIRM_UNRESOLVED) {
+            order.state == CashOutState.FUNDED
+        } else {
+            // The others are about USDC our wallet can't account for: over once it has.
+            !order.state.isFinal && order.state != CashOutState.REVIEW && order.funding == null
+        }
 
     // ---- reading -------------------------------------------------------------------------------------------------
 
@@ -240,7 +281,7 @@ class CashOutDriver(
     private suspend fun read(order: CashOut): Read? {
         val partner = partners.named(order.partner) ?: return null
         val partnerOrderId = order.partnerOrderId ?: return null
-        return when (val answer = partner.order(order.network, partnerOrderId)) {
+        return when (val answer = answerOf(partner, order.network, partnerOrderId)) {
             is Resource.Success -> {
                 Read(partner, answer.data, null)
             }
@@ -254,6 +295,21 @@ class CashOutDriver(
             }
         }
     }
+
+    /** An exception is a read that failed, like any other: it must not keep a paid order from what comes next. */
+    private suspend fun answerOf(
+        partner: PaymentPartner,
+        network: Network,
+        partnerOrderId: String,
+    ): Resource<PartnerOrder> =
+        try {
+            partner.order(network, partnerOrderId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            alerts.stuck("reading order $partnerOrderId", e::class.simpleName.orEmpty())
+            Resource.error(IntegrationError.Unavailable("payment partner"))
+        }
 
     companion object {
         /** How long a partner may go on waiting after a confirmation whose end nobody knows. */

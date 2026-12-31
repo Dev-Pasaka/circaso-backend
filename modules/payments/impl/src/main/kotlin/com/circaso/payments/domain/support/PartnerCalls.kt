@@ -3,6 +3,7 @@ package com.circaso.payments.domain.support
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.CallSettlement
@@ -72,6 +73,9 @@ class PartnerCalls(
             }
         }
     }
+
+    /** The request of this [kind] about an order, as its row stands; null when nobody has claimed it. */
+    suspend fun made(orderId: PaymentOrderId, kind: CallKind): PartnerCall? = calls.find(orderId, kind)
 
     /** Null when [call] is ours to send; otherwise the one already made. */
     private suspend fun claim(call: PartnerCall): PartnerCall? {

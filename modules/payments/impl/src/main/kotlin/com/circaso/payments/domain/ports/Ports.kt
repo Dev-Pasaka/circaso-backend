@@ -38,6 +38,9 @@ enum class OrderAlert {
     /** USDC left long ago and the order still isn't over. */
     QUIET,
 
+    /** The person has paid, and nobody has yet tried to tell the partner. */
+    UNCONFIRMED,
+
     /** The partner couldn't pay and may try again. */
     PAYOUT_DELAYED,
     UNRECOGNISED_STATUS,
@@ -51,7 +54,7 @@ enum class OrderAlert {
     /** The partner says it sent the USDC back, without the transaction. */
     REFUND_WITHOUT_HASH,
 
-    /** The daily comparison found a difference. */
+    /** The payment isn't the order's, or the regular comparison found a difference. */
     DIFFERS,
 }
 

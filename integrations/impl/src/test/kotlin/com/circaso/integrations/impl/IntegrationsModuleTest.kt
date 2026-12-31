@@ -794,7 +794,7 @@ class IntegrationsModuleTest {
             )
         for (secrets in incomplete) {
             val partners = koin(secrets).get<PaymentPartners>()
-            assertEquals(listOf("fonbnk", "local"), partners.names)
+            assertEquals(listOf("fonbnk"), partners.names)
             assertFalse(partners.named("fonbnk")!!.isAvailable(Network.MAINNET), "${secrets.keys}")
             assertNull(partners.named("nope"))
             stopKoin()
@@ -804,12 +804,21 @@ class IntegrationsModuleTest {
     @Test
     fun `log custody pays by itself on a developer's testnet only`() =
         runTest {
+            // The environment as the server takes it, and whether anybody said so.
+            val servers =
+                listOf(
+                    Environment.LOCAL to true,
+                    Environment.LOCAL to false,
+                    Environment.STAGING to true,
+                    Environment.PRODUCTION to true,
+                )
             val environments =
-                Environment.entries.associateWith { environment ->
+                servers.associateWith { (environment, isSet) ->
+                    val settings = if (isSet) mapOf("circaso.env" to environment.name.lowercase()) else emptyMap()
                     val koin =
                         startKoin {
                             modules(
-                                integrationsModule(MapConfig(emptyMap(), environment = environment), noSecrets),
+                                integrationsModule(MapConfig(settings, environment = environment), noSecrets),
                                 module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
                             )
                         }.koin
@@ -829,16 +838,20 @@ class IntegrationsModuleTest {
                     stopKoin()
                     held
                 }
-            val local = environments.getValue(Environment.LOCAL)
+            val local = environments.getValue(servers.first())
             assertEquals(1_000_000_000L to 0L, local[Network.TESTNET] to local[Network.MAINNET])
-            for (server in listOf(Environment.STAGING, Environment.PRODUCTION)) {
+            for (server in servers.drop(1)) {
                 assertTrue(environments.getValue(server).values.all { it == 0L }, "$server")
             }
         }
 
     @Test
     fun `the partner that pays nobody is offered on a developer's machine only`() {
-        assertTrue(koin(emptyMap()).get<PaymentPartners>().named("local")!!.isAvailable(Network.TESTNET))
+        val told = koin("circaso.env" to "local").get<PaymentPartners>()
+        assertTrue(told.named("local")!!.isAvailable(Network.TESTNET))
+        stopKoin()
+        // A server whose environment was forgotten counts as local elsewhere, and must not be able to pay nobody.
+        assertEquals(listOf("fonbnk"), koin().get<PaymentPartners>().names)
         stopKoin()
         for (environment in listOf(Environment.STAGING, Environment.PRODUCTION)) {
             val server =

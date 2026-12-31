@@ -127,7 +127,7 @@ class FakeCashOut(private val person: UserId) : PartnerCashOut {
     }
 
     companion object {
-        const val VERSION = "2026-12-31"
+        const val VERSION = "fonbnk-2026-12-31"
         val PAY = usdc(10_000_000)
         val RECEIVE = kes(126_900)
         val FEES = CashOutFees(listOf(kes(1_300)), listOf(usdc(100_000)))

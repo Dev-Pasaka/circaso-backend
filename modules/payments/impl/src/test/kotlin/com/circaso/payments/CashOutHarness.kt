@@ -42,6 +42,8 @@ import com.circaso.payments.domain.support.CashOutFlow
 import com.circaso.payments.domain.support.CashOutGate
 import com.circaso.payments.domain.support.CashOutRows
 import com.circaso.payments.domain.support.CashOutViews
+import com.circaso.payments.domain.support.LiveLimits
+import com.circaso.payments.domain.support.OrderAlerts
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
@@ -51,6 +53,7 @@ import com.circaso.payments.domain.support.SettingsBook
 import com.circaso.payments.domain.usecases.CancelCashOut
 import com.circaso.payments.domain.usecases.FindCashOutDeposit
 import com.circaso.payments.domain.usecases.GetCashOutOffer
+import com.circaso.payments.domain.usecases.GetConsent
 import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.PriceCashOut
 import com.circaso.payments.domain.usecases.ReconcileCalls
@@ -102,8 +105,8 @@ class CashOutHarness {
     private val settings = SettingsRepositoryImpl(database)
     val callRows = PartnerCallRepositoryImpl(database)
     private val transactor = DatabaseTransactor(database)
-    private val partners = FakePartners("acme" to partner)
-    val wordings = wordingsFor("acme")
+    private val partners = FakePartners("acme" to partner, "zeta" to FakePaymentPartner())
+    val wordings = wordingsFor("acme", "zeta")
     private val contracts =
         RouteContracts(
             object : UsdcContracts {
@@ -125,7 +128,10 @@ class CashOutHarness {
     val views = CashOutViews(wordings)
     private val metrics = RecordingMetrics()
     private val calls = PartnerCalls(callRows, transactor, metrics, alerts, clock)
-    val flow =
+    private val said = OrderAlerts(alerts)
+    val flow = flowSaying(said)
+
+    private fun flowSaying(said: OrderAlerts) =
         CashOutFlow(
             orders,
             transactor,
@@ -133,6 +139,7 @@ class CashOutHarness {
             bus,
             views,
             alerts,
+            said,
             clock,
             listener = {
                 object : CashOutOrderListener {
@@ -142,9 +149,15 @@ class CashOutHarness {
                 }
             },
         )
-    private val driver = CashOutDriver(flow, wallets, partners, calls, gate, alerts, clock)
+
+    val driver = driverOf(flow, said)
+
+    private fun driverOf(flow: CashOutFlow, said: OrderAlerts) =
+        CashOutDriver(flow, wallets, partners, calls, gate, alerts, said, clock)
+
     val answers = CashOutAnswers(orders, driver, alerts)
-    val offer = GetCashOutOffer(gate, choice, emails, views)
+    val offer = GetCashOutOffer(gate, LiveLimits(choice, alerts, clock, PATIENCE), emails, views)
+    val consent = GetConsent(gate)
     val agree = RecordConsent(gate, consents, clock)
     val price = PriceCashOut(gate, choice, prices, views, alerts, clock)
     val start =
@@ -167,7 +180,15 @@ class CashOutHarness {
     val cancel = CancelCashOut(orders, wallets, flow, views)
     val deposit = FindCashOutDeposit(orders, gate, alerts, clock)
     val transferred = HandleCashOutTransfer(orders, wallets, driver)
-    val sweep = SweepCashOuts(orders, driver, alerts, clock)
+    val sweep = SweepCashOuts(orders, driver, flow, alerts, said, clock)
+
+    /** The job as a server has it that has just started: it knows of nothing that was said before. */
+    fun sweepOfNewServer(): SweepCashOuts {
+        val said = OrderAlerts(alerts)
+        val flow = flowSaying(said)
+        return SweepCashOuts(orders, driverOf(flow, said), flow, alerts, said, clock)
+    }
+
     val reconcile = ReconcileCalls(callRows, partners, alerts, metrics, clock) { answers }
 
     suspend fun reset() {
@@ -177,7 +198,7 @@ class CashOutHarness {
         allow(3)
         accounts.phones[PHONE] = person
         wallets.addresses[person] = ADDRESS
-        consents.record(Consent(person, "acme", "v1", clock.now))
+        consents.record(Consent(person, "acme", "acme-v1", clock.now))
         partner.routes = Resource.success(listOf(FakePaymentPartner.route(CHAIN)))
         partner.pricing = { ask -> Resource.success(quoteFor(ask.amount)) }
         partner.creating = { asked -> PartnerReply.Accepted(made(asked.reference)) }
@@ -234,7 +255,7 @@ class CashOutHarness {
 
     suspend fun quoted(): CashOutQuote = assertNotNull(price(request()).getOrNull())
 
-    fun startOf(quoteId: UUID, userId: UserId = person) = CashOutStart(userId, NETWORK, quoteId, PHONE, "203.0.113.9")
+    fun startOf(quoteId: UUID, userId: UserId = person) = CashOutStart(userId, NETWORK, quoteId, PHONE, IP)
 
     suspend fun opened(): CashOut {
         val order = assertNotNull(start(startOf(quoted().quoteId)).getOrNull())
@@ -281,6 +302,8 @@ class CashOutHarness {
         const val CHAIN = "BASE-SEPOLIA"
         const val ADDRESS = "0x1111111111111111111111111111111111111111"
         const val DEPOSIT = "0xDddddddddddddddddddddddddddddddddddddddD"
+        private val PATIENCE: Duration = Duration.ofMillis(300)
+        const val IP = "203.0.113.9"
         val PAY: Money = FakePaymentPartner.usdc(10_000_000)
         val RECEIVE = FakePaymentPartner.kes(129_000)
         val PHONE: PhoneNumber = checkNotNull(PhoneNumber.parse("+254712345678"))

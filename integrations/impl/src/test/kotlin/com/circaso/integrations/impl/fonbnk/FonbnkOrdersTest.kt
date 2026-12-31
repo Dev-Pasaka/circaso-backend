@@ -37,6 +37,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -166,6 +167,24 @@ class FonbnkOrdersTest {
                 for (hidden in listOf("0x12dd", "4.012345", "500")) assertFalse(hidden in logs, logs)
             }
             assertFalse(warning in logsOfCreate(samples.order()))
+        }
+
+    @Test
+    fun `an order whose create doesn't name its coin has no address to pay into`() =
+        runTest {
+            for (coin in listOf("", """"currencyCode":"","currencyDetails":{},""")) {
+                val logs =
+                    samples.logsOf {
+                        val body = samples.created(samples.order(coin = coin))
+                        val reply = samples.partner { json(body) }.createOrder(main, samples.newOrder())
+                        val order = assertIs<PartnerReply.Accepted<PartnerOrder>>(reply).value
+                        assertNull(order.depositAddress)
+                        assertEquals(samples.ORDER_ID, order.partnerOrderId, "kept for staff")
+                        assertNotNull(order.depositAmount, "only the address is held back: the price is as agreed")
+                    }
+                assertTrue("currencies=UNNAMED" in logs, logs)
+                assertFalse(samples.DEPOSIT_ADDRESS in logs, logs)
+            }
         }
 
     @Test

@@ -160,7 +160,10 @@ interface CashOutRepository {
         after: CashOutPageCursor?,
     ): List<CashOut>
 
-    /** What was paid by people and is neither paid out nor returned: how many orders and how much USDC, in minor. */
+    /**
+     * What was paid by people and is neither paid out nor returned: how many orders and how much USDC, in minor. An
+     * order in `REVIEW` counts in full even without the wallet's proof, since its USDC may be at the partner.
+     */
     suspend fun atRisk(network: Network): MoneyAtRisk
 
     suspend fun addEvent(event: CashOutEvent)

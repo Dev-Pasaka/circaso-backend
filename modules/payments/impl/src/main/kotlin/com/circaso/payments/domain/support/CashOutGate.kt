@@ -54,6 +54,16 @@ class CashOutGate(
         return known.firstOrNull { it.consent == null } ?: known.firstOrNull()
     }
 
+    /** The partner whose wording has [version], among those offered now; null when none has. */
+    suspend fun partnerWith(
+        version: String,
+        userId: UserId,
+        settings: PaymentSettings,
+    ): RoutePartner? =
+        offered(settings).firstOrNull { (_, wording) -> wording.version == version }?.let { (name, wording) ->
+            RoutePartner(name, wording, consents.find(userId, name, wording.version))
+        }
+
     private fun offered(settings: PaymentSettings): List<Pair<String, PartnerWording>> =
         settings.offRampPartners.mapNotNull { name ->
             wordings.of(name)?.takeIf { partners.named(name) != null }?.let { name to it }

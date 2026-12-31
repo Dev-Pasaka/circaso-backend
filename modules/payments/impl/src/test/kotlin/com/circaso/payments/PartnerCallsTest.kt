@@ -512,7 +512,7 @@ class PartnerCallsTest {
 
     @Test
     fun `a ring for an order we don't know is acknowledged and logged by id`() =
-        runBlocking {
+        runBlocking<Unit> {
             val bell = RecordingBell()
             val handle = HandlePartnerOrderChange(rows, alerts) { bell }
             send(key(), accepted())

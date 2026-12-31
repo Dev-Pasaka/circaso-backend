@@ -269,27 +269,23 @@ class FonbnkReadsTest {
         }
 
     @Test
-    fun `a fee that can't be read is left out with a warning, and the quote stands`() =
+    fun `a quote with a fee that can't be read is no price at all, on either side`() =
         runTest {
             val gas = """{"id":"gas","amount":0.01}"""
             val unreadable =
-                mapOf(
-                    """[$gas,{"id":"x","amount":"lots"}]""" to listOf("gas"),
-                    """[$gas,{"id":"x"}]""" to listOf("gas"),
-                    """[$gas,{"id":"x","amount":-7.77}]""" to listOf("gas"),
-                    """[$gas,{"amount":7.77}]""" to listOf("gas"),
-                    """[$gas,{"id":"x","amount":{"value":7.77}}]""" to emptyList(),
-                    """{"gas":7.77}""" to emptyList(),
+                listOf(
+                    """[$gas,{"id":"x","amount":"lots"}]""",
+                    """[$gas,{"id":"x"}]""",
+                    """[$gas,{"id":"x","amount":-7.77}]""",
+                    """[$gas,{"amount":7.77}]""",
+                    """[$gas,{"id":"x","amount":{"value":7.77}}]""",
+                    """{"gas":7.77}""",
                 )
-            for ((fees, labels) in unreadable) {
+            for (fees in unreadable) {
                 val logs =
                     samples.logsOf {
-                        val coin = answering(samples.quote(coinFees = fees)).quote(main, samples.receive500).value()
-                        assertEquals(labels, coin.coinFees.map { it.label }, fees)
-                        assertEquals(listOf("service_fee"), coin.fees.map { it.label }, "the other side keeps its own")
-                        val fiat = answering(samples.quote(fees = fees)).quote(main, samples.receive500).value()
-                        assertEquals(labels, fiat.fees.map { it.label }, fees)
-                        assertEquals(listOf("gas"), fiat.coinFees.map { it.label })
+                        answering(samples.quote(coinFees = fees)).quote(main, samples.receive500).unavailable()
+                        answering(samples.quote(fees = fees)).quote(main, samples.receive500).unavailable()
                     }
                 assertEquals(2, Regex("a fee that can't be read").findAll(logs).count(), logs)
                 assertFalse("7.77" in logs || "lots" in logs, logs)

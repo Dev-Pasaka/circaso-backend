@@ -24,10 +24,13 @@ import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.time.Duration
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -85,14 +88,77 @@ class CashOutStartTest {
             harness.emails.email = null
             val offer = assertNotNull(harness.offer(newcomer, NETWORK))
             assertEquals(
-                Triple(true, "v1", false),
+                Triple(true, "acme-v1", false),
                 Triple(offer.isConsentRequired, offer.consentVersion, offer.isEmailConfirmed),
             )
-            assertEquals(PaymentsError.ConsentOutdated, errorOf(harness.agree(newcomer, NETWORK, "v0")))
-            val agreedAt = harness.agree(newcomer, NETWORK, "v1").getOrNull()?.agreedAt
+            assertEquals(PaymentsError.ConsentOutdated, errorOf(harness.agree(newcomer, NETWORK, "acme-v0")))
+            val agreedAt = harness.agree(newcomer, NETWORK, "acme-v1").getOrNull()?.agreedAt
             harness.clock.pass(Duration.ofMinutes(1))
-            assertEquals(agreedAt, harness.agree(newcomer, NETWORK, "v1").getOrNull()?.agreedAt, "the first time stays")
+            val again = harness.agree(newcomer, NETWORK, "acme-v1").getOrNull()?.agreedAt
+            assertEquals(agreedAt, again, "the first time stays")
             assertEquals(false, harness.offer(newcomer, NETWORK)?.isConsentRequired)
+        }
+
+    @Test
+    fun `of two partners the one whose wording was on the screen is agreed to, however often and in what order`() =
+        runBlocking {
+            val newcomer = UserId.new()
+            harness.allow(3, names = listOf("acme", "zeta"))
+            val shown = assertNotNull(harness.consent(newcomer, NETWORK).getOrNull())
+            assertEquals("The acme" to null, shown.partnerName to shown.agreedAt)
+
+            // Staff put the other one first while the wording is on the screen.
+            harness.allow(3, names = listOf("zeta", "acme"))
+            val first = assertNotNull(harness.agree(newcomer, NETWORK, shown.version).getOrNull())
+            harness.clock.pass(Duration.ofMinutes(1))
+            val repeated = assertNotNull(harness.agree(newcomer, NETWORK, shown.version).getOrNull())
+            assertEquals("The acme", first.partnerName)
+            assertEquals(first, repeated, "the same answer, with the first time")
+            assertNotNull(harness.consents.find(newcomer, "acme", "acme-v1"))
+            assertNull(harness.consents.find(newcomer, "zeta", "zeta-v1"), "nobody showed them this one")
+
+            assertEquals("zeta-v1", harness.consent(newcomer, NETWORK).getOrNull()?.version, "it is next")
+            assertEquals(true, harness.offer(newcomer, NETWORK)?.isConsentRequired)
+        }
+
+    @Test
+    fun `a version nobody offered has, or no longer has, is outdated and records nothing`() =
+        runBlocking {
+            val newcomer = UserId.new()
+            harness.allow(3, names = listOf("zeta"))
+            for (version in listOf("acme-v1", "zeta-v0", "v1", "")) {
+                assertEquals(PaymentsError.ConsentOutdated, errorOf(harness.agree(newcomer, NETWORK, version)), version)
+            }
+            assertNull(harness.consents.find(newcomer, "acme", "acme-v1"))
+            assertEquals(true, harness.offer(newcomer, NETWORK)?.isConsentRequired)
+        }
+
+    @Test
+    fun `a partner that says nothing holds nobody up, and is asked again only after a while`() =
+        runBlocking {
+            val answer = CompletableDeferred<Unit>()
+            harness.partner.stalled = answer
+            assertNull(withTimeout(PATIENT) { harness.offer(harness.person, NETWORK) }?.limits)
+            val asked = harness.partner.reads.size
+            assertNull(harness.offer(harness.person, NETWORK)?.limits)
+            harness.clock.pass(Duration.ofSeconds(15))
+            assertNull(withTimeout(PATIENT) { harness.offer(harness.person, NETWORK) }?.limits)
+            assertEquals(asked, harness.partner.reads.size, "it still has the first question")
+
+            // Slow isn't gone: once it has answered, the next person sees it.
+            answer.complete(Unit)
+            withTimeout(PATIENT) { while (harness.offer(harness.person, NETWORK)?.limits == null) delay(10) }
+        }
+
+    @Test
+    fun `a partner that failed isn't asked for its limits by everybody who looks`() =
+        runBlocking<Unit> {
+            harness.partner.limits = Resource.error(IntegrationError.Unavailable("acme"))
+            repeat(3) { assertNull(harness.offer(harness.person, NETWORK)?.limits) }
+            assertEquals(1, harness.partner.reads.count { it.startsWith("limits") })
+            harness.partner.limits = Resource.success(FakePaymentPartner.limits())
+            harness.clock.pass(Duration.ofSeconds(15))
+            assertNotNull(harness.offer(harness.person, NETWORK)?.limits)
         }
 
     // ---- prices ----------------------------------------------------------------------------------------------
@@ -120,7 +186,7 @@ class CashOutStartTest {
 
     @Test
     fun `a price needs a whole amount, our chain and the person's own Safaricom number`() =
-        runBlocking {
+        runBlocking<Unit> {
             val asked = harness.request()
 
             suspend fun error(change: CashOutAsk) = errorOf(priced(change))
@@ -200,6 +266,7 @@ class CashOutStartTest {
             assertEquals(order.orderId.toString(), asked.reference)
             assertEquals(PHONE, assertIs<PayoutDestination.MobileMoney>(asked.destination).phone)
             assertEquals(ADDRESS, asked.customer.walletAddress)
+            assertEquals("person@example.com" to CashOutHarness.IP, asked.customer.email to asked.customer.ipAddress)
             assertEquals("KE", asked.customer.countryIso)
 
             val again = harness.start(harness.startOf(quote.quoteId)).getOrNull()
@@ -345,4 +412,9 @@ class CashOutStartTest {
             assertNull(harness.orders.openOf(harness.person))
             assertEquals(1, harness.partner.posts.size)
         }
+
+    private companion object {
+        /** Far less than a partner's request may take, and more than a person is kept waiting. */
+        const val PATIENT = 10_000L
+    }
 }

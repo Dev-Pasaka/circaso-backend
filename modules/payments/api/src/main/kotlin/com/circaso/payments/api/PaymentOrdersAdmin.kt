@@ -31,7 +31,10 @@ interface PaymentOrdersAdmin {
     suspend fun checkNow(orderId: UUID): Resource<OpsCashOut>
 }
 
-/** [atRisk]: USDC people have sent on the network that is neither paid out nor back, in [ordersAtRisk] orders. */
+/**
+ * [atRisk]: USDC people have sent on the network that is neither paid out nor back, in [ordersAtRisk] orders. Every
+ * order in `REVIEW` counts, also when our wallet can't prove that its USDC reached the partner.
+ */
 data class OpsCashOutPage(val orders: List<OpsCashOut>, val ordersAtRisk: Int, val atRisk: Money)
 
 /** [partnerStatus] is the partner's own word. [state] and [failureReason] are what the person's app reads. */

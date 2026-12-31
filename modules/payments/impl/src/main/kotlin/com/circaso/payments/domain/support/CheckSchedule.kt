@@ -16,6 +16,12 @@ internal object CheckSchedule {
     /** How long a payment that lands late is looked for after an order ended unpaid. */
     val LATE_WATCH: Duration = Duration.ofHours(72)
 
+    /** A partner that can't be read this long after the payment is told of it all the same. */
+    val CONFIRM_UNREAD_AFTER: Duration = Duration.ofSeconds(90)
+
+    /** Nobody has tried to tell the partner this long after the payment: a person looks. */
+    val UNCONFIRMED_AFTER: Duration = Duration.ofMinutes(5)
+
     private val SOON = Duration.ofSeconds(10)
     private val MINUTE = Duration.ofMinutes(1)
     private val LATE_OFTEN = Duration.ofMinutes(5)
@@ -52,6 +58,23 @@ internal object CheckSchedule {
                 null
             }
         }
+
+    /**
+     * How long an order paid at [fundedAt] keeps to the partner's wish not to be read before [retryAt]: while the
+     * partner hasn't been told, never past the next moment something must be done about it.
+     */
+    fun untilTold(
+        telling: Telling,
+        fundedAt: Instant,
+        retryAt: Instant,
+        now: Instant,
+    ): Instant {
+        if (telling == Telling.DONE) return retryAt
+        val steps = listOf(CONFIRM_UNREAD_AFTER, UNCONFIRMED_AFTER).map(fundedAt::plus)
+        val isTrying = telling == Telling.NOT_SENT && !now.isBefore(steps.first())
+        val next = if (isTrying) now.plus(MINUTE) else steps.firstOrNull { it.isAfter(now) }
+        return if (next == null) retryAt else minOf(next, retryAt)
+    }
 
     private fun late(order: CashOut, now: Instant): Instant? {
         val step = if (now.isBefore(order.payBy.plus(HOUR))) LATE_OFTEN else HOUR

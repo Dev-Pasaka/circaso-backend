@@ -951,7 +951,7 @@ The same quote again returns the same order. `deposit` is there only while `AWAI
                 "receiveMin": { "unit": "KES",  "amountMinor": "12000",      "amount": "120" },
                 "receiveMax": { "unit": "KES",  "amountMinor": "15000000",   "amount": "150000" },
                 "receiveStep": { "unit": "KES", "amountMinor": "100",        "amount": "1" } },
-    "consent": { "required": true, "version": "2026-12-31" },
+    "consent": { "required": true, "version": "fonbnk-2026-12-31" },
     "emailConfirmed": false } }
 ```
 
@@ -968,17 +968,17 @@ The same quote again returns the same order. `deposit` is there only while `AWAI
 
 ```json
 // GET /v1/ramp/offramp/consent → data
-{ "partner": "Fonbnk", "version": "2026-12-31", "required": true, "agreedAt": null,
+{ "partner": "Fonbnk", "version": "fonbnk-2026-12-31", "required": true, "agreedAt": null,
   "title": "Share your details with Fonbnk?",
   "text": "Fonbnk is the company that sends the shillings to your M-Pesa. When you cash out, Circaso shares these details with Fonbnk: your sign-in email, your IP address, your country, your M-Pesa phone number and your wallet address. …",
   "shares": ["EMAIL", "IP_ADDRESS", "COUNTRY", "PHONE", "WALLET_ADDRESS"] }
 
 // POST /v1/ramp/offramp/consent   (Idempotency-Key)
-{ "version": "2026-12-31" }      // the version that was on the screen
+{ "version": "fonbnk-2026-12-31" }      // the version that was on the screen, sent back as it came: never read it
 // → data: the same shape, "required": false, "agreedAt": "2026-12-31T09:12:44Z"
 ```
 
-`POST` only when the person taps the agree button; closing the sheet records nothing. Agreeing twice keeps the first time. `ramp.consent_outdated` (409): the wording changed while it was open; `GET` again and show the new one. When the wording or the partner changes later, `consent.required` turns true again. Both routes answer `ramp.offramp_unavailable` (409) to someone who isn't on the partner route.
+`POST` only when the person taps the agree button; closing the sheet records nothing. Agreeing twice keeps the first time. The agreement and the answer are about the partner whose `version` you sent; read R1 afterwards for whether another is still to be agreed to. `ramp.consent_outdated` (409): the wording changed while it was open; `GET` again and show the new one. When the wording or the partner changes later, `consent.required` turns true again. Both routes answer `ramp.offramp_unavailable` (409) to someone who isn't on the partner route.
 
 **"Confirm your email to continue"** (`emailConfirmed: false`, or `ramp.email_unconfirmed` from R7). The person signs in once more with **the Google or Apple login they already use**; there is no new endpoint.
 

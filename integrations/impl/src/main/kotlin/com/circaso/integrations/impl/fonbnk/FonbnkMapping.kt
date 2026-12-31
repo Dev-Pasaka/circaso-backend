@@ -255,8 +255,8 @@ internal fun unknownFieldOf(reply: QuoteReply): String? =
 internal class FeeLines(val coin: List<PartnerCoinFee>, val shillings: List<PartnerFee>, val isComplete: Boolean)
 
 /**
- * The fees as Fonbnk lists them. They are inside the quote's amounts already and are only shown, so they round up,
- * nothing is added or converted, and one that can't be read is left out instead of spoiling a good price.
+ * The fees as Fonbnk lists them. They are inside the quote's amounts already and are only shown, so they round up and
+ * nothing is added or converted. A person is shown all of them or no price: see [FeeLines.isComplete].
  */
 internal fun feesOf(text: String): FeeLines {
     val paid =
@@ -414,6 +414,25 @@ internal fun orderOf(
         refundTxHash = hashOf(order.refund),
     )
 }
+
+/** The same order, which nobody can pay into. */
+internal fun PartnerOrder.withoutAddress() =
+    PartnerOrder(
+        partnerOrderId = partnerOrderId,
+        reference = reference,
+        status = status,
+        rawStatus = rawStatus,
+        isQuoteHonoured = isQuoteHonoured,
+        pay = pay,
+        receive = receive,
+        depositAddress = null,
+        depositAmount = depositAmount,
+        expiresAt = expiresAt,
+        updatedAt = updatedAt,
+        depositTxHash = depositTxHash,
+        payoutReference = payoutReference,
+        refundTxHash = refundTxHash,
+    )
 
 private fun TransferInstructions.detail(id: String): String? =
     transferDetails

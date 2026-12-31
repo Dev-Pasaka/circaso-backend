@@ -32,6 +32,7 @@ class CashOutFlow(
     private val bus: EventBus,
     private val views: CashOutViews,
     private val alerts: PaymentAlerts,
+    private val said: OrderAlerts,
     private val clock: Clock,
     /** Null when no module tells people about their orders. */
     private val listener: () -> CashOutOrderListener?,
@@ -106,12 +107,19 @@ class CashOutFlow(
         if (moved.event != null) listener()?.orderMoved(views.of(after))
     }
 
+    /** Also called by the job for what it finds: a server may have stopped between moving an order and saying so. */
+    fun sayReview(order: CashOut) {
+        if (order.state == CashOutState.REVIEW) {
+            said.once(OrderAlert.NEEDS_REVIEW, order, order.failureReason?.code)
+        } else {
+            said.over(OrderAlert.NEEDS_REVIEW, order.orderId)
+        }
+    }
+
     private fun alert(moved: Moved) {
         val after = moved.after
         val hasMoved = after.state != moved.before.state
-        if (hasMoved && after.state == CashOutState.REVIEW) {
-            alerts.order(OrderAlert.NEEDS_REVIEW, after, after.failureReason?.code)
-        }
+        if (hasMoved) sayReview(after)
         if (hasMoved && after.state == CashOutState.REFUNDED && after.refundTxHash == null) {
             alerts.order(OrderAlert.REFUND_WITHOUT_HASH, after)
         }

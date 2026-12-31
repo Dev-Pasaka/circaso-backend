@@ -105,7 +105,10 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
             log.warn("fonbnk route closed: field={} transferType={}", fieldWord(unknownField), statusWord(transferType))
             return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         }
-        if (!fees.isComplete) log.warn("fonbnk quote has a fee that can't be read: left out")
+        if (!fees.isComplete) {
+            log.warn("fonbnk quote not used: it has a fee that can't be read")
+            return null
+        }
         return quoteOf(reply, fees)?.let { Resource.success(it) }
     }
 
@@ -266,12 +269,17 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     private fun orderIn(text: String): PartnerOrder? =
         orderReplyOf(text)?.let { checked(it, isQuoteHonoured = null, receiptOf(text), tokenAddress = null) }
 
-    /** What a create answers. Without a word on whether the quote was used it can't be trusted, so it isn't read. */
+    /**
+     * What a create answers. Without a word on whether the quote was used it can't be trusted, so it isn't read. One
+     * that doesn't name its coin is, without the address: USDC must not go where another coin may be expected.
+     */
     private fun createdOrderIn(text: String, tokenAddress: String): PartnerOrder? {
         val reply = readOrNull(CreateOrderReply.serializer(), text)
         val order = reply?.order ?: return null
         val isQuoteHonoured = reply.quoteUsed ?: return null
-        val created = checked(order, isQuoteHonoured, receiptOf(text), tokenAddress) ?: return null
+        val answered = checked(order, isQuoteHonoured, receiptOf(text), tokenAddress) ?: return null
+        val isOurCoin = checkCurrencies(order, tokenAddress) == CurrencyCheck.MATCHES
+        val created = if (isOurCoin) answered else answered.withoutAddress()
         // The order exists, so it is still answered, but nobody can pay into it.
         if (created.depositAddress == null) {
             log.warn("fonbnk order created without a usable deposit address: order={}", idWord(order.id))
@@ -281,7 +289,8 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
 
     /**
      * An order in other money than ours is not read. One that names no money is, with a warning: it has been made, and
-     * must stay readable. [tokenAddress] is null where we have no contract to compare with.
+     * must stay readable ([createdOrderIn] then holds back its address). [tokenAddress] is null where we have no
+     * contract to compare with.
      */
     private fun checked(
         reply: OrderReply,

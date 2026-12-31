@@ -22,6 +22,7 @@ import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import kotlinx.coroutines.CompletableDeferred
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -55,6 +56,10 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
     val reads = CopyOnWriteArrayList<String>()
     val posts = CopyOnWriteArrayList<String>()
 
+    /** While it is there, what the limits are isn't answered: the partner has the connection and says nothing. */
+    @Volatile
+    var stalled: CompletableDeferred<Unit>? = null
+
     override fun isAvailable(network: Network): Boolean = network in networks
 
     override suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>> {
@@ -64,6 +69,7 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
 
     override suspend fun limits(network: Network, route: PayoutRoute): Resource<PartnerLimits> {
         reads += "limits $network ${route.blockchain}"
+        stalled?.await()
         return route.operator?.let { limitsOf[it] }?.let { Resource.success(it) } ?: limits
     }
 
@@ -78,6 +84,9 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
 
     /** What the partner was handed with each create. */
     val created = CopyOnWriteArrayList<NewPartnerOrder>()
+
+    /** The order and the transaction of each confirmation. */
+    val confirmed = CopyOnWriteArrayList<Pair<String, String>>()
 
     @Volatile
     var creating: suspend (NewPartnerOrder) -> PartnerReply<PartnerOrder> = { PartnerReply.Unknown }
@@ -116,6 +125,7 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
         txHash: String,
     ): PartnerReply<PartnerOrder> {
         post("confirm $partnerOrderId")
+        confirmed += partnerOrderId to txHash
         return confirming(txHash)
     }
 
@@ -220,13 +230,13 @@ fun PartnerOrder.copy(
     refundTxHash = refundTxHash,
 )
 
-/** A wording for each of [names], which a partner must have before it is offered. */
+/** A wording for each of [names], which a partner must have before it is offered. Its version is `<name>-v1`. */
 fun wordingsFor(vararg names: String): PartnerWordings =
     PartnerWordings(
         names.associateWith {
             PartnerWording(
                 "The $it",
-                "v1",
+                "$it-v1",
                 "Share with $it?",
                 "Your email.",
                 listOf(SharedDetail.EMAIL),

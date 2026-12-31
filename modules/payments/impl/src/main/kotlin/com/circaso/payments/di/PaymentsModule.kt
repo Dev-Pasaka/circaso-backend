@@ -50,6 +50,8 @@ import com.circaso.payments.domain.support.CashOutFlow
 import com.circaso.payments.domain.support.CashOutGate
 import com.circaso.payments.domain.support.CashOutRows
 import com.circaso.payments.domain.support.CashOutViews
+import com.circaso.payments.domain.support.LiveLimits
+import com.circaso.payments.domain.support.OrderAlerts
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
@@ -224,6 +226,8 @@ fun paymentsModule(): Module =
  */
 private fun Module.cashOut(clock: Clock) {
     single { CashOutViews(get()) }
+    single { OrderAlerts(get()) }
+    single { LiveLimits(get(), get(), clock) }
     single {
         val koin = this
         CashOutGate(get(), get(), get(), get(), get(), policy = { koin.getOrNull<CashOutPolicy>() })
@@ -237,11 +241,12 @@ private fun Module.cashOut(clock: Clock) {
             bus = get(),
             views = get(),
             alerts = get(),
+            said = get(),
             clock = clock,
             listener = { koin.getOrNull<CashOutOrderListener>() },
         )
     }
-    single { CashOutDriver(get(), get(), get(), get(), get(), get(), clock) }
+    single { CashOutDriver(get(), get(), get(), get(), get(), get(), get(), clock) }
     single { CashOutRows(get(), get(), get(), get()) }
     single { IsPartnerRoute(get()) }
     single { GetCashOutOffer(get(), get(), get(), get()) }
@@ -278,7 +283,7 @@ private fun Module.cashOut(clock: Clock) {
     single<PartnerOrderBell> { get<CashOutAnswers>() }
     single { HandleCashOutTransfer(get(), get(), get()) }
     single { CompareCashOuts(get(), get(), get(), get(), clock) }
-    single { SweepCashOuts(get(), get(), get(), clock) }
+    single { SweepCashOuts(get(), get(), get(), get(), get(), clock) }
 
     // presentation
     single { CashOutOfferService(get(), get(), get(), get(), get(), get()) }

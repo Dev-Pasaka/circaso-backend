@@ -5,7 +5,10 @@ import com.circaso.payments.api.SharedDetail
 /** A partner's name for people, and what they agree to before their details go to it. */
 data class PartnerWording(
     val partnerName: String,
-    /** Changes with every change of [title] or [text]: people then agree again. */
+    /**
+     * `<partner>-<date>`, no other partner's: what a person agrees to is found by it. It changes with every change of
+     * [title] or [text], and people then agree again.
+     */
     val version: String,
     val title: String,
     val text: String,
@@ -17,6 +20,11 @@ data class PartnerWording(
  * their details can't go to a company they weren't told about.
  */
 class PartnerWordings(private val all: Map<String, PartnerWording>) {
+    init {
+        val versions = all.values.map { it.version }
+        require(versions.toSet().size == versions.size) { "Two partners' wordings share a version" }
+    }
+
     fun of(partner: String): PartnerWording? = all[partner]
 
     companion object {
@@ -34,9 +42,9 @@ class PartnerWordings(private val all: Map<String, PartnerWording>) {
         val IN_FORCE =
             PartnerWordings(
                 mapOf(
-                    "fonbnk" to wording("Fonbnk", version = "2026-12-31"),
+                    "fonbnk" to wording("Fonbnk", version = "fonbnk-2026-12-31"),
                     // Offered on a developer's machine only; it pays nobody and is told nothing over the network.
-                    "local" to wording("Test partner", version = "2026-12-31"),
+                    "local" to wording("Test partner", version = "local-2026-12-31"),
                 ),
             )
 

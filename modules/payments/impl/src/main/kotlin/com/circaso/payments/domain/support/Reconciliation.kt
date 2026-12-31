@@ -9,11 +9,11 @@ import java.time.Duration
 import java.time.Instant
 
 /**
- * What the daily comparison finds wrong with an order, as a code for staff. It only decides; it never moves an order:
+ * What the regular comparison finds wrong with an order, as a code for staff. It only decides; it never moves an order:
  * by then either the order is over or `payments.cash-outs` is still at it.
  */
 internal object Reconciliation {
-    /** An order somebody paid for is over within this, or a person looks at it every day until it is. */
+    /** An order somebody paid for is over within this, or a person hears of it. */
     val UNFINISHED_AFTER: Duration = Duration.ofHours(24)
 
     /** What can be told from our side alone. [payment] is the wallet's transfer the order was funded by. */

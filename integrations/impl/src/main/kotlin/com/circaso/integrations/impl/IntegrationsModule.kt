@@ -1,6 +1,7 @@
 package com.circaso.integrations.impl
 
 import com.circaso.infrastructure.api.Config
+import com.circaso.infrastructure.api.Environment
 import com.circaso.infrastructure.api.HttpClients
 import com.circaso.infrastructure.api.RedisScopes
 import com.circaso.infrastructure.api.Secrets
@@ -339,7 +340,7 @@ fun integrationsModule(config: Config, secrets: Secrets) =
             // Payments that confirm by themselves: on a developer's machine, and never in real money.
             fun localOn(network: Network) =
                 LocalTransfers(notifications = { getOrNull<CustodyNotifications>() })
-                    .takeIf { config.environment.isLocal && network == Network.TESTNET }
+                    .takeIf { isSetToLocal(config) && network == Network.TESTNET }
 
             fun logOn(network: Network) = LogCustody(fakeOn(network, true), localOn(network))
             pick(
@@ -443,13 +444,14 @@ fun integrationsModule(config: Config, secrets: Secrets) =
         }
         // Payment partners: companies that take a person's USDC and pay shillings out. Which are used, and in what order,
         // is a setting staff change, so every one is bound at once. Without its keys a partner is unavailable and the
-        // server starts all the same. `local` pays nobody, so it is offered on a developer's machine only.
+        // server starts all the same. `local` pays nobody, so it is offered on a developer's machine only, and only
+        // when that is said (isSetToLocal).
         single<PaymentPartners> {
             val koin = this
             OfferedPartners(
                 real = mapOf(FonbnkPartner.NAME to FonbnkPartner(fonbnkClient(secrets, get()))),
                 local =
-                    if (config.environment.isLocal) {
+                    if (isSetToLocal(config)) {
                         mapOf(LocalPaymentPartner.NAME to LocalPaymentPartner(contractOf = koin::usdcContract))
                     } else {
                         emptyMap()
@@ -798,6 +800,13 @@ private fun Scope.resendEmail(
         http = clients.named("resend") { baseUrl = email.string("base-url", "https://api.resend.com") },
     )
 }
+
+/**
+ * Whether `CIRCASO_ENV` itself says `local`. Unset it means local too, which is right for a log format and wrong for
+ * what makes money up: a server whose variable was forgotten must not call an order paid.
+ */
+private fun isSetToLocal(config: Config): Boolean =
+    config.environment.isLocal && config.string("circaso.env")?.let(Environment::parse) == Environment.LOCAL
 
 /**
  * The old `INTEGRATIONS_EMAIL_TEMPLATES_<NAME>` variables, as import-once seeds (decision 2026-11-22): the ops module
