@@ -52,9 +52,9 @@ private const val ASKS =
         "reset hands it to whoever verifies next. Nothing is reset until the answered approval is confirmed. `path` " +
         "says by whom: `SECOND_ADMIN`, another ADMIN, within 24 hours; `WAIT`, yourself, there being no other, from " +
         "`confirmableFrom` (48 hours from now) until `expiresAt`. `updatedAt` is the verification's own, sent back " +
-        "exactly as it was read: when it moves before the confirmation, nothing is reset. Only ADMINs who have been " +
-        "staff for at least 7 days ask, confirm or count as the other one, and one whose access changed within the " +
-        "last 7 days still counts (`$ADMINS_CHANGED`). Audited."
+        "exactly as it was read: when it moves before the confirmation, nothing is reset. Only ADMINs who joined, " +
+        "and whose role or access last changed, at least 7 days ago ask or confirm; while a colleague changed more " +
+        "recently and there is no other, nobody can (`$ADMINS_CHANGED`). Audited."
 
 /**
  * Decisions that take two ADMINs, or a wait where there is only one (2027-01-01): the routes that ask for one, and the
@@ -172,7 +172,8 @@ private fun Route.confirming(approvals: ApprovalService, clock: Clock) {
         notes =
             "${roles("ADMIN")} By another ADMIN than the one who asked; by the same one only when there is no other, " +
                 "from `confirmableFrom`. Decided again now, with the staff list locked: `canConfirm` says whether " +
-                "you may. Look at the account in Didit yourself first. Read `state` in the answer. `APPLIED`: done. " +
+                "you may, `cannotConfirmReason` why not. Look at the account in Didit yourself first. Read `state` " +
+                "in the answer. `APPLIED`: done. " +
                 "`FAILED`: nothing was done, `errorCode` says why (`ramp.verification_changed`: it moved since the " +
                 "request; ask again if it is still wanted). `CONFIRMED`: agreed but not known to be done; call " +
                 "`apply`. Audited, as is the reset.",

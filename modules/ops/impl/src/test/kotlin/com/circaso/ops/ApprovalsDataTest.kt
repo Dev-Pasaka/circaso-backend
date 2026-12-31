@@ -192,13 +192,15 @@ class ApprovalsDataTest {
         }
 
     @Test
-    fun `the table itself lets one person confirm only after a wait they were given`() =
+    fun `the table itself lets nobody confirm before the wait is over, and one person after it`() =
         runBlocking<Unit> {
             val asks = admin("a@circaso.com")
             val from = now.plusSeconds(60)
-            val asked = request(asks).copy(selfConfirmableFrom = from).also { open(it) }
+            val asked = request(asks).copy(waitsUntil = from).also { open(it) }
             val early = asks.step(from.minusMillis(1))
             assertTrue(runCatching { approvals.confirm(asked.id, early, until) { _, _ -> null } }.isFailure)
+            val other = admin("b@circaso.com").step(from.minusMillis(1))
+            assertTrue(runCatching { approvals.confirm(asked.id, other, until) { _, _ -> null } }.isFailure)
             assertEquals(ApprovalState.OPEN, approvals.find(asked.id)?.state)
             assertIs<Resource.Success<Approval>>(approvals.confirm(asked.id, asks.step(from), until) { _, _ -> null })
         }

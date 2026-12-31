@@ -1,5 +1,6 @@
 -- Two ADMINs for one decision (2027-01-01): one asks, another one confirms, and only then the action is done. Where
--- there is only one ADMIN, they may confirm their own request after a wait (self_confirmable_from). A request is about one reading of its target (target_version), so nobody confirms something that changed since.
+-- there is only one ADMIN, they may confirm their own request after a wait (waits_until). A request is about
+-- one reading of its target (target_version), so nobody confirms something that changed since.
 -- Never edit this script once applied; a change is a new script.
 
 CREATE TABLE ops.approvals (
@@ -13,7 +14,7 @@ CREATE TABLE ops.approvals (
     requested_by       uuid        NOT NULL,            -- a staff id (a bootstrap admin has no row in ops.staff)
     requested_by_email text        NOT NULL,            -- as it was at the time
     requested_at       timestamptz NOT NULL,
-    self_confirmable_from timestamptz,                  -- from when the requester may confirm; NULL: another ADMIN must
+    waits_until        timestamptz,                     -- nobody confirms before it, and then its requester may too
     expires_at         timestamptz NOT NULL,            -- to confirm, and once confirmed, to finish applying it
     state              text        NOT NULL CHECK (state IN
         ('OPEN', 'CONFIRMED', 'APPLIED', 'FAILED', 'REFUSED', 'WITHDRAWN', 'EXPIRED')),
@@ -25,10 +26,10 @@ CREATE TABLE ops.approvals (
     error_code         text,                            -- why a confirmed request couldn't be applied, or not yet
     CHECK (state <> 'APPLIED' OR applied_at IS NOT NULL),
     CHECK (state IN ('OPEN', 'EXPIRED') OR decided_by IS NOT NULL),
-    -- Two people, or one who was allowed to wait and did, whatever the code does.
+    -- Two people, or a wait that is over, whatever the code does.
     CHECK (state NOT IN ('CONFIRMED', 'APPLIED', 'FAILED')
-        OR (decided_by <> requested_by AND decided_by_email <> requested_by_email)
-        OR (self_confirmable_from IS NOT NULL AND decided_at >= self_confirmable_from))
+        OR (waits_until IS NULL AND decided_by <> requested_by AND decided_by_email <> requested_by_email)
+        OR (waits_until IS NOT NULL AND decided_at >= waits_until))
 );
 -- One request at a time for one action on one target; settles two admins asking at once.
 CREATE UNIQUE INDEX approvals_pending_key ON ops.approvals (action, target_id, environment)

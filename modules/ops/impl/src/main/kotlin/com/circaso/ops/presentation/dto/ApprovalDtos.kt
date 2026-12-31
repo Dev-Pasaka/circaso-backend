@@ -18,8 +18,8 @@ data class RampVerificationResetApprovalRequest(
  * `state`: `OPEN` | `CONFIRMED` (agreed, not known to be done: apply it again) | `APPLIED` | `FAILED` (`errorCode` says
  * why) | `REFUSED` | `WITHDRAWN` | `EXPIRED`. `targetUpdatedAt` is the reading the decision is about. `decidedBy` is
  * who confirmed, refused or withdrew it. `isMine`: the caller asked for it. `path`: `SECOND_ADMIN` (another ADMIN
- * confirms, at once) | `WAIT` (there is no other, so whoever asked confirms, from `confirmableFrom`). `canConfirm`:
- * `confirm` would accept the caller now.
+ * confirms) | `WAIT` (there is no other, so whoever asked does); nobody before `confirmableFrom`. `canConfirm`:
+ * `confirm` would accept the caller now; `cannotConfirmReason`: the error it would answer instead.
  */
 @Serializable
 data class ApprovalDto(
@@ -35,6 +35,7 @@ data class ApprovalDto(
     val expiresAt: String,
     val isMine: Boolean,
     val canConfirm: Boolean,
+    val cannotConfirmReason: String?,
     val reason: String,
     val requestedBy: String,
     val requestedAt: String,

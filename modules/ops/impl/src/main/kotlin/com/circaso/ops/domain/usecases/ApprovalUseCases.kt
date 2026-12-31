@@ -79,7 +79,7 @@ class RequestApproval(
                 }
             }
         return opened.map { approval ->
-            if (approval.selfConfirmableFrom != null) alerts.waitsForItsRequester(approval)
+            if (approval.waitsUntil != null) alerts.waitsForItsRequester(approval)
             rules.views(listOf(approval), actor).single()
         }
     }
@@ -92,12 +92,12 @@ class RequestApproval(
         staff: List<Staff>,
         now: Instant,
     ): Resource<Approval> =
-        rules.selfConfirmableFrom(actor, staff, now).map { from ->
+        rules.waitsUntil(actor, staff, now).map { from ->
             Approval(
                 id = id,
                 subject = subject,
                 requested = ApprovalStep(actor.staffId, actor.email, now, why),
-                selfConfirmableFrom = from,
+                waitsUntil = from,
                 expiresAt = rules.expiry(subject.action.validity, now, from),
                 state = ApprovalState.OPEN,
                 decided = null,
@@ -107,10 +107,10 @@ class RequestApproval(
         }
 
     private fun Approval.path(): String =
-        if (selfConfirmableFrom == null) {
+        if (waitsUntil == null) {
             ApprovalPath.SECOND_ADMIN.name
         } else {
-            "${ApprovalPath.WAIT.name} until $selfConfirmableFrom"
+            "${ApprovalPath.WAIT.name} until $waitsUntil"
         }
 }
 

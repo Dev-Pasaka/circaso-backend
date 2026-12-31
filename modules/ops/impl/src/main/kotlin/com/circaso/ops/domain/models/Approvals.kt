@@ -1,5 +1,6 @@
 package com.circaso.ops.domain.models
 
+import com.circaso.shared.DomainError
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -63,8 +64,11 @@ data class Approval(
     val id: UUID,
     val subject: ApprovalSubject,
     val requested: ApprovalStep,
-    /** From when whoever asked may confirm it themselves, there being no other ADMIN; null: another one must. */
-    val selfConfirmableFrom: Instant?,
+    /**
+     * Asked for by the only ADMIN there was: nobody confirms it before this, and then they may themselves, unless
+     * there is another by then. It never moves, because it was announced. Null: another ADMIN confirms, at once.
+     */
+    val waitsUntil: Instant?,
     /** Until when it can be confirmed, and once confirmed, applied. */
     val expiresAt: Instant,
     val state: ApprovalState,
@@ -83,7 +87,7 @@ data class Approval(
     fun isRequestedBy(actor: Actor): Boolean = requested.staffId == actor.staffId || requested.email == actor.email
 }
 
-/** Who confirms a request: another ADMIN, at once, or the one who asked, after a wait, there being no other. */
+/** Who confirms a request: another ADMIN, or the one who asked, there being no other. */
 enum class ApprovalPath { SECOND_ADMIN, WAIT }
 
 /** An approval as one staff member sees it now. */
@@ -92,8 +96,8 @@ data class ApprovalView(
     val path: ApprovalPath,
     val confirmableFrom: Instant,
     val isMine: Boolean,
-    /** Whether the viewer's confirmation would be accepted at this moment. */
-    val canConfirm: Boolean,
+    /** Why the viewer's confirmation would be refused at this moment, as the code it would answer; null: accepted. */
+    val objection: DomainError?,
 )
 
 data class ApprovalPage(val items: List<ApprovalView>, val nextCursor: String?)

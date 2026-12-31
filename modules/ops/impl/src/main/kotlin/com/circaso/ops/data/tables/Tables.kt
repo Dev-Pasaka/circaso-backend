@@ -69,7 +69,7 @@ object ApprovalsTable : Table("ops.approvals") {
     val requestedBy = javaUUID("requested_by")
     val requestedByEmail = text("requested_by_email")
     val requestedAt = timestamp("requested_at")
-    val selfConfirmableFrom = timestamp("self_confirmable_from").nullable()
+    val waitsUntil = timestamp("waits_until").nullable()
     val expiresAt = timestamp("expires_at")
     val state = text("state")
     val decidedBy = javaUUID("decided_by").nullable()

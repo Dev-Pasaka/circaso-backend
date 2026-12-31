@@ -70,7 +70,7 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
                 it[requestedBy] = approval.requested.staffId
                 it[requestedByEmail] = approval.requested.email
                 it[requestedAt] = approval.requested.at
-                it[selfConfirmableFrom] = approval.selfConfirmableFrom
+                it[waitsUntil] = approval.waitsUntil
                 it[expiresAt] = approval.expiresAt
                 it[state] = approval.state.name
             }
@@ -221,7 +221,7 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
                     at = this[ApprovalsTable.requestedAt],
                     reason = this[ApprovalsTable.reason],
                 ),
-            selfConfirmableFrom = this[ApprovalsTable.selfConfirmableFrom],
+            waitsUntil = this[ApprovalsTable.waitsUntil],
             expiresAt = this[ApprovalsTable.expiresAt],
             state = ApprovalState.valueOf(this[ApprovalsTable.state]),
             decided = decided(),
@@ -254,7 +254,7 @@ class LoggedApprovalAlerts : ApprovalAlerts {
             "approval waits for its own requester, there is no other admin: approval={} action={} confirmableFrom={}",
             approval.id,
             approval.subject.action.wire,
-            approval.selfConfirmableFrom,
+            approval.waitsUntil,
         )
     }
 

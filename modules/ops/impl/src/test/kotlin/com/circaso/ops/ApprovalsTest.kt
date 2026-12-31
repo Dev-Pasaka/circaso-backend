@@ -193,7 +193,7 @@ class ApprovalsTest {
         rows[row.id] =
             row.copy(
                 requested = row.requested.copy(at = row.requested.at.minus(by)),
-                selfConfirmableFrom = row.selfConfirmableFrom?.minus(by),
+                waitsUntil = row.waitsUntil?.minus(by),
                 expiresAt = row.expiresAt.minus(by),
             )
     }
@@ -206,11 +206,11 @@ class ApprovalsTest {
             assertEquals("OPEN", asked.state())
             assertTrue("\"path\":\"WAIT\"" in asked.bodyAsText() && "\"canConfirm\":false" in asked.bodyAsText())
             val row = rows.values.single()
-            assertEquals(Duration.ofHours(48), Duration.between(row.requested.at, row.selfConfirmableFrom))
+            assertEquals(Duration.ofHours(48), Duration.between(row.requested.at, row.waitsUntil))
             assertEquals(Duration.ofHours(72), Duration.between(row.requested.at, row.expiresAt))
-            assertTrue("\"confirmableFrom\":\"${row.selfConfirmableFrom}\"" in asked.bodyAsText())
+            assertTrue("\"confirmableFrom\":\"${row.waitsUntil}\"" in asked.bodyAsText())
             assertEquals(listOf(row.id), harness.waiting.toList(), "the people on call are told")
-            assertTrue("WAIT until ${row.selfConfirmableFrom}" in lines("approval.request").single().detail.orEmpty())
+            assertTrue("WAIT until ${row.waitsUntil}" in lines("approval.request").single().detail.orEmpty())
 
             post("/approvals/${row.id}/confirm", asks).refusedWith("ops.approval_too_early")
             waited(Duration.ofHours(48).minusMinutes(1))
@@ -234,28 +234,94 @@ class ApprovalsTest {
             assertTrue(user in ramp.verifications.keys)
         }
 
+    /** [this] as somebody who joined and was last changed that many days ago. */
+    private fun Staff.lately(joined: Long, changed: Long = joined): Staff {
+        val now = Instant.now()
+        return copy(createdAt = now.minus(Duration.ofDays(joined)), updatedAt = now.minus(Duration.ofDays(changed)))
+            .also { harness.staff.rows[id] = it }
+    }
+
     @Test
-    fun `an admin who becomes eligible during the wait must confirm, and may at once`() =
+    fun `an admin who becomes eligible during the wait must confirm, but not before the time that was said`() =
         alone { user ->
             val nearly = member("new@circaso.com", days = 6)
             val asked = request(user)
             assertTrue("\"path\":\"WAIT\"" in asked.bodyAsText(), "too new to count")
             val id = rows.keys.single()
-            waited(Duration.ofHours(50))
-            val since = Instant.now().minus(Duration.ofDays(8))
-            harness.staff.rows[nearly.id] = nearly.copy(createdAt = since, updatedAt = since)
+            val expiresAt = rows.getValue(id).expiresAt
+            nearly.lately(joined = 8)
 
+            val early = list(nearly).bodyAsText()
+            assertTrue("\"path\":\"SECOND_ADMIN\"" in early, early)
+            assertTrue("\"confirmableFrom\":\"${rows.getValue(id).waitsUntil}\"" in early, early)
+            assertTrue("\"expiresAt\":\"$expiresAt\"" in early, "neither time moves")
+            assertTrue("\"cannotConfirmReason\":\"ops.approval_too_early\"" in early, early)
+            post("/approvals/$id/confirm", nearly).refusedWith("ops.approval_too_early")
+
+            waited(Duration.ofHours(50))
             post("/approvals/$id/confirm", asks).refusedWith("ops.approval_other_admin_required")
-            val seen = list(nearly).bodyAsText()
-            assertTrue("\"path\":\"SECOND_ADMIN\"" in seen && "\"canConfirm\":true" in seen, seen)
-            val removed =
-                harness.staff.rows
-                    .getValue(nearly.id)
-                    .copy(active = false, updatedAt = Instant.now())
-            harness.staff.rows[nearly.id] = removed
-            post("/approvals/$id/confirm", asks).refusedWith("ops.admins_changed_recently")
-            harness.staff.rows[nearly.id] = removed.copy(active = true)
+            assertTrue("\"canConfirm\":true,\"cannotConfirmReason\":null" in list(nearly).bodyAsText())
             assertEquals("APPLIED", post("/approvals/$id/confirm", nearly).state())
+        }
+
+    @Test
+    fun `an admin removed during the wait still counts for seven days, and the list says why nobody can confirm`() =
+        alone { user ->
+            val other = member("new@circaso.com", days = 6)
+            request(user)
+            val id = rows.keys.single()
+            waited(Duration.ofHours(50))
+            other.copy(active = false).lately(joined = 30, changed = 0)
+            post("/approvals/$id/confirm", asks).refusedWith("ops.admins_changed_recently")
+            val seen = list(asks).bodyAsText()
+            assertTrue("\"path\":\"WAIT\"" in seen, "there is no other admin to wait for: $seen")
+            assertTrue("\"cannotConfirmReason\":\"ops.admins_changed_recently\"" in seen, seen)
+        }
+
+    @Test
+    fun `somebody made an admin, or switched on again, today confirms nothing and blocks a new request`() =
+        alone { user ->
+            val colleague = member("colleague@circaso.com", StaffRole.SUPPORT, days = 300)
+            val before =
+                listOf("promoted" to colleague, "switched on again" to colleague.copy(role = StaffRole.ADMIN))
+            for ((what, was) in before) {
+                val now = was.copy(role = StaffRole.ADMIN, active = true).lately(joined = 300, changed = 0)
+                request(user).refusedWith("ops.admins_changed_recently")
+                request(user, by = now).refusedWith("ops.approver_not_eligible")
+                assertTrue(rows.isEmpty(), what)
+
+                was.copy(active = what == "promoted").lately(joined = 300)
+                request(user)
+                val id = rows.keys.single()
+                waited(Duration.ofHours(50))
+                now.lately(joined = 300, changed = 6)
+                post("/approvals/$id/confirm", now).refusedWith("ops.approver_not_eligible")
+                post("/approvals/$id/confirm", asks).refusedWith("ops.admins_changed_recently")
+                now.lately(joined = 300, changed = 7)
+                post("/approvals/$id/confirm", asks).refusedWith("ops.approval_other_admin_required")
+                rows.clear()
+            }
+            assertTrue(ramp.resets.isEmpty())
+        }
+
+    @Test
+    fun `whoever can't confirm is told why`() =
+        scenario { user ->
+            val new = member("new@circaso.com", days = 1)
+            request(user)
+
+            suspend fun reasonFor(who: Staff, query: String = ""): String? =
+                Regex("\"cannotConfirmReason\":(null|\"([a-z._]+)\")")
+                    .find(list(who, query).bodyAsText())!!
+                    .groupValues[2]
+                    .ifEmpty { null }
+            assertEquals("ops.approval_other_admin_required", reasonFor(asks))
+            assertEquals("ops.approver_not_eligible", reasonFor(new))
+            assertEquals(null, reasonFor(confirms))
+            asks.copy(active = false).lately(joined = 30, changed = 0)
+            assertEquals("ops.approval_requester_gone", reasonFor(confirms))
+            post("/approvals/${rows.keys.single()}/refuse", confirms)
+            assertEquals("ops.approval_closed", reasonFor(confirms, "?state=ALL"))
         }
 
     @Test

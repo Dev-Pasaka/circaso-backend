@@ -145,10 +145,10 @@ sealed class OpsError(override val code: String, override val message: String, o
         ErrorKind.CONFLICT,
     )
 
-    /** The only ADMIN confirms their own request, but not before its wait is over. */
+    /** Asked for by the only ADMIN: nobody confirms it before the time that was announced. */
     data object ApprovalTooEarly : OpsError(
         "ops.approval_too_early",
-        "You can confirm your own request only after the wait. It says from when.",
+        "This request can't be confirmed yet. It says from when.",
         ErrorKind.CONFLICT,
     )
 
