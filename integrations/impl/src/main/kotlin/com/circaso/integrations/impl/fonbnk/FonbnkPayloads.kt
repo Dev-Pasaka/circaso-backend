@@ -94,7 +94,11 @@ internal data class ChannelReply(
 )
 
 @Serializable
-internal data class CurrencyDetails(val contractAddress: String? = null, val countryIsoCode: String? = null)
+internal data class CurrencyDetails(
+    val currencyCode: String? = null,
+    val contractAddress: String? = null,
+    val countryIsoCode: String? = null,
+)
 
 /**
  * The same currencies, read once more for `carriers` alone. The docs don't show an entry's shape, so it is read apart:
@@ -143,6 +147,7 @@ internal data class QuoteReply(
 @Serializable
 internal data class QuoteLeg(
     val currencyCode: String? = null,
+    val currencyDetails: CurrencyDetails? = null,
     val transferType: String? = null,
     val cashout: Cashout? = null,
     val fieldsToCreateOrder: List<AskedField> = emptyList(),
@@ -203,6 +208,7 @@ internal data class OrderReply(
 @Serializable
 internal data class OrderLeg(
     val currencyCode: String? = null,
+    val currencyDetails: CurrencyDetails? = null,
     val cashout: Cashout? = null,
     val transferInstructions: TransferInstructions? = null,
     val transaction: LegTransaction? = null,

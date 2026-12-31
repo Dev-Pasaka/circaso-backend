@@ -121,6 +121,37 @@ class FonbnkOrdersTest {
         }
 
     @Test
+    fun `a payee who isn't a Kenyan mobile is not sent, and both kinds of Kenyan mobile are`() =
+        runTest {
+            val clients = FakeHttpClients { json(samples.created()) }
+            val partner = samples.partner(clients)
+            for (phone in listOf("+256700000001", "+25470000001", "+2547000000012", "+254200000001", "+14155550100")) {
+                assertEquals(PartnerReply.NotSent, partner.createOrder(main, samples.newOrder(phone = phone)), phone)
+            }
+            assertTrue(clients.requests.isEmpty())
+            for (phone in listOf("+254700000001", "+254110000001")) {
+                assertIs<PartnerReply.Accepted<PartnerOrder>>(
+                    partner.createOrder(main, samples.newOrder(phone = phone)),
+                )
+            }
+        }
+
+    @Test
+    fun `an order made in another coin than the quote's is unknown, and must be read back`() =
+        runTest {
+            fun details(contract: String) = """"currencyDetails":{"contractAddress":"$contract"},"""
+            val ours = samples.created(samples.order(coin = details(samples.CONTRACT)))
+            val other = samples.created(samples.order(coin = details(samples.WALLET)))
+            assertIs<PartnerReply.Accepted<PartnerOrder>>(
+                samples.partner { json(ours) }.createOrder(main, samples.newOrder()),
+            )
+            assertEquals(
+                PartnerReply.Unknown,
+                samples.partner { json(other) }.createOrder(main, samples.newOrder()),
+            )
+        }
+
+    @Test
     fun `confirm and cancel name the order, and answer what it has become`() =
         runTest {
             val clients = FakeHttpClients { json(samples.order(status = "deposit_validating")) }

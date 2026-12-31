@@ -47,6 +47,8 @@ internal sealed interface FonbnkAnswer {
  * POST answered `429` or `503`, and a create sent twice is two orders. [orders] carries only the three calls that move
  * an order, so failing reads never open the circuit in front of a confirm.
  *
+ * Nor does either follow a redirect, which would hand our signature to another host.
+ *
  * An exception stops here. Its message can hold the URL and so whatever is in the query, which is why only its class is
  * logged and nothing of it is handed on.
  */
@@ -169,6 +171,7 @@ internal class FonbnkClient(
                 baseUrl = BASE_URL
                 requestTimeout = REQUEST_TIMEOUT
                 maxAttempts = 1
+                followRedirects = false
             }
             return FonbnkClient(
                 reads = clients.named(READS, once),

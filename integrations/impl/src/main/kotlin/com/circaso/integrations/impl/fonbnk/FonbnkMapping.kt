@@ -14,6 +14,7 @@ import com.circaso.integrations.api.PayoutRoute
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
+import com.circaso.shared.PhoneNumber
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -36,8 +37,14 @@ internal object Rail {
     const val MPESA = "ke_safaricom"
     const val BLOCKCHAIN = "BASE"
 
+    /** A Kenyan mobile number: `+254` and nine digits that start with 7 or 1. */
+    private val KENYAN_MOBILE = Regex("\\+254[17][0-9]{8}")
+
     /** Whether [route] is this one. Its coin's contract is for the caller to check against ours. */
     fun serves(route: PayoutRoute): Boolean = route == route(route.tokenAddress)
+
+    /** Whether [phone] can be paid on this route. A typo that is another country's number is caught before it is paid. */
+    fun reaches(phone: PhoneNumber): Boolean = phone.e164.matches(KENYAN_MOBILE)
 
     fun route(tokenAddress: String): PayoutRoute =
         PayoutRoute(
@@ -247,8 +254,8 @@ internal fun unknownFieldOf(reply: QuoteReply): String? =
  * rate of our own making.
  */
 internal fun quoteOf(reply: QuoteReply): PartnerQuote? {
-    val pay = payOf(reply.deposit?.currencyCode, reply.deposit?.cashout) ?: return null
-    val receive = receiveOf(reply.payout?.currencyCode, reply.payout?.cashout) ?: return null
+    val pay = payOf(reply.deposit?.cashout) ?: return null
+    val receive = receiveOf(reply.payout?.cashout) ?: return null
     val needs = askedFields(reply).mapNotNull { KNOWN_FIELDS[it.fieldName] }.toSet()
     // A payout to a phone that asks for no phone is an answer we have misread.
     if (reply.quoteId.isBlank() || PartnerNeed.PAYEE_PHONE !in needs) return null
@@ -274,45 +281,88 @@ private val KNOWN_FIELDS =
         "blockchainWalletAddress" to PartnerNeed.REFUND_ADDRESS,
     )
 
-private fun payOf(currencyCode: String?, cashout: Cashout?): Money? {
-    if (currencyCode != null && currencyCode != Rail.USDC) return null
-    return cashout?.amountBeforeFees?.takeIf { it.signum() > 0 }?.let(::usdcOrNull)
+private fun payOf(cashout: Cashout?): Money? =
+    cashout?.amountBeforeFees?.takeIf { it.signum() > 0 }?.let { usdcOrNull(it) }
+
+private fun receiveOf(cashout: Cashout?): FiatAmount? =
+    cashout?.amountAfterFees?.takeIf { it.signum() > 0 }?.let { shillingsOrNull(it) }
+
+// ---- Which money ---------------------------------------------------------------------------------------------------
+
+/** What an answer says its figures are in, set beside what they must be in. */
+internal enum class CurrencyCheck {
+    MATCHES,
+
+    /** It names other money than ours: none of its figures mean what we would take them for. */
+    DIFFERS,
+
+    /** It names none that we could compare. */
+    UNNAMED,
 }
 
-private fun receiveOf(currencyCode: String?, cashout: Cashout?): FiatAmount? {
-    if (currencyCode != null && currencyCode != Rail.SHILLINGS) return null
-    return cashout?.amountAfterFees?.takeIf { it.signum() > 0 }?.let { shillingsOrNull(it) }
+/** [tokenAddress] is the coin's contract, or null where the caller has none to compare with (an order read later). */
+internal fun checkCurrencies(reply: QuoteReply, tokenAddress: String): CurrencyCheck =
+    checkCurrencies(
+        deposit = checkCoin(reply.deposit?.currencyCode, reply.deposit?.currencyDetails, tokenAddress),
+        payout = checkCodes(Rail.SHILLINGS, reply.payout?.currencyCode, reply.payout?.currencyDetails),
+    )
+
+internal fun checkCurrencies(order: OrderReply, tokenAddress: String?): CurrencyCheck =
+    checkCurrencies(
+        deposit = checkCoin(order.deposit?.currencyCode, order.deposit?.currencyDetails, tokenAddress),
+        payout = checkCodes(Rail.SHILLINGS, order.payout?.currencyCode, order.payout?.currencyDetails),
+    )
+
+/** The coin is what must be named; the shillings only mustn't be something else. */
+private fun checkCurrencies(deposit: CurrencyCheck, payout: CurrencyCheck): CurrencyCheck =
+    if (payout == CurrencyCheck.DIFFERS) payout else deposit
+
+private fun checkCoin(
+    code: String?,
+    details: CurrencyDetails?,
+    tokenAddress: String?,
+): CurrencyCheck {
+    val codes = checkCodes(Rail.USDC, code, details)
+    val contract = details?.contractAddress?.trim()?.takeIf { it.isNotEmpty() }
+    if (contract == null || tokenAddress == null || codes == CurrencyCheck.DIFFERS) return codes
+    return if (contract.equals(tokenAddress, ignoreCase = true)) CurrencyCheck.MATCHES else CurrencyCheck.DIFFERS
+}
+
+private fun checkCodes(
+    ours: String,
+    code: String?,
+    details: CurrencyDetails?,
+): CurrencyCheck {
+    val named = listOfNotNull(code, details?.currencyCode).filter { it.isNotBlank() }
+    return when {
+        named.isEmpty() -> CurrencyCheck.UNNAMED
+        named.all { it == ours } -> CurrencyCheck.MATCHES
+        else -> CurrencyCheck.DIFFERS
+    }
 }
 
 // ---- Orders --------------------------------------------------------------------------------------------------------
 
-/** What a create answers. Without a word on whether the quote was used it can't be trusted, so it isn't read. */
-internal fun createdOrderOf(text: String): PartnerOrder? {
-    val reply = readOrNull(CreateOrderReply.serializer(), text) ?: return null
-    return orderOf(reply.order ?: return null, isQuoteHonoured = reply.quoteUsed ?: return null, receiptOf(text))
-}
+/** An order as every call but the create answers it, on its own or inside `order`: the docs show the first only. */
+internal fun orderReplyOf(text: String): OrderReply? =
+    readOrNull(OrderEnvelope.serializer(), text)?.order ?: readOrNull(OrderReply.serializer(), text)
 
-/** An order as every other call answers it, on its own or inside `order`: the docs show the first only. */
-internal fun orderOf(text: String): PartnerOrder? {
-    val order =
-        readOrNull(OrderEnvelope.serializer(), text)?.order
-            ?: readOrNull(OrderReply.serializer(), text)
-            ?: return null
-    return orderOf(order, isQuoteHonoured = null, receiptOf(text))
-}
-
-private fun orderOf(
+/**
+ * UNKNOWN until a live read: whether an order that ended (a refund, say) still carries the amounts it was made with. If
+ * Fonbnk zeroes or drops them, that order can't be read here, and is `Unavailable` rather than an order of nothing.
+ */
+internal fun orderOf(
     order: OrderReply,
     isQuoteHonoured: Boolean?,
     receipt: String?,
 ): PartnerOrder? {
     if (order.id.isBlank() || order.status.isBlank()) return null
     val instructions = order.deposit?.transferInstructions?.takeIf { it.type == MANUAL_TRANSFER }
-    val address = instructions?.detail("recipientWalletAddress")
+    val address = instructions?.detail("recipientWalletAddress")?.takeIf { it.matches(EVM_ADDRESS) }
     // An address without an exact amount beside it is an invitation to send the wrong one.
     val depositAmount =
         address?.let {
-            instructions.detail("amountToSend")?.let(::exactDecimalOrNull)?.let(::usdcOrNull) ?: return null
+            instructions.detail("amountToSend")?.let(::exactDecimalOrNull)?.let { usdcOrNull(it) } ?: return null
         }
     return PartnerOrder(
         partnerOrderId = order.id,
@@ -320,8 +370,8 @@ private fun orderOf(
         status = statusOf(order.status),
         rawStatus = order.status.take(MAX_STATUS),
         isQuoteHonoured = isQuoteHonoured,
-        pay = payOf(order.deposit?.currencyCode, order.deposit?.cashout) ?: return null,
-        receive = receiveOf(order.payout?.currencyCode, order.payout?.cashout) ?: return null,
+        pay = payOf(order.deposit?.cashout) ?: return null,
+        receive = receiveOf(order.payout?.cashout) ?: return null,
         depositAddress = address,
         depositAmount = depositAmount,
         expiresAt = instantOrNull(order.expiresAt),
@@ -350,7 +400,7 @@ private fun hashOf(leg: OrderLeg?): String? =
  * The payout's M-Pesa code, when that is what `paymentChannelAdditionalInfo` holds. The docs don't say what is in it,
  * so anything that isn't plainly a code (a phone number, a sentence, an object) is left out.
  */
-private fun receiptOf(text: String): String? {
+internal fun receiptOf(text: String): String? {
     val payout =
         readOrNull(ReceiptEnvelope.serializer(), text)?.order?.payout
             ?: readOrNull(ReceiptOrder.serializer(), text)?.payout
@@ -366,4 +416,5 @@ private fun receiptOf(text: String): String? {
 /** The deposit a person makes by sending USDC to an address: the only kind we can do. */
 internal const val MANUAL_TRANSFER = "manual"
 private const val MAX_STATUS = 64
+private val EVM_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
 private val MPESA_CODE = Regex("[A-Z0-9]{10}")

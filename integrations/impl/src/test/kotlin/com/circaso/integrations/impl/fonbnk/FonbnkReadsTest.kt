@@ -305,6 +305,83 @@ class FonbnkReadsTest {
         }
 
     @Test
+    fun `a quote names its coin by contract or by code, and whatever it names must be ours`() =
+        runTest {
+            val upper = samples.CONTRACT.uppercase().replace("0X", "0x")
+            val named =
+                listOf(
+                    """"currencyDetails":{"contractAddress":"$upper"},""",
+                    """"currencyCode":"BASE_USDC",""",
+                    """"currencyDetails":{"currencyCode":"BASE_USDC"},""",
+                )
+            for (coin in named) {
+                val quote = answering(samples.quote(coin = coin)).quote(main, samples.receive500)
+                assertEquals("quote-1", quote.value().partnerQuoteId, coin)
+            }
+            val other = "0x00000000000000000000000000000000000000ff"
+            val refused =
+                mapOf(
+                    "" to "UNNAMED",
+                    """"currencyDetails":{"network":"BASE"},""" to "UNNAMED",
+                    """"currencyCode":"BASE_USDC","currencyDetails":{"contractAddress":"$other"},""" to "DIFFERS",
+                    """"currencyCode":"BASE_USDT","currencyDetails":{"contractAddress":"$upper"},""" to "DIFFERS",
+                    """"currencyDetails":{"contractAddress":"$upper","currencyCode":"X"},""" to "DIFFERS",
+                )
+            for ((coin, why) in refused) {
+                val logs =
+                    samples.logsOf {
+                        answering(samples.quote(coin = coin)).quote(main, samples.receive500).unavailable()
+                    }
+                assertTrue("currencies=$why" in logs, logs)
+                assertFalse("4.012345" in logs || other in logs, logs)
+            }
+            val payout = samples.quote().replace("\"currencyCode\":\"KES\"", "\"currencyCode\":\"UGX\"")
+            answering(payout).quote(main, samples.receive500).unavailable()
+        }
+
+    @Test
+    fun `an order in other money isn't read, and one that names none is, with a warning`() =
+        runTest {
+            val others = listOf(""""currencyCode":"BASE_USDT",""", """"currencyDetails":{"currencyCode":"ETH"},""")
+            for (coin in others) {
+                answering(samples.order(coin = coin)).order(main, samples.ORDER_ID).unavailable()
+            }
+            for (coin in listOf("", """"currencyDetails":{"contractAddress":"${samples.CONTRACT}"},""")) {
+                val logs =
+                    samples.logsOf {
+                        val order = answering(samples.order(coin = coin)).order(main, samples.ORDER_ID).value()
+                        assertEquals(samples.DEPOSIT_ADDRESS, order.depositAddress)
+                    }
+                assertTrue("currencies=UNNAMED" in logs, logs)
+            }
+        }
+
+    @Test
+    fun `a deposit address that isn't one is absent, and so is its amount`() =
+        runTest {
+            for (address in listOf("0xdd", "base:${samples.DEPOSIT_ADDRESS}", samples.DEPOSIT_ADDRESS.drop(2))) {
+                val order = answering(samples.order(address = address)).order(main, samples.ORDER_ID).value()
+                assertNull(order.depositAddress, address)
+                assertNull(order.depositAmount, address)
+            }
+        }
+
+    @Test
+    fun `only Fonbnk's own kinds of word are logged`() {
+        val private = listOf(samples.WALLET, samples.EMAIL, "254700000001", "TAB1CD2EF3", "")
+        for (text in private) {
+            for (word in listOf(codeWord(text), statusWord(text), fieldWord(text), idWord(text))) {
+                assertEquals("unprintable", word, text)
+            }
+        }
+        assertEquals("ROUTE_NOT_AVAILABLE", codeWord("ROUTE_NOT_AVAILABLE"))
+        assertEquals("payout_pending", statusWord("payout_pending"))
+        assertEquals("bankCode", fieldWord("bankCode"))
+        assertEquals(samples.ORDER_ID, idWord(samples.ORDER_ID))
+        assertEquals("none", codeWord(null))
+    }
+
+    @Test
     fun `a route or an amount that isn't Fonbnk's is refused here, and nothing is sent`() =
         runTest {
             val clients = FakeHttpClients { json("{}") }

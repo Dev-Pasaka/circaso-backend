@@ -824,6 +824,7 @@ class IntegrationsModuleTest {
         assertEquals(listOf("fonbnk", "fonbnk-orders"), clients.names)
         for (config in clients.configs.values) {
             assertEquals(1, config.maxAttempts)
+            assertFalse(config.followRedirects)
             assertEquals(30, config.requestTimeout.seconds)
             assertEquals("https://api.fonbnk.com", config.baseUrl)
         }

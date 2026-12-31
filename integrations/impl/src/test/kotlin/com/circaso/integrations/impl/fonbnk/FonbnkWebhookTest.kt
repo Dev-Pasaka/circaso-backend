@@ -82,6 +82,41 @@ class FonbnkWebhookTest {
         assertNull(webhook.sentAt(emptyMap(), change()))
     }
 
+    /** What the gateway does with a delivery: skip an id it has seen, and keep an id once its delivery succeeded. */
+    private suspend fun deliver(
+        webhook: FonbnkWebhook,
+        seen: MutableSet<String>,
+        body: ByteArray,
+    ) {
+        val id = webhook.deliveryId(emptyMap(), body)
+        if (id in seen) return
+        if (webhook.translate(body) is Resource.Success && id != null) seen += id
+    }
+
+    @Test
+    fun `another event about the same order never stands in for its change, whichever comes first`() =
+        runTest {
+            val other = change().decodeToString().replace("order-status-change", "kyc").toByteArray()
+            assertNull(webhook(null).deliveryId(emptyMap(), other))
+            for (deliveries in listOf(listOf(other, change()), listOf(change(), other))) {
+                val bell = Bell()
+                val webhook = webhook(bell)
+                val seen = mutableSetOf<String>()
+                for (body in deliveries + deliveries) deliver(webhook, seen, body)
+                assertEquals(1, bell.rung.size, "the change rings, and its repeat doesn't")
+            }
+        }
+
+    @Test
+    fun `a listener's error is passed on without its cause`() =
+        runTest {
+            val error = IntegrationError.Unavailable("Fonbnk")
+            val bell = Bell { Resource.error(error, IllegalStateException("about someone@example.com")) }
+            val answer = assertIs<Resource.Error>(webhook(bell).translate(change()))
+            assertEquals(error, answer.error)
+            assertNull(answer.cause)
+        }
+
     @Test
     fun `an order's change rings with its ids and nothing else`() =
         runTest {
