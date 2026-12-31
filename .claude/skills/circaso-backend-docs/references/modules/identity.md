@@ -28,6 +28,13 @@ interface AccountDirectory {         // users (contact matching) and later modul
     suspend fun resolvePhones(phones: Set<PhoneNumber>): Map<PhoneNumber, UserId>
 }
 
+// The email of the Google/Apple sign-in, only for a payment partner the user agreed to (2026-12-31). Never log it, store
+// it or put it on an event. Null unless an ACTIVE PERSON with an email the provider verified (V12); the earliest linked
+// login that has one. An Apple relay address is handed out as it is.
+interface SignInEmails {
+    suspend fun of(userId: UserId): SignInEmail?            // toString hides the value
+}
+
 interface DeviceSignatures {         // device-bound actions; wallet transactions are signed with the Circle PIN instead
     suspend fun verify(userId: UserId, deviceId: DeviceId,
                        payload: ByteArray, signature: ByteArray): Resource<Unit>
@@ -272,6 +279,7 @@ After verifying the Google/Apple token, `SignInWithProvider` looks up the provid
 
 **Rules the use case enforces**
 
+- **Whether the email is verified** (`provider_links.email_verified`, V12, 2026-12-31) is written from the provider's `email_verified` when a login is linked and again on each later sign-in with it, only when the token's email is the stored one (whatever its case). Another email, or none (Apple can leave it out), changes nothing, and a sign-in never changes the stored email. Rows from before V12 are unverified until the next sign-in; a token refresh (I7) is not one. Only `SignInEmails` reads it: it never refuses a sign-in, and a failure to write it is logged and ignored.
 - A new provider login creates the account immediately as `PENDING_PHONE` and claims the provider subject through the unique index on `provider_links (provider, subject)` in the same transaction, so two taps on the button can't create two accounts.
 - `REVERIFY_PHONE` only accepts the account's own number; a different number returns `identity.phone_mismatch` and points to support recovery.
 - On sign-up, `VerifyPhoneCode` claims the number through the unique index on `accounts.phone`. A number already claimed by another account returns `identity.phone_taken`.
@@ -319,6 +327,7 @@ CREATE TABLE identity.provider_links (
     subject   text        NOT NULL,
     email     text,
     linked_at timestamptz NOT NULL,
+    -- V12 (2026-12-31): email_verified boolean NOT NULL DEFAULT false, what the provider last said of the email above
     PRIMARY KEY (user_id, provider)
 );
 CREATE UNIQUE INDEX provider_links_login_key ON identity.provider_links (provider, subject);

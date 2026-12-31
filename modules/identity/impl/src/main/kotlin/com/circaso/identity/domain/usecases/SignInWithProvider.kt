@@ -83,12 +83,15 @@ class SignInWithProvider(
 
     private suspend fun findOrCreate(command: SignInCommand, identity: SocialIdentity): Account {
         providers.ownerOf(command.provider, identity.subject)?.let { known ->
+            identity.email?.let { email ->
+                providers.recordEmailVerified(command.provider, identity.subject, email, identity.emailVerified)
+            }
             return checkNotNull(accounts.find(known)) { "A login is linked to an account that doesn't exist" }
         }
 
         val now = clock.instant()
         val account = Account(UserId.new(), null, AccountStatus.PENDING_PHONE, null, Verification.NONE, 1, now)
-        val link = ProviderLink(account.userId, command.provider, identity.subject, identity.email, now)
+        val link = ProviderLink.of(account.userId, identity, now)
         // Two taps race here: the unique login index lets one claim land; the other writes nothing and adopts it.
         val created =
             transactor.run("accounts.sign-up") {

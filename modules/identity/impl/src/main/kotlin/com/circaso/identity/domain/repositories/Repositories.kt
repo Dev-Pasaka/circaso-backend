@@ -79,6 +79,19 @@ interface ProviderRepository {
      */
     suspend fun claim(link: ProviderLink): Boolean
 
+    /**
+     * After a sign-in with a login that is already linked: records whether the provider verified [email], but only if
+     * it is the email stored for that login (whatever its case). A sign-in with another email says nothing about the
+     * stored one, so nothing changes. Best effort, outside any transaction: a failure is logged and never thrown,
+     * because this flag must not stop anyone from signing in, and the next sign-in records it again.
+     */
+    suspend fun recordEmailVerified(
+        provider: SocialProvider,
+        subject: String,
+        email: String,
+        verified: Boolean,
+    )
+
     suspend fun links(userId: UserId): List<ProviderLink>
 }
 

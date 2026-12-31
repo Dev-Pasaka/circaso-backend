@@ -93,6 +93,9 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 
 class FakeSocial : SocialSignIn {
+    /** What the provider says of the email in every token from now on. */
+    var emailVerified = true
+
     override suspend fun verify(
         provider: SocialProvider,
         idToken: String,
@@ -107,7 +110,7 @@ class FakeSocial : SocialSignIn {
                 parts.getOrNull(2)?.takeIf {
                     it.isNotBlank()
                 },
-                true,
+                emailVerified,
                 parts.getOrNull(3),
                 null,
             ),
@@ -223,6 +226,7 @@ class Harness(
     val bus = MemoryBus()
     val sms = RecordingSms()
     val email = RecordingEmail()
+    val social = FakeSocial()
     private val clock = Clock.systemUTC()
     private val config = IdentityConfig(attestation = attestation, reviewPhone = reviewPhone, reviewCode = reviewCode)
     private val secrets =
@@ -250,7 +254,7 @@ class Harness(
         SignInWithProvider(
             p.transactor,
             cache,
-            FakeSocial(),
+            social,
             p.accounts,
             p.providers,
             p.devices,
@@ -291,7 +295,7 @@ class Harness(
     val verifyToken = VerifyAccessToken(tokens, cache)
     val verifyTokenAlongside = VerifyAccessTokenAlongside(tokens, cache)
     val overview = GetSecurityOverview(p.accounts, p.providers, p.devices)
-    val link = LinkProvider(p.transactor, cache, FakeSocial(), p.accounts, p.providers, p.store, clock)
+    val link = LinkProvider(p.transactor, cache, social, p.accounts, p.providers, p.store, clock)
     val unlink = UnlinkProvider(p.transactor, p.accounts, p.providers, p.store)
     private val deletions =
         DeletionScheduler(p.transactor, p.accounts, p.sessions, guards, p.store, cache, bus, config, clock)
