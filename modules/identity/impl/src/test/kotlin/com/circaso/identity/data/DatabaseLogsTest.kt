@@ -8,10 +8,13 @@ import ch.qos.logback.classic.spi.IThrowableProxy
 import ch.qos.logback.core.read.ListAppender
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.domain.models.Account
+import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.repositories.Changes
+import com.circaso.identity.domain.usecases.GetSignInEmail
+import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.SharedError
@@ -22,6 +25,7 @@ import java.time.Instant
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -111,5 +115,28 @@ class DatabaseLogsTest {
             val digits = marker.removePrefix("+")
             val leaks = events.filter { digits in it.text() }
             assertTrue(leaks.isEmpty(), "the number reached the log: ${leaks.map { it.loggerName }}")
+        }
+
+    @Test
+    fun `handing out a sign-in email never logs it`() =
+        runBlocking<Unit> {
+            val pg = PostgresIdentity()
+            val email = "log-marker-7391@example.com"
+            val account = Account(UserId.new(), null, AccountStatus.ACTIVE, null, Verification.NONE, 1, Instant.now())
+            pg.transactor.run("test.sign-up") {
+                pg.accounts.create(account)
+                pg.providers.claim(
+                    ProviderLink(account.userId, SocialProvider.GOOGLE, "g-log", email, Instant.now()),
+                )
+            }
+
+            val answer = GetSignInEmail(pg.accounts, pg.providers)(account.userId)
+            root().info("handed out {}", answer)
+
+            assertEquals(email, (answer as Resource.Success).data?.value)
+            val events = captured.list.toList()
+            assertTrue(events.any { "SignInEmail(***)" in it.text() }, "the capture works and the value is hidden")
+            val leaks = events.filter { "log-marker-7391" in it.text() }
+            assertTrue(leaks.isEmpty(), "the email reached the log: ${leaks.map { it.loggerName }}")
         }
 }

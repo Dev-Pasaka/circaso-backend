@@ -28,6 +28,12 @@ interface AccountDirectory {         // users (contact matching) and later modul
     suspend fun resolvePhones(phones: Set<PhoneNumber>): Map<PhoneNumber, UserId>
 }
 
+// The email of the Google/Apple sign-in, only for a payment partner the user agreed to (2026-12-31). Never log it, store
+// it or put it on an event. Null unless an ACTIVE PERSON with an email; the earliest linked login that has one.
+interface SignInEmails {
+    suspend fun of(userId: UserId): SignInEmail?            // toString hides the value
+}
+
 interface DeviceSignatures {         // device-bound actions; wallet transactions are signed with the Circle PIN instead
     suspend fun verify(userId: UserId, deviceId: DeviceId,
                        payload: ByteArray, signature: ByteArray): Resource<Unit>
