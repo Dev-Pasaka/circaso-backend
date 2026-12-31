@@ -15,6 +15,7 @@ import com.circaso.gateway.realtime.SessionRevokedFrame
 import com.circaso.gateway.realtime.SocketHub
 import com.circaso.gateway.realtime.gatewayIdentitySubscription
 import com.circaso.identity.api.AccountRelinked
+import com.circaso.identity.api.DeviceRemoved
 import com.circaso.identity.api.DeviceReplaced
 import com.circaso.identity.api.Principal
 import com.circaso.identity.api.PushRegistration
@@ -988,32 +989,37 @@ class SocketHubTest {
 
     @Test
     fun `a replaced session's socket is closed on its own node without the frame that signs the person out`() =
+        endsSilently(
+            EventEnvelope.of(SessionReplaced(user, session), SessionReplaced.serializer()),
+            reason = "session replaced",
+        )
+
+    @Test
+    fun `a removed phone's socket is closed on its own node without the frame that signs the person out`() =
+        endsSilently(EventEnvelope.of(DeviceRemoved(user, session), DeviceRemoved.serializer()), "phone removed")
+
+    /** [event], handled on node two, closes the session's socket on node one with nothing sent; another stays open. */
+    private fun endsSilently(event: EventEnvelope, reason: String) =
         testApplication {
             val redis = MemoryRedis()
             val (nodeOne, nodeTwo) = twoNodes(redis)
             val client = createClient { install(ClientWebSockets) }
 
             client.webSocket("/one/ws") {
-                val replaced = this
+                val ended = this
                 authenticate("good")
                 client.webSocket("/two/ws") {
                     authenticate("later")
                     redis.awaitReady("fanout", 2, "conn:$user", "node-2")
 
-                    gatewayIdentitySubscription(nodeTwo)
-                        .handlers
-                        .getValue(SessionReplaced.TYPE)
-                        .handle(EventEnvelope.of(SessionReplaced(user, session), SessionReplaced.serializer()))
+                    gatewayIdentitySubscription(nodeTwo).handlers.getValue(event.type).handle(event)
 
                     // The next thing the old socket hears is its end: `session.revoked` would sign the person out.
-                    val ended = withTimeout(3000) { replaced.incoming.receiveCatching().getOrNull() }
-                    assertNull(ended, "no frame of any kind")
-                    assertEquals(
-                        CloseReason(CloseReason.Codes.VIOLATED_POLICY, "session replaced"),
-                        replaced.closeReason.await(),
-                    )
+                    val heard = withTimeout(3000) { ended.incoming.receiveCatching().getOrNull() }
+                    assertNull(heard, "no frame of any kind")
+                    assertEquals(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason), ended.closeReason.await())
                     assertTrue(nodeOne.deliver(user, frame(9)))
-                    assertEquals(9, nextFrame().seq, "the new session's socket stays open")
+                    assertEquals(9, nextFrame().seq, "the other session's socket stays open")
                 }
             }
         }

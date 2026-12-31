@@ -57,7 +57,6 @@ private const val AUTH_REQUIRED = "auth required"
 private const val INVALID_LAST = "invalid last"
 private const val UNAUTHORIZED = "unauthorized"
 private const val SESSION_REVOKED = "session revoked"
-private const val SESSION_REPLACED = "session replaced"
 
 /**
  * `rt:conn:{userId}` holds the node's id, followed by this when the phone said Circaso is in the background
@@ -85,6 +84,16 @@ enum class SocketPresence {
 /** The heartbeat, `{"type":"ping"}`, encoded once. */
 private val PING = CircasoJson.encodeToString(PingFrame.serializer(), PingFrame())
 
+/** Why a socket is closed with no `session.revoked` first; [reason] is what its phone reads in the close. */
+@Serializable
+enum class SilentClose(val reason: String) {
+    /** The same phone signed in again (I2, I6). */
+    SESSION_REPLACED("session replaced"),
+
+    /** The phone asked to be forgotten (I10). */
+    PHONE_REMOVED("phone removed"),
+}
+
 /** What a node publishes on `rt:node:{nodeId}` for the node that holds the user's socket, or on `rt:fanout` for all. */
 @Serializable
 internal sealed interface NodeMessage {
@@ -103,9 +112,9 @@ internal sealed interface NodeMessage {
     data class Revoke(val userId: UserId, val deviceId: DeviceId? = null, val sessionId: SessionId? = null) :
         NodeMessage
 
-    /** On `rt:fanout`: close the sockets of [sessionId], which a new session on the same phone took over. */
+    /** On `rt:fanout`: close the sockets of [sessionId], which its own phone ended, without a frame. */
     @Serializable
-    data class CloseReplaced(val userId: UserId, val sessionId: SessionId) : NodeMessage
+    data class CloseSilently(val userId: UserId, val sessionId: SessionId, val why: SilentClose) : NodeMessage
 }
 
 /**
@@ -204,7 +213,7 @@ class SocketHub(
             is NodeMessage.Frame -> sendLocal(message.userId, message.frame)
             is NodeMessage.Frames -> message.userIds.forEach { sendLocal(it, message.frame) }
             is NodeMessage.Revoke -> revokeLocal(message)
-            is NodeMessage.CloseReplaced -> closeReplacedLocal(message)
+            is NodeMessage.CloseSilently -> closeSilentlyLocal(message)
         }
     }
 
@@ -290,17 +299,22 @@ class SocketHub(
     }
 
     /**
-     * Closes the sockets of a session its own phone replaced by signing in again, on every node. Nothing is sent first:
-     * `session.revoked` makes the app sign the person out, and it may not have the answer with its new session yet. Its
-     * next connection needs the new token, since the old one is on the deny-list already.
+     * Closes the sockets of a session that its own phone ended, on every node, with nothing sent first:
+     * `session.revoked` makes the app sign the person out at once, while it may still wait for the answer with its new
+     * session, or be removing its key and the person's data. The session is on the deny-list already, so its token
+     * can't connect again.
      */
-    suspend fun closeReplaced(userId: UserId, sessionId: SessionId) {
-        val message = NodeMessage.CloseReplaced(userId, sessionId)
+    suspend fun closeSilently(
+        userId: UserId,
+        sessionId: SessionId,
+        why: SilentClose,
+    ) {
+        val message = NodeMessage.CloseSilently(userId, sessionId, why)
         redis.publish(FANOUT_CHANNEL, CircasoJson.encodeToString(NodeMessage.serializer(), message))
     }
 
-    private suspend fun closeReplacedLocal(message: NodeMessage.CloseReplaced) {
-        val reason = CloseReason(CloseReason.Codes.VIOLATED_POLICY, SESSION_REPLACED)
+    private suspend fun closeSilentlyLocal(message: NodeMessage.CloseSilently) {
+        val reason = CloseReason(CloseReason.Codes.VIOLATED_POLICY, message.why.reason)
         connections[message.userId]
             ?.filter { it.sessionId == message.sessionId }
             ?.forEach { runCatching { it.session.close(reason) } }

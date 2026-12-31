@@ -3,6 +3,7 @@ package com.circaso.gateway.realtime
 import com.circaso.identity.api.AccountRelinked
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.AccountStatusChanged
+import com.circaso.identity.api.DeviceRemoved
 import com.circaso.identity.api.DeviceReplaced
 import com.circaso.identity.api.SessionReplaced
 import com.circaso.identity.api.SignedOut
@@ -32,7 +33,12 @@ fun gatewayIdentitySubscription(hub: SocketHub) =
                 SessionReplaced.TYPE to
                     EventHandler {
                         val event = it.decode<SessionReplaced>()
-                        hub.closeReplaced(event.userId, event.sessionId)
+                        hub.closeSilently(event.userId, event.sessionId, SilentClose.SESSION_REPLACED)
+                    },
+                DeviceRemoved.TYPE to
+                    EventHandler {
+                        val event = it.decode<DeviceRemoved>()
+                        hub.closeSilently(event.userId, event.sessionId, SilentClose.PHONE_REMOVED)
                     },
                 AccountRelinked.TYPE to EventHandler { hub.revoke(it.decode<AccountRelinked>().userId) },
                 AccountStatusChanged.TYPE to
