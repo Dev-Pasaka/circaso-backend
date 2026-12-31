@@ -135,7 +135,7 @@ class RegisterDevice(
             transactor.run("devices.register") {
                 if (accounts.lock(userId)?.version != account.version) return@run null
                 val opened = sessions.open(activated, command.deviceId, previous)
-                val written = events + opened.replacedEvents(bus)
+                val written = events + opened.replaced.map { bus.envelope(it) }
                 store.write(
                     Changes(
                         accounts = listOf(activated),

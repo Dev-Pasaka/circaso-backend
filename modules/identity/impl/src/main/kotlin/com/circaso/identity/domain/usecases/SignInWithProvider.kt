@@ -31,6 +31,7 @@ import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.Scope
 import com.circaso.shared.UserId
+import com.circaso.shared.envelope
 import java.time.Clock
 
 /**
@@ -172,7 +173,7 @@ class SignInWithProvider(
                         ?.takeIf { it.status == AccountStatus.ACTIVE && it.activeDeviceId == command.device.deviceId }
                         ?: return@run null
                 val opened = sessions.open(current, command.device.deviceId, previous)
-                val replaced = opened.replacedEvents(bus)
+                val replaced = opened.replaced.map { bus.envelope(it) }
                 store.write(
                     Changes(
                         sessions = opened.ended + opened.issued.session,
