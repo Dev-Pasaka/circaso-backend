@@ -1259,6 +1259,7 @@ While the app is open, keep one WebSocket to `wss://<host>/v1/ws` (Ktor `WebSock
 | 1008 | `invalid last` | `last` isn't a list of `{ "module", "seq" }` with whole numbers of 0 or more, or names a module twice (`[{"module":"users","seq":"x"}]`, `[{"module":"users","seq":-1}]` and the old object form `{"users":5}` are refused). Send `[]` or valid entries. |
 | 1008 | `unauthorized` | The token is expired, revoked or not an `app` token. Refresh, then reconnect; if refresh fails, show sign-in. |
 | 1008 | `session revoked` | Comes right after a `system` / `session.revoked` frame. Clear tokens, show sign-in; don't reconnect. |
+| 1008 | `session replaced` | This phone signed in again, so the socket's session is over and a new one took its place. No frame comes first. Keep the person signed in and connect with the new session's token; if the sign-in's answer isn't there yet, wait for it. |
 | 1009 | `Frame is too big: …` | You sent a frame over 64 KB. A client bug: don't resend it. |
 
 Any other close (network drop, server restart) means reconnect with backoff.

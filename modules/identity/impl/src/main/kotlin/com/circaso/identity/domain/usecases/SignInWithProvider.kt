@@ -26,9 +26,11 @@ import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.SocialIdentity
 import com.circaso.integrations.api.SocialSignIn
+import com.circaso.shared.EventBus
 import com.circaso.shared.Resource
 import com.circaso.shared.Scope
 import com.circaso.shared.UserId
+import com.circaso.shared.envelope
 import java.time.Clock
 
 /**
@@ -47,6 +49,7 @@ class SignInWithProvider(
     private val sessions: SessionOpener,
     private val proofs: DeviceProofs,
     private val tokens: TokenIssuer,
+    private val bus: EventBus,
     private val clock: Clock,
 ) {
     suspend operator fun invoke(command: SignInCommand): Resource<SignInResult> {
@@ -138,7 +141,7 @@ class SignInWithProvider(
         }
 
         val previous = sessions.previous(account, command.device.deviceId)
-        val opened =
+        val (opened, replaced) =
             transactor.run("sessions.sign-in") {
                 // The phone was checked against the account read above; it must still be the active one.
                 val current =
@@ -147,6 +150,7 @@ class SignInWithProvider(
                         ?.takeIf { it.status == AccountStatus.ACTIVE && it.activeDeviceId == command.device.deviceId }
                         ?: return@run null
                 val opened = sessions.open(current, command.device.deviceId, previous)
+                val replaced = opened.replaced.map { bus.envelope(it) }
                 store.write(
                     Changes(
                         sessions = opened.ended + opened.issued.session,
@@ -154,11 +158,13 @@ class SignInWithProvider(
                             listOf(
                                 SecurityEvent(current.userId, null, SecurityEventType.SIGN_IN, registered?.model, null),
                             ),
+                        events = replaced,
                     ),
                 )
-                opened
+                opened to replaced
             } ?: return reverify(account, command)
         sessions.afterCommit(account, opened)
+        store.publish(Changes(events = replaced))
         return Resource.success(
             SignInResult(
                 NextStep.DONE,
