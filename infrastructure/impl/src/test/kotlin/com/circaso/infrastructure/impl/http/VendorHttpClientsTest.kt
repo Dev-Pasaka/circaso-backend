@@ -30,19 +30,26 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.ConnectException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -413,6 +420,172 @@ class VendorHttpClientsTest {
             assertFailsWith<CircuitOpenException> { client.get("http://vendor/x") }
             assertEquals(5, calls.size)
         }
+
+    /** A server that answers every request with [start] and then nothing more, and how many it was sent. */
+    private class SilentServer(private val start: String = "") : AutoCloseable {
+        private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        private val open = CopyOnWriteArrayList<Socket>()
+        val requests = AtomicInteger()
+        val url = "http://127.0.0.1:${server.localPort}/x"
+
+        init {
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    open += socket
+                    thread(isDaemon = true) { runCatching { swallow(socket) } }
+                }
+            }
+        }
+
+        private fun swallow(socket: Socket) =
+            socket.getInputStream().bufferedReader().forEachLine { line ->
+                if (line.endsWith(" HTTP/1.1")) {
+                    requests.incrementAndGet()
+                    socket.getOutputStream().write(start.toByteArray())
+                }
+            }
+
+        override fun close() {
+            server.close()
+            open.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun `a call that times out is sent once and is one failure, with the default attempts and threshold`() =
+        runBlocking<Unit> {
+            val sends =
+                mapOf<String, suspend (HttpClient, String) -> HttpResponse>(
+                    "GET" to { client, url -> client.get(url) },
+                    "POST with a key" to { client, url ->
+                        client.post(url) {
+                            header(IDEMPOTENCY_KEY_HEADER, "key-1")
+                            setBody("pay")
+                        }
+                    },
+                )
+            for ((name, send) in sends) {
+                SilentServer().use { server ->
+                    VendorHttpClients(telemetry, retryBaseMillis = 1).use { clients ->
+                        val client = clients.named("v") { requestTimeout = Duration.ofMillis(300) }
+                        repeat(5) { call ->
+                            assertFailsWith<HttpRequestTimeoutException>("$name, call ${call + 1}") {
+                                send(client, server.url)
+                            }
+                        }
+                        assertFailsWith<CircuitOpenException>(name) { send(client, server.url) }
+                        assertEquals(5, server.requests.get(), name)
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `an answer that stops halfway is a timeout too, and one failure`() =
+        runBlocking<Unit> {
+            SilentServer("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf").use { server ->
+                VendorHttpClients(telemetry, retryBaseMillis = 1).use { clients ->
+                    val client =
+                        clients.named("v") {
+                            requestTimeout = Duration.ofMillis(300)
+                            circuitFailureThreshold = 2
+                        }
+                    repeat(3) { withTimeoutOrNull(100) { client.get(server.url) } }
+                    repeat(2) { assertFailsWith<HttpRequestTimeoutException> { client.get(server.url) } }
+                    assertFailsWith<CircuitOpenException> { client.get(server.url) }
+                    assertEquals(5, server.requests.get(), "the three whose caller left count for nothing")
+                }
+            }
+        }
+
+    @Test
+    fun `a call whose time runs out between two attempts is not sent again, and only the first one counts`() =
+        runBlocking<Unit> {
+            val client =
+                clients(
+                    { status(HttpStatusCode.ServiceUnavailable, HttpHeaders.RetryAfter to "1") },
+                    { ok() },
+                ).named("v") {
+                    requestTimeout = Duration.ofMillis(200)
+                    circuitFailureThreshold = 2
+                }
+
+            assertFailsWith<HttpRequestTimeoutException> { client.get("http://vendor/x") }
+
+            assertEquals(1, calls.size)
+            assertEquals("ok", client.get("http://vendor/x").text(), "one failure, so still closed")
+        }
+
+    @Test
+    fun `a 503 that is retried counts once for each attempt, and a success among them starts the count again`() =
+        runBlocking<Unit> {
+            val unwell: MockRequestHandleScope.(HttpRequestData) -> Any =
+                { status(HttpStatusCode.ServiceUnavailable) }
+            val recovers = clients(unwell, unwell, { ok() }, unwell).named("v")
+            assertEquals("ok", recovers.get("http://vendor/x").text())
+            assertEquals(3, calls.size)
+            assertEquals(HttpStatusCode.ServiceUnavailable, recovers.get("http://vendor/x").status)
+            assertEquals(6, calls.size, "three failures since the success: closed")
+
+            assertFailsWith<CircuitOpenException> { recovers.get("http://vendor/x") }
+            assertEquals(8, calls.size, "the fifth failure cuts the retries off")
+        }
+
+    @Test
+    fun `an Error during a probe gives its turn back`() =
+        runBlocking<Unit> {
+            val client = halfOpen { throw NoClassDefFoundError("ours, not the vendor's") }
+            client.get("http://vendor/x")
+            waitOutTheCircuit()
+
+            assertFailsWith<NoClassDefFoundError> { client.get("http://vendor/x") }
+
+            assertEquals("ok", client.get("http://vendor/x").text())
+        }
+
+    @Test
+    fun `of two calls at once after the open time, one is the probe`() =
+        runBlocking<Unit> {
+            val bothAsked = CompletableDeferred<Unit>()
+            val client =
+                halfOpen {
+                    bothAsked.await()
+                    ok()
+                }
+            client.get("http://vendor/x")
+            waitOutTheCircuit()
+
+            val outcomes = Channel<Result<HttpResponse>>(2)
+            repeat(2) { launch(Dispatchers.Default) { outcomes.send(runCatching { client.get("http://vendor/x") }) } }
+
+            assertTrue(outcomes.receive().exceptionOrNull() is CircuitOpenException, "refused while the probe is out")
+            bothAsked.complete(Unit)
+            assertEquals("ok", outcomes.receive().getOrThrow().text())
+            assertEquals(2, calls.size)
+        }
+
+    @Test
+    fun `an older call that ends badly during a probe doesn't let a second probe start`() {
+        val breaker = CircuitBreaker("v", threshold = 1, openFor = Duration.ofSeconds(30), clock = clock)
+        val older = List(2) { breaker.beforeCall() }
+        breaker.onFailure(breaker.beforeCall())
+        waitOutTheCircuit()
+        val probe = breaker.beforeCall()
+
+        breaker.onFailure(older[0])
+        breaker.onAbandoned(older[1])
+        waitOutTheCircuit()
+        assertFailsWith<CircuitOpenException>("the probe is still out") { breaker.beforeCall() }
+
+        breaker.onFailure(probe)
+        assertFailsWith<CircuitOpenException>("open again") { breaker.beforeCall() }
+        waitOutTheCircuit()
+        breaker.onAbandoned(breaker.beforeCall())
+        breaker.beforeCall()
+        breaker.onSuccess()
+        assertFalse(breaker.isOpen)
+    }
 
     @Test
     fun `a success in between resets the count of failures in a row`() =

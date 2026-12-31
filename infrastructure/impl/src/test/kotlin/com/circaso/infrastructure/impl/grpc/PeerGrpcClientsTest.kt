@@ -2,6 +2,9 @@ package com.circaso.infrastructure.impl.grpc
 
 import com.circaso.infrastructure.api.GrpcClientConfig
 import io.grpc.CallOptions
+import io.grpc.Channel
+import io.grpc.ClientCall
+import io.grpc.ClientInterceptor
 import io.grpc.ManagedChannel
 import io.grpc.MethodDescriptor
 import io.grpc.Server
@@ -162,6 +165,44 @@ class PeerGrpcClientsTest {
         assertEquals(Status.Code.UNAVAILABLE, failure.status.code)
         assertNotNull(failure.status.description)
         assertEquals(3, calls.get(), "an open circuit must not call the peer")
+    }
+
+    @Test
+    fun `a probe that fails to start gives its turn back`() {
+        serve { call, _ ->
+            if (call ==
+                1
+            ) {
+                Result.failure(Status.INTERNAL.asRuntimeException())
+            } else {
+                Result.success("ok")
+            }
+        }
+        var isBroken = false
+        val breaks =
+            object : ClientInterceptor {
+                override fun <ReqT, RespT> interceptCall(
+                    method: MethodDescriptor<ReqT, RespT>,
+                    options: CallOptions,
+                    next: Channel,
+                ): ClientCall<ReqT, RespT> = if (isBroken) error("can't start") else next.newCall(method, options)
+            }
+        PeerGrpcClients(builderFor = { InProcessChannelBuilder.forName(it).intercept(breaks) }).use { clients ->
+            val channel =
+                clients.channel("echo") {
+                    target = serverName
+                    tls = false
+                    circuitFailureThreshold = 1
+                    circuitOpenFor = Duration.ZERO
+                }
+            assertFailsWith<StatusRuntimeException> { call(channel) }
+
+            isBroken = true
+            assertFailsWith<IllegalStateException> { call(channel) }
+            isBroken = false
+
+            assertEquals("ok", call(channel))
+        }
     }
 
     @Test

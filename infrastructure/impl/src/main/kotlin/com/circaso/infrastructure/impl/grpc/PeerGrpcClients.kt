@@ -112,30 +112,31 @@ class PeerGrpcClients(
                 options: CallOptions,
                 next: Channel,
             ): ClientCall<ReqT, RespT> {
-                try {
-                    breaker.beforeCall()
-                } catch (e: CircuitOpenException) {
-                    telemetry.record(
-                        Metrics.INTEGRATION_DURATION,
-                        0.0,
-                        mapOf(
-                            "vendor" to peer,
-                            "operation" to method.fullMethodName,
-                            "outcome" to "circuit_open",
-                        ),
-                    )
-                    return failedCall(Status.UNAVAILABLE.withDescription(e.message))
-                }
+                val pass =
+                    try {
+                        breaker.beforeCall()
+                    } catch (e: CircuitOpenException) {
+                        telemetry.record(
+                            Metrics.INTEGRATION_DURATION,
+                            0.0,
+                            mapOf(
+                                "vendor" to peer,
+                                "operation" to method.fullMethodName,
+                                "outcome" to "circuit_open",
+                            ),
+                        )
+                        return failedCall(Status.UNAVAILABLE.withDescription(e.message))
+                    }
                 val start = System.nanoTime()
                 return object : ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(
-                    next.newCall(method, options),
+                    breaker.orAbandon(pass) { next.newCall(method, options) },
                 ) {
                     override fun start(listener: Listener<RespT>, headers: Metadata) {
-                        super.start(
+                        val observed =
                             object : ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(listener) {
                                 override fun onClose(status: Status, trailers: Metadata) {
                                     val failed = status.code in FAILURES
-                                    if (failed) breaker.onFailure() else breaker.onSuccess()
+                                    if (failed) breaker.onFailure(pass) else breaker.onSuccess()
                                     val outcome =
                                         if (status.isOk) {
                                             "ok"
@@ -164,12 +165,20 @@ class PeerGrpcClients(
                                     if (failed) log.warn("call", *line) else log.info("call", *line)
                                     super.onClose(status, trailers)
                                 }
-                            },
-                            headers,
-                        )
+                            }
+                        breaker.orAbandon(pass) { super.start(observed, headers) }
                     }
                 }
             }
+        }
+
+    /** A call that fails to start is never closed, so its pass is given back here. */
+    private inline fun <T> CircuitBreaker.orAbandon(pass: CircuitBreaker.Pass, start: () -> T): T =
+        try {
+            start()
+        } catch (e: Throwable) {
+            onAbandoned(pass)
+            throw e
         }
 
     private fun <ReqT, RespT> failedCall(status: Status): ClientCall<ReqT, RespT> =
