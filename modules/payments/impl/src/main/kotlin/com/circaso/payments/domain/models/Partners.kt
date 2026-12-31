@@ -1,9 +1,26 @@
 package com.circaso.payments.domain.models
 
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PaymentPartner
+import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.shared.Network
+
+/**
+ * Where the USDC leaves from and whose network the shillings go to. Both are settled before a partner is looked for: the
+ * USDC is on that chain, and the payee's phone is with that operator.
+ */
+data class PayoutWay(
+    val blockchain: String,
+    val kind: PayoutKind,
+    /** Needed for mobile money. */
+    val operator: MobileOperator?,
+) {
+    init {
+        require(kind != PayoutKind.MOBILE_MONEY || operator != null) { "Mobile money needs the payee's operator" }
+    }
+}
 
 /** The partner a payout goes to: its [route] pays from our USDC contract and [limits] fit the amount. */
 class PartnerPick(

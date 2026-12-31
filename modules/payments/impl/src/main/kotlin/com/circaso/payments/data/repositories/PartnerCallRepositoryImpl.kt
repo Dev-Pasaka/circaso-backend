@@ -49,6 +49,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
                     it[partnerOrderId] = call.key.partnerOrderId
                     it[outcome] = call.outcome.name
                     it[claimedAt] = call.claimedAt
+                    it[firstClaimedAt] = call.firstClaimedAt
                 }.insertedCount > 0
         }
 
@@ -85,7 +86,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
         database.tx("partner-calls.settle") {
             PartnerCallsTable.update({ openCall(callId) }) {
                 it[outcome] = settlement.outcome.name
-                it[reason] = settlement.reason?.name
+                settlement.reason?.let { why -> it[reason] = why.name }
                 it[settledAt] = settlement.settledAt
                 settlement.partnerOrderId?.let { id -> it[partnerOrderId] = id }
             } > 0
@@ -117,15 +118,45 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
                     }
             after?.let { cursor ->
                 rows.andWhere {
-                    (PartnerCallsTable.claimedAt greater cursor.claimedAt) or
+                    (PartnerCallsTable.claimedAt greater cursor.at) or
                         (
-                            (PartnerCallsTable.claimedAt eq cursor.claimedAt) and
+                            (PartnerCallsTable.claimedAt eq cursor.at) and
                                 (PartnerCallsTable.callId greater cursor.callId)
                         )
                 }
             }
             rows
                 .orderBy(PartnerCallsTable.claimedAt to SortOrder.ASC, PartnerCallsTable.callId to SortOrder.ASC)
+                .limit(limit)
+                .map { it.toCall() }
+                .toList()
+        }
+
+    override suspend fun unsentConfirms(
+        firstClaimedBefore: Instant,
+        after: CallCursor?,
+        limit: Int,
+    ): List<PartnerCall> =
+        database.tx("partner-calls.unsent-confirms") {
+            val rows =
+                PartnerCallsTable
+                    .selectAll()
+                    .where {
+                        (PartnerCallsTable.kind eq CallKind.CONFIRM_DEPOSIT.name) and
+                            (PartnerCallsTable.outcome eq CallOutcome.NOT_SENT.name) and
+                            (PartnerCallsTable.firstClaimedAt less firstClaimedBefore)
+                    }
+            after?.let { cursor ->
+                rows.andWhere {
+                    (PartnerCallsTable.firstClaimedAt greater cursor.at) or
+                        (
+                            (PartnerCallsTable.firstClaimedAt eq cursor.at) and
+                                (PartnerCallsTable.callId greater cursor.callId)
+                        )
+                }
+            }
+            rows
+                .orderBy(PartnerCallsTable.firstClaimedAt to SortOrder.ASC, PartnerCallsTable.callId to SortOrder.ASC)
                 .limit(limit)
                 .map { it.toCall() }
                 .toList()
@@ -149,6 +180,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
             reason = this[PartnerCallsTable.reason]?.let(PartnerRefusal::valueOf),
             lookups = this[PartnerCallsTable.lookups],
             claimedAt = this[PartnerCallsTable.claimedAt],
+            firstClaimedAt = this[PartnerCallsTable.firstClaimedAt],
             settledAt = this[PartnerCallsTable.settledAt],
         )
 

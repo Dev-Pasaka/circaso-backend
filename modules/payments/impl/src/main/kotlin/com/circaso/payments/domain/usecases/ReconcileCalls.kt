@@ -1,5 +1,6 @@
 package com.circaso.payments.domain.usecases
 
+import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
@@ -13,6 +14,7 @@ import com.circaso.payments.domain.ports.PartnerCallOutcomes
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.ports.PaymentMetrics
 import com.circaso.payments.domain.repositories.PartnerCallRepository
+import com.circaso.payments.domain.support.refused
 import com.circaso.shared.Resource
 import com.circaso.shared.WalletNetwork
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,9 @@ import java.util.concurrent.ConcurrentHashMap
  * | create | the partner has an order with our reference | `ABSENT`: none after [PATIENCE] and two answers |
  * | confirm | the order shows the deposit was taken up | `NEEDS_STAFF` after [PATIENCE] |
  * | cancel | the order is no longer waiting for a deposit | `NEEDS_STAFF` after [PATIENCE] |
+ *
+ * A confirmation or cancellation the partner refused is among them, with its reason: the refusal may only mean that
+ * the order has moved on. The reason stays on the row however it ends.
  *
  * A read that fails changes nothing; it is asked again, and staff hear of it once at [ALERT_AFTER].
  */
@@ -96,16 +101,17 @@ class ReconcileCalls(
         val order =
             when (val read = partner.orderByReference(call.key.network, reference)) {
                 is Resource.Success -> read.data
-                is Resource.Error -> return null
+                is Resource.Error -> return unread(call, read)
             }
-        val answers = calls.countLookup(call.callId) ?: return null
         if (order == null) {
+            val answers = calls.countLookup(call.callId) ?: return null
             // An early "none" may only mean the partner hasn't caught up. Closing it is safe: nobody was shown an
             // address, so an order that turns up later expires unpaid.
             return if (isPatienceOver(call) && answers >= MIN_ANSWERS) CallVerdict(CallOutcome.ABSENT, null) else null
         }
-        if (order.reference != null && order.reference != reference) {
-            sayOnce("reference", call) { alerts.stuck("call ${call.callId}", "the partner answered another order") }
+        // One without a reference may be anybody's, and taking it would tie our payout to a stranger's order.
+        if (order.reference != reference) {
+            sayOnce("reference", call) { alerts.foreignOrder(call) }
             return null
         }
         if (order.status == PartnerOrderStatus.UNRECOGNISED) alerts.unrecognisedStatus(call)
@@ -121,9 +127,8 @@ class ReconcileCalls(
         val order =
             when (val read = partner.order(call.key.network, partnerOrderId)) {
                 is Resource.Success -> read.data
-                is Resource.Error -> return null
+                is Resource.Error -> return unread(call, read)
             }
-        calls.countLookup(call.callId) ?: return null
         val isRecognised = order.status != PartnerOrderStatus.UNRECOGNISED
         if (!isRecognised) sayOnce("status", call) { alerts.unrecognisedStatus(call) }
         return when {
@@ -133,9 +138,18 @@ class ReconcileCalls(
         }
     }
 
+    /** Nothing is known, so nothing changes; but keys the partner refuses stop every read until someone acts. */
+    private fun unread(call: PartnerCall, read: Resource.Error): CallVerdict? {
+        val refusal = read.error as? IntegrationError.PartnerRefused ?: return null
+        sayOnce("refused-${refusal.reason}", call) {
+            alerts.refused(call.key.partner, call.key.network, refusal.reason)
+        }
+        return null
+    }
+
     /** The orders are told first and the row is closed after: a stop in between tells them again, never not at all. */
     private suspend fun settle(call: PartnerCall, verdict: CallVerdict): Boolean {
-        val settlement = CallSettlement(verdict.outcome, null, verdict.order?.partnerOrderId, clock.instant())
+        val settlement = CallSettlement(verdict.outcome, call.reason, verdict.order?.partnerOrderId, clock.instant())
         val closed =
             call.copy(
                 key = call.key.copy(partnerOrderId = settlement.partnerOrderId ?: call.key.partnerOrderId),

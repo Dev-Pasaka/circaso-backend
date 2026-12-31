@@ -36,6 +36,7 @@ object PartnerCallsTable : Table("payments.partner_calls") {
     val reason = text("reason").nullable()
     val lookups = integer("lookups").default(0)
     val claimedAt = timestamp("claimed_at")
+    val firstClaimedAt = timestamp("first_claimed_at")
     val settledAt = timestamp("settled_at").nullable()
     override val primaryKey = PrimaryKey(callId)
 
