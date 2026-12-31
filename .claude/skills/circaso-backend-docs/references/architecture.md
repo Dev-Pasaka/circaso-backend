@@ -277,6 +277,7 @@ interface DomainError {
 data class ErrorDetails(
     val retryAfterSeconds: Long? = null,             // RATE_LIMITED: also sent as the Retry-After header
     val fields: List<FieldError> = emptyList(),      // INVALID: which field and what is wrong with it (FieldError(field, problem); sent as FieldErrorDto)
+    val userId: UserId? = null,                      // the caller's own proven account; only `identity.account_deleted` at I2; absent from the JSON otherwise
 )
 
 class DomainException(val error: DomainError, cause: Throwable? = null) : RuntimeException(error.message, cause)

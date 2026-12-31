@@ -33,6 +33,11 @@ data class ErrorDetails(
     val retryAfterSeconds: Long? = null,
     /** INVALID: each field that is wrong and what is wrong with it. */
     val fields: List<FieldError> = emptyList(),
+    /**
+     * Whose data the app may still hold: only the caller's own account, once they have proved it is theirs, and only
+     * where an error's own documentation says so.
+     */
+    val userId: UserId? = null,
 )
 
 /** One field of a request that is wrong: `{"field": "displayName", "problem": "required"}` on the wire. */

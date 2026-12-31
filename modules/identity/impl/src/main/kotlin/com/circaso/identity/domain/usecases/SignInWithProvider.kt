@@ -79,7 +79,7 @@ class SignInWithProvider(
             AccountStatus.RECOVERY_PENDING -> Resource.error(IdentityError.RecoveryPending)
             AccountStatus.SUSPENDED -> Resource.error(IdentityError.AccountSuspended)
             AccountStatus.BLOCKED -> Resource.error(IdentityError.AccountBlocked)
-            AccountStatus.DELETED -> Resource.error(IdentityError.AccountDeleted)
+            AccountStatus.DELETED -> Resource.error(IdentityError.AccountDeleted(owner = account.userId))
             AccountStatus.PENDING_PHONE -> pendingPhone(account, command, newEmail)
             AccountStatus.ACTIVE -> active(account, command, newEmail)
         }

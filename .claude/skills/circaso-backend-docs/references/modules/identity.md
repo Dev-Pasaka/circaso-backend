@@ -274,7 +274,7 @@ After verifying the Google/Apple token, `SignInWithProvider` looks up the provid
 | Yes | `RECOVERY_PENDING` | any | error `identity.recovery_pending` (409) | none | "Your account is being recovered" with the time left |
 | Yes | `SUSPENDED` | any | error `identity.account_suspended` (403) | none | Suspended screen |
 | Yes | `BLOCKED` | any | error `identity.account_blocked` (403) | none | Blocked screen |
-| Yes | `DELETED` (in grace period) | any | error `identity.account_deleted` (404) | none | "This account was deleted" |
+| Yes | `DELETED` (in grace period) | any | error `identity.account_deleted` (404), with the account's id as `details.userId` | none | "This account was deleted" |
 | Yes | any, `kind = SUPPORT` | any | error `identity.support_account_not_on_mobile` (403) | none | Not reachable from the app: a support account has no login (decision 2026-10-31) |
 
 **Rules the use case enforces**
@@ -521,7 +521,7 @@ Identity's own codes; the shared `request.*`, `auth.*` and `internal.error` code
 | `identity.provider_token_invalid` | UNAUTHORIZED → 401 | Google/Apple token fails verification |
 | `identity.account_suspended` | FORBIDDEN → 403 | Account suspended |
 | `identity.account_blocked` | FORBIDDEN → 403 | Account blocked |
-| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period) |
+| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period). At I2 `details.userId` is the account's id: the login was just verified and is linked to it. Not at I6 |
 | `identity.recovery_pending` | CONFLICT → 409 | A support recovery is running |
 | `identity.phone_invalid` | INVALID → 400 | Not a valid E.164 number |
 | `identity.phone_taken` | CONFLICT → 409 | Number belongs to another account |

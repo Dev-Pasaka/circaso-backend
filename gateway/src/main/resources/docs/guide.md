@@ -129,7 +129,7 @@ The shared ones, then each area's own. Codes are stable.
 | `identity.nonce_invalid` | 400 | The nonce is missing, used or older than 5 minutes |
 | `identity.provider_token_invalid` | 401 | Google or Apple did not accept the token |
 | `identity.account_suspended`, `identity.account_blocked` | 403 | The account cannot sign in |
-| `identity.account_deleted` | 404 | The account was deleted |
+| `identity.account_deleted` | 404 | The account was deleted. From `POST /v1/auth/social`, `details.userId` is its id (optional): wipe that person's data from the phone |
 | `identity.recovery_pending` | 409 | A support recovery is running |
 | `identity.phone_invalid` | 400 | Not an E.164 number |
 | `identity.phone_taken` | 409 | The number belongs to another account |

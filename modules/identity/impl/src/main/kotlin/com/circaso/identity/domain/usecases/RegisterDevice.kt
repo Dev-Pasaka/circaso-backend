@@ -177,7 +177,7 @@ class RegisterDevice(
             AccountStatus.ACTIVE, AccountStatus.PENDING_PHONE -> null
             AccountStatus.SUSPENDED -> IdentityError.AccountSuspended
             AccountStatus.BLOCKED -> IdentityError.AccountBlocked
-            AccountStatus.DELETED -> IdentityError.AccountDeleted
+            AccountStatus.DELETED -> IdentityError.AccountDeleted()
             AccountStatus.RECOVERY_PENDING -> IdentityError.RecoveryPending
         }
 
