@@ -109,6 +109,10 @@ data class RecoveryCheckResult(val answer: RecoveryAnswer, val reason: RecoveryR
 data class RecoveryFlags(
     /** The account is barred from the ramp. It may be recovered all the same, and stays barred. */
     val isBarred: Boolean,
-    /** When the account was last verified; null while that is being done again. A very recent one may be a thief's. */
+    /**
+     * When the account was last verified. A very recent one may be a thief's, so within 7 days both approvers must
+     * be ADMIN. Null while that is being done again, and after the approval was taken back: null counts as recent
+     * (two ADMINs), never as "no recent verification".
+     */
     val accountVerifiedAt: Instant?,
 )
