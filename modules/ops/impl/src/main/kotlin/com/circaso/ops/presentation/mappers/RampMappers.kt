@@ -1,5 +1,6 @@
 package com.circaso.ops.presentation.mappers
 
+import com.circaso.ops.domain.models.HeldVerificationDecision
 import com.circaso.ops.presentation.dto.RampAmountDto
 import com.circaso.ops.presentation.dto.RampBlockDto
 import com.circaso.ops.presentation.dto.RampBlocksResponse
@@ -35,6 +36,7 @@ import com.circaso.ops.presentation.dto.RampSummaryWalletDto
 import com.circaso.ops.presentation.dto.RampSweepDto
 import com.circaso.ops.presentation.dto.RampUserVerificationResponse
 import com.circaso.ops.presentation.dto.RampVerificationDto
+import com.circaso.ops.presentation.dto.RampVerificationKeepOwnerRequest
 import com.circaso.ops.presentation.dto.RampWithdrawalDestinationDto
 import com.circaso.ops.presentation.dto.RampWithdrawalDto
 import com.circaso.ops.presentation.dto.UpdateRampSettingsRequest
@@ -102,6 +104,13 @@ fun OpsRampVerification.toDto() =
         verifiedAt = verifiedAt?.toString(),
         updatedAt = updatedAt.toString(),
     )
+
+/** The decision to keep the owner; `updatedAt` must be the instant that was read, not a day. */
+fun RampVerificationKeepOwnerRequest.toDecision(): Resource<HeldVerificationDecision> =
+    runCatching { Instant.parse(updatedAt) }
+        .getOrNull()
+        ?.let { Resource.success(HeldVerificationDecision(environment, it, reason)) }
+        ?: malformed("updatedAt", "must be the verification's updatedAt, as it was read")
 
 fun OpsRampBlock.toDto() =
     RampBlockDto(

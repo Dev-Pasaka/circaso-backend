@@ -20,6 +20,8 @@ import com.circaso.ops.presentation.dto.RampResolveRequest
 import com.circaso.ops.presentation.dto.RampResolveResponse
 import com.circaso.ops.presentation.dto.RampSettingsDto
 import com.circaso.ops.presentation.dto.RampUserVerificationResponse
+import com.circaso.ops.presentation.dto.RampVerificationDto
+import com.circaso.ops.presentation.dto.RampVerificationKeepOwnerRequest
 import com.circaso.ops.presentation.dto.RampVerificationResetRequest
 import com.circaso.ops.presentation.dto.RampVerificationResetResponse
 import com.circaso.ops.presentation.dto.ReasonRequest
@@ -44,6 +46,7 @@ import com.circaso.ops.presentation.mappers.rampOrderState
 import com.circaso.ops.presentation.mappers.rampPeriod
 import com.circaso.ops.presentation.mappers.roles
 import com.circaso.ops.presentation.mappers.toBlocksResponse
+import com.circaso.ops.presentation.mappers.toDecision
 import com.circaso.ops.presentation.mappers.toDto
 import com.circaso.ops.presentation.mappers.toMerchantOrdersResponse
 import com.circaso.ops.presentation.mappers.toResponse
@@ -72,6 +75,20 @@ import java.time.Clock
 
 private const val REASON = "ops.reason_required"
 private const val MERCHANT_NOT_FOUND = "ramp.merchant_not_found"
+private const val VERIFICATION_HELD = "ramp.verification_held"
+private const val VERIFICATION_NOT_HELD = "ramp.verification_not_held"
+private const val VERIFICATION_CHANGED = "ramp.verification_changed"
+private const val KYC_UNAVAILABLE = "ramp.kyc_unavailable"
+private const val NOT_WHILE_HELD =
+    "Refused (`ramp.verification_held`) while the verification is `IN_REVIEW` `identity_changed`: it would erase the " +
+        "owner's identity, and the account would be whoever's verifies next. Keep the owner first."
+private const val KEEP_OWNER =
+    "Audited with the reason. Only for a verification that is `IN_REVIEW` `identity_changed`: somebody else than the " +
+        "person the account was verified as was approved on it. Drops that approval and gives the account back to " +
+        "its owner, `VERIFIED` or `EXPIRED` as the owner's own approval is at the provider now; an owner whose " +
+        "approval no longer stands there is `EXPIRED` `session_expired` and verifies again, and only the same " +
+        "person can. The provider is read, never changed. `updatedAt` is the verification's own, sent back exactly " +
+        "as it was read: when it moved since, the answer is `ramp.verification_changed`. No block is made or lifted."
 private const val NETWORK_REQUIRED = "is required: MAINNET or TESTNET"
 private const val REVIEW = "REVIEW"
 
@@ -391,13 +408,13 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampUserVerificationResponse>(
         "OPS · Reset a user's ramp identity verification",
         TAG_RAMP,
-        listOf(REASON, MALFORMED, FORBIDDEN),
+        listOf(REASON, VERIFICATION_HELD, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the user's verification in `environment` " +
                 "(SANDBOX or LIVE) and frees the identity it held, so the person can verify again, on this " +
                 "account or another. The way out when someone lost an account that holds their identity " +
                 "(`identity_in_use` on the new one), or was declined for a reason trying again can't fix. It " +
-                "never lifts a block.",
+                "never lifts a block. $NOT_WHILE_HELD",
     )
 
     post("merchants/{merchantId}/verification/reset") {
@@ -410,12 +427,52 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampVerificationResetResponse>(
         "OPS · Reset a ramp merchant's identity verification",
         TAG_RAMP,
-        listOf(REASON, MERCHANT_NOT_FOUND, MALFORMED, FORBIDDEN),
+        listOf(REASON, MERCHANT_NOT_FOUND, VERIFICATION_HELD, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the merchant's verification in `environment` " +
                 "(SANDBOX or LIVE), so they can verify again on the portal. `removed` is false when there was " +
                 "none. A merchant already approved keeps their state, but can't go online on a network that " +
-                "requires KYC until they are verified again.",
+                "requires KYC until they are verified again. $NOT_WHILE_HELD",
+    )
+    rampHeldIdentityWrites(ramp)
+}
+
+/** Settling a verification held as `identity_changed`: somebody else than the account's person was approved. */
+private fun Route.rampHeldIdentityWrites(ramp: RampService) {
+    post("users/{userId}/verification/keep-owner") {
+        val request = call.receive<RampVerificationKeepOwnerRequest>()
+        val result =
+            parseUserId(call.parameters["userId"]).flatMap { userId ->
+                request.toDecision().flatMap { ramp.keepUserOwner(call.actor(), userId, it) }
+            }
+        call.respondDefault(result.toDefaultResponse { it.toResponse() })
+    }.docs<RampVerificationKeepOwnerRequest, RampUserVerificationResponse>(
+        "OPS · Keep the owner of a held user account",
+        TAG_RAMP,
+        listOf(REASON, VERIFICATION_NOT_HELD, VERIFICATION_CHANGED, KYC_UNAVAILABLE, MALFORMED, FORBIDDEN),
+        notes = "${roles("ADMIN")} $KEEP_OWNER Answers the user as they stand afterwards.",
+    )
+
+    post("merchants/{merchantId}/verification/keep-owner") {
+        val request = call.receive<RampVerificationKeepOwnerRequest>()
+        val result =
+            parseMerchantId(call.parameters["merchantId"]).flatMap { merchantId ->
+                request.toDecision().flatMap { ramp.keepMerchantOwner(call.actor(), merchantId, it) }
+            }
+        call.respondDefault(result.toDefaultResponse { it.toDto() })
+    }.docs<RampVerificationKeepOwnerRequest, RampVerificationDto>(
+        "OPS · Keep the owner of a held merchant account",
+        TAG_RAMP,
+        listOf(
+            REASON,
+            MERCHANT_NOT_FOUND,
+            VERIFICATION_NOT_HELD,
+            VERIFICATION_CHANGED,
+            KYC_UNAVAILABLE,
+            MALFORMED,
+            FORBIDDEN,
+        ),
+        notes = "${roles("ADMIN")} $KEEP_OWNER Answers the verification as it stands afterwards.",
     )
 }
 

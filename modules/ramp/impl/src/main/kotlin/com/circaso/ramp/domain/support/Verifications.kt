@@ -230,6 +230,28 @@ class Verifications(
     private suspend fun freshIfSubmitted(row: Verification?): Verification? =
         if (row?.status == VerificationStatus.PENDING && row.isSubmitted) refreshIfDue(row) else row
 
+    /**
+     * Removes the subject's verification in [environment], freeing its keys; whether there was one. A user's live
+     * one going away takes their verified badge with it (`ramp.UserVerificationChanged`). Refused, under the row's
+     * lock, while it is held as somebody else's: without its keys and its approved session the account would be
+     * whoever verifies next, and that may be the very person it is held for.
+     */
+    suspend fun reset(subject: Subject, environment: KycEnvironment): Resource<Boolean> {
+        val now = clock.instant()
+        val (removed, event) =
+            transactor.run("kyc.reset") {
+                val isHeld = rows.lock(subject).any { it.environment == environment && it.isHeldAsSomebodyElse }
+                if (isHeld) {
+                    null
+                } else {
+                    val removed = rows.delete(subject, environment)
+                    removed to removed?.let { removal(it, now) }?.also { outbox.write(it) }
+                }
+            } ?: return Resource.error(RampError.VerificationHeld)
+        event?.let { bus.publish(it) }
+        return Resource.success(removed != null)
+    }
+
     /** Ends a check nobody finished in time, so its subject can start another. Tells the user when it moved. */
     suspend fun expire(row: Verification): Verification {
         val sessionId = row.sessionId ?: return row
@@ -461,7 +483,7 @@ class Verifications(
      * that names its session, and is said not to be blocklisted, counts. One that is there counts however full the
      * list; one the list left out is no link.
      */
-    private fun linkedSessions(row: Verification, proofs: KycProofs?): Set<String> {
+    fun linkedSessions(row: Verification, proofs: KycProofs?): Set<String> {
         val isFaceProven = proofs != null && proofs.isLivenessApproved && proofs.isFaceMatchApproved
         if (!isFaceProven) return emptySet()
         return proofs.faceMatches
@@ -601,7 +623,7 @@ class Verifications(
      * Tells a user their verification moved: one frame for each network that verifies in the row's environment, with
      * the state as that network's settings see it. Merchants get no frames: the portal reads RM2.
      */
-    private suspend fun tell(row: Verification) {
+    suspend fun tell(row: Verification) {
         val userId = row.subject.userId ?: return
         Network.entries.forEach { network ->
             val current = settings.of(network)
@@ -617,7 +639,8 @@ class Verifications(
         announce(row, row.status == VerificationStatus.VERIFIED, row.updatedAt)
 
     /** The announcement that [row] is gone (staff reset it at [at]): not verified any more. */
-    fun removal(row: Verification, at: Instant): EventEnvelope? = announce(row, verified = false, changedAt = at)
+    private fun removal(row: Verification, at: Instant): EventEnvelope? =
+        announce(row, verified = false, changedAt = at)
 
     private fun announce(
         row: Verification,

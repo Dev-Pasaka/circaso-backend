@@ -37,6 +37,7 @@ import com.circaso.shared.ErrorKind
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import com.circaso.shared.map
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -166,6 +167,41 @@ class FakeRampAdmin : RampAdmin {
             is Resource.Success -> Resource.success(merchantVerifications.remove(merchantId) != null)
         }
     }
+
+    /** Whose owner was kept: who, the environment, and the `updatedAt` staff read. */
+    val kept = CopyOnWriteArrayList<Triple<String, String, Instant>>()
+
+    private fun keep(
+        who: String,
+        held: List<OpsRampVerification>?,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> {
+        refused()?.let { return it }
+        val row = held?.firstOrNull { it.environment == environment.uppercase() && it.reason == "identity_changed" }
+        if (row == null) return Resource.Error(RampRefusal("ramp.verification_not_held", ErrorKind.CONFLICT))
+        if (row.updatedAt != updatedAt) {
+            return Resource.Error(RampRefusal("ramp.verification_changed", ErrorKind.CONFLICT))
+        }
+        kept += Triple(who, row.environment, updatedAt)
+        return Resource.success(row.copy(status = "EXPIRED", reason = "document_expired"))
+    }
+
+    override suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        keep(userId.toString(), verifications[userId], environment, updatedAt).map { row ->
+            row.also { verifications[userId] = listOf(it) }
+        }
+
+    override suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        keep(merchantId.toString(), merchantVerifications[merchantId], environment, updatedAt)
 
     override suspend fun merchants(before: MerchantId?, limit: Int): List<OpsMerchant> =
         merchants.values.sortedByDescending { it.merchantId.value }.take(limit)

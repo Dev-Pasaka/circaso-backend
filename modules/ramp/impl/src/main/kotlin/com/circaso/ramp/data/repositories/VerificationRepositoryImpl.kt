@@ -77,14 +77,9 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         database.tx("verifications.save") {
             // The approval is decided on the row as it is, so one that landed a moment ago isn't lost.
             val before = locked(row(verification.subject, verification.environment))
+            val replaced = before?.takeIf { it.sessionId != verification.sessionId }
             val approved =
-                if (before ==
-                    null
-                ) {
-                    verification.approvedIn
-                } else {
-                    before.approvedBefore(verification.sessionId)
-                }
+                if (before == null) verification.approvedIn else before.approvedBefore(verification.sessionId)
             VerificationsTable.upsert(
                 keys =
                     arrayOf(
@@ -114,6 +109,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 it[identityKey] = verification.identityKey
                 it[personKey] = verification.personKey
                 it[approvedSessionId] = approved
+                it[approvedAt] = if (replaced == null) before?.approvedAt else replaced.approvedSessionAt
                 it[attempts] = verification.attempts
                 it[attemptDay] = verification.attemptDay
                 it[attemptsOnDay] = verification.attemptsOnDay
@@ -148,6 +144,35 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                 }
             }
             moved
+        }
+
+    override suspend fun settleHeld(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+        settle: (Verification) -> Verification,
+    ): Verification? =
+        database.tx("verifications.settle-held") {
+            val held = locked(row(subject, environment))?.takeIf { it.isHeldAsSomebodyElse && it.updatedAt == readAt }
+            val settled = held?.let(settle)
+            if (settled != null) {
+                VerificationsTable.update({ row(subject, environment) }) {
+                    it[status] = settled.status.name
+                    it[reason] = settled.reason?.code
+                    it[submitted] = settled.isSubmitted
+                    it[sessionId] = settled.sessionId
+                    it[sessionToken] = settled.sessionToken
+                    it[sessionUrl] = settled.sessionUrl
+                    it[sessionExpiresAt] = settled.sessionExpiresAt
+                    it[approvedSessionId] = settled.approvedIn
+                    it[approvedAt] = settled.approvedAt
+                    it[startedAt] = settled.startedAt
+                    it[verifiedAt] = settled.verifiedAt
+                    it[checkedAt] = settled.checkedAt
+                    it[updatedAt] = settled.updatedAt
+                }
+            }
+            settled
         }
 
     override suspend fun verify(
@@ -247,7 +272,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             .map { it.toVerification() }
             .singleOrNull()
 
-    private suspend fun isTaken(
+    override suspend fun isTaken(
         subject: Subject,
         environment: KycEnvironment,
         identityKey: String?,
@@ -437,6 +462,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             identityKey = this[VerificationsTable.identityKey],
             personKey = this[VerificationsTable.personKey],
             approvedIn = this[VerificationsTable.approvedSessionId],
+            approvedAt = this[VerificationsTable.approvedAt],
             attempts = this[VerificationsTable.attempts],
             attemptDay = this[VerificationsTable.attemptDay],
             attemptsOnDay = this[VerificationsTable.attemptsOnDay],

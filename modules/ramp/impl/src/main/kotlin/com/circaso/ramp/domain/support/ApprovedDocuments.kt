@@ -5,6 +5,7 @@ import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycStatus
+import com.circaso.ramp.domain.models.ApprovalStanding
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.ports.IdentityKeys
 import com.circaso.shared.Resource
@@ -46,6 +47,28 @@ class ApprovedDocuments(private val providers: KycProviders, private val identit
         return when (val asked = provider.decision(row.environment, sessionId)) {
             is Resource.Success -> asked.data.status in APPROVED && asked.data.subject == row.subject.reference
             is Resource.Error -> if (asked.error is IntegrationError.Rejected) false else null
+        }
+    }
+
+    /**
+     * How the approval in [Verification.approvedSessionId] stands at the provider now, for giving an account back to
+     * its owner. It counts as good only when it shows the very document the account's key was made from; a word about
+     * anybody else is none. Null while nobody can be asked: that isn't an answer.
+     */
+    suspend fun standing(row: Verification): ApprovalStanding? {
+        val sessionId = row.approvedSessionId ?: return ApprovalStanding.NONE
+        // Without the key no document could be recognised, and a good approval would be called an expired one.
+        if (!identities.isAvailable) return null
+        val provider = providers.named(row.provider) ?: return null
+        val decision =
+            when (val asked = provider.decision(row.environment, sessionId)) {
+                is Resource.Success -> asked.data
+                is Resource.Error -> return ApprovalStanding.NONE.takeIf { asked.error is IntegrationError.Rejected }
+            }
+        return when {
+            decision.status !in APPROVED || decision.subject != row.subject.reference -> ApprovalStanding.NONE
+            decision.status == KycStatus.APPROVED && documentIn(decision, row) != null -> ApprovalStanding.APPROVED
+            else -> ApprovalStanding.DOCUMENT_EXPIRED
         }
     }
 

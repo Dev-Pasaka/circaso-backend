@@ -126,6 +126,8 @@ data class Verification(
      * that one was taken back.
      */
     val approvedIn: String? = null,
+    /** When the approval in [approvedIn] was given, once another session is the row's (V23): [approvedSessionAt]. */
+    val approvedAt: Instant? = null,
     /** Sessions ever started. */
     val attempts: Int,
     /** The Nairobi day [attemptsOnDay] counts, null before the first. */
@@ -164,6 +166,19 @@ data class Verification(
                 UNKNOWN_SESSION -> null
                 else -> approvedIn
             }
+
+    /** When [approvedSessionId] was approved; null when there is none, or nobody knows. */
+    val approvedSessionAt: Instant?
+        get() =
+            when (approvedSessionId) {
+                null -> null
+                sessionId -> verifiedAt
+                else -> approvedAt
+            }
+
+    /** Approved as somebody else than the account's person, and waiting for staff to say whose it is. */
+    val isHeldAsSomebodyElse: Boolean
+        get() = status == VerificationStatus.IN_REVIEW && reason == VerificationReason.IDENTITY_CHANGED
 
     /** The approval the keys came from, for reading its document again: the row's own while it stands. */
     val keyedSessionId: String? get() = if (stands) sessionId else approvedSessionId
@@ -213,6 +228,58 @@ data class Verification(
             approvedSessionId == sessionId || approvedSessionId in linkedSessions -> sessionId
             else -> approvedSessionId ?: UNKNOWN_SESSION
         }
+
+    /**
+     * The held row given back to the person it was verified as, their own approval being [standing] at the provider.
+     * The row names their session again, so nothing the provider says of the one held can touch it, and a word about
+     * theirs can. With no approval that stands there is nothing to give back but the keys: they verify again, and
+     * only they can.
+     */
+    fun keptForOwner(standing: ApprovalStanding, at: Instant): Verification {
+        val (status, reason) =
+            when (standing) {
+                ApprovalStanding.APPROVED -> VerificationStatus.VERIFIED to null
+                ApprovalStanding.DOCUMENT_EXPIRED -> VerificationStatus.EXPIRED to VerificationReason.DOCUMENT_EXPIRED
+                ApprovalStanding.NONE -> VerificationStatus.EXPIRED to VerificationReason.SESSION_EXPIRED
+            }
+        val owners = approvedSessionId.takeIf { standing != ApprovalStanding.NONE }
+        return copy(
+            status = status,
+            reason = reason,
+            isSubmitted = false,
+            sessionId = owners,
+            sessionToken = null,
+            sessionUrl = null,
+            sessionExpiresAt = null,
+            approvedIn = approvedBefore(owners),
+            approvedAt = approvedSessionAt,
+            // The held session's; when the owner's was started isn't kept.
+            startedAt = null,
+            // A date nobody knows counts as new: a recovery then asks for two ADMINs.
+            verifiedAt = if (owners == null) null else approvedSessionAt ?: at,
+            checkedAt = at,
+            updatedAt = at,
+        )
+    }
+
+    /**
+     * The held row verified after all, by the same person. The keys stay as they were: which of the two numbers was
+     * misread can't be known here, and if staff were deceived the account must still be the owner's to recover. For
+     * the same reason the session their face is known from moves only as it always does ([approvedAgain]).
+     */
+    fun acceptedAsMisread(linkedSessions: Set<String>, at: Instant): Verification =
+        copy(
+            status = VerificationStatus.VERIFIED,
+            reason = null,
+            isSubmitted = false,
+            sessionToken = null,
+            sessionUrl = null,
+            sessionExpiresAt = null,
+            approvedIn = approvedAgain(linkedSessions),
+            verifiedAt = at,
+            checkedAt = at,
+            updatedAt = at,
+        )
 
     /**
      * Whether somebody was ever verified here, so that the keys are the account's person's. Without it a key is only
@@ -272,6 +339,17 @@ data class VerificationChange(
     val reason: VerificationReason? = null,
     val isSubmitted: Boolean = false,
 )
+
+/** What the provider says now of the approval an account was verified with. */
+enum class ApprovalStanding {
+    APPROVED,
+
+    /** Still their approval, but the document has expired (or isn't the one the account's key was made from). */
+    DOCUMENT_EXPIRED,
+
+    /** Taken back, no longer known there, or never known here. */
+    NONE,
+}
 
 /** How marking a verification `VERIFIED` ended. */
 sealed interface VerifiedOutcome {

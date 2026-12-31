@@ -389,7 +389,9 @@ interface RampAdmin {
 
     /**
      * Removes a user's verification in [environment] (`SANDBOX` or `LIVE`), freeing the identity it holds, so the
-     * person can verify again on this account or another; true when there was one.
+     * person can verify again on this account or another; true when there was one. `ramp.verification_held` while it
+     * is held as `identity_changed`: a reset would hand the account to whoever verifies next, so [keepVerifiedUser]
+     * comes first.
      */
     suspend fun resetUserVerification(
         userId: UserId,
@@ -403,6 +405,26 @@ interface RampAdmin {
         environment: String,
         by: UUID,
     ): Resource<Boolean>
+
+    /**
+     * Settles a user's verification held as `identity_changed` for the person the account was verified as: the new
+     * approval is dropped and the owner keeps the account, `VERIFIED` or `EXPIRED` as their own approval is at the
+     * provider now. [updatedAt] is the one staff read; `ramp.verification_changed` when it moved since,
+     * `ramp.verification_not_held` for any other row, and `ramp.kyc_unavailable`, with nothing changed, while the
+     * provider can't be asked. The row afterwards.
+     */
+    suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification>
 
     /**
      * RO4 (2026-11-23): resolves an order in `REVIEW`, in either direction. [resolution] is one of

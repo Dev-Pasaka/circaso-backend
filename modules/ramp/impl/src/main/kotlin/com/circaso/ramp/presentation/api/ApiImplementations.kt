@@ -70,6 +70,7 @@ import com.circaso.ramp.domain.models.StaffFeeBand
 import com.circaso.ramp.domain.models.StaffOrder
 import com.circaso.ramp.domain.models.StaffOrderFilter
 import com.circaso.ramp.domain.models.StatementTotals
+import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.support.Amounts
 import com.circaso.ramp.domain.support.WithdrawalExplorer
@@ -340,6 +341,25 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
         environment: String,
         by: UUID,
     ): Resource<Boolean> = environmentOf(environment).flatMap { admin.resetMerchantVerification(merchantId, it) }
+
+    override suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.user(userId), environment, updatedAt)
+
+    override suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.merchant(merchantId), environment, updatedAt)
+
+    private suspend fun keepOwner(
+        subject: Subject,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        environmentOf(environment).flatMap { admin.keepOwner(subject, it, updatedAt) }.map { it.toOps() }
 
     override suspend fun resolve(
         orderId: RampOrderId,

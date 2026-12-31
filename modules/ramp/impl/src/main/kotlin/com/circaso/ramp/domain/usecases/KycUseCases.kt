@@ -11,6 +11,7 @@ import com.circaso.ramp.domain.models.KycView
 import com.circaso.ramp.domain.models.MerchantState
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationStatus
@@ -22,6 +23,7 @@ import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
@@ -32,6 +34,7 @@ import com.circaso.shared.UserId
 import com.circaso.shared.Uuid7
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -248,27 +251,40 @@ class UnblockUser(private val blocks: BlockRepository) {
 
 /**
  * Staff's way out of a dead end: removes a subject's verification in one environment, which frees the identity it
- * holds, so the person can verify again (on this account or another). Whether there was one to remove.
+ * holds, so the person can verify again (on this account or another). Whether there was one to remove. Refused while
+ * the account is held as somebody else's: [KeepVerifiedOwner] is the way out of that.
  */
-class ResetVerification(
-    private val rows: VerificationRepository,
-    private val verifications: Verifications,
-    private val transactor: Transactor,
-    private val outbox: RampOutbox,
-    private val bus: EventBus,
-    private val clock: Clock,
-) {
-    suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> {
-        val now = clock.instant()
-        // A user's live verification going away takes their verified badge with it (`ramp.UserVerificationChanged`).
-        val (removed, event) =
-            transactor.run("kyc.reset") {
-                val removed = rows.delete(subject, environment)
-                removed to removed?.let { verifications.removal(it, now) }?.also { outbox.write(it) }
-            }
-        event?.let { bus.publish(it) }
-        return Resource.success(removed != null)
+class ResetVerification(private val verifications: Verifications) {
+    suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> =
+        verifications.reset(subject, environment)
+}
+
+/**
+ * Staff decided that somebody else verified a held account: the new approval is dropped and the owner keeps it.
+ * [readAt] is the `updatedAt` staff decided on. A merchant must exist.
+ */
+class KeepVerifiedOwner(private val merchants: MerchantRepository, private val held: HeldIdentities) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Verification> {
+        val isUnknownMerchant = subject.kind == SubjectKind.MERCHANT && merchants.find(MerchantId(subject.id)) == null
+        if (isUnknownMerchant) return Resource.error(RampError.MerchantNotFound)
+        return held.keepOwner(subject, environment, readAt)
     }
+}
+
+/**
+ * Staff proved that a held account's new approval is the same person's, their ID number read wrongly once.
+ * **Nothing calls this:** it waits for the approval of two ADMINs, which the ops module doesn't have yet (ops.md).
+ */
+class AcceptMisreadIdentity(private val held: HeldIdentities) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Verification> = held.acceptMisreading(subject, environment, readAt)
 }
 
 /**
@@ -315,9 +331,9 @@ class GetMerchantVerification(private val rows: VerificationRepository, private 
 }
 
 /** Staff resetting a merchant's verification: the merchant must exist. */
-class ResetMerchantVerification(private val merchants: MerchantRepository, private val rows: VerificationRepository) {
+class ResetMerchantVerification(private val merchants: MerchantRepository, private val verifications: Verifications) {
     suspend operator fun invoke(merchantId: MerchantId, environment: KycEnvironment): Resource<Boolean> {
         merchants.find(merchantId) ?: return Resource.error(RampError.MerchantNotFound)
-        return Resource.success(rows.delete(Subject.merchant(merchantId), environment) != null)
+        return verifications.reset(Subject.merchant(merchantId), environment)
     }
 }

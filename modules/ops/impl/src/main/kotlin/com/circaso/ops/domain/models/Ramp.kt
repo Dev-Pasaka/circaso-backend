@@ -6,6 +6,7 @@ import com.circaso.ramp.api.OpsPricingSettings
 import com.circaso.ramp.api.OpsRampOrderCursor
 import com.circaso.ramp.api.OpsRampPeriod
 import com.circaso.shared.Network
+import java.time.Instant
 
 /** Which of a ramp merchant's orders staff ask for: any day when [period] is null, any state when [state] is. */
 data class RampMerchantOrdersQuery(
@@ -15,6 +16,12 @@ data class RampMerchantOrdersQuery(
     val state: String?,
     val after: OpsRampOrderCursor?,
 )
+
+/**
+ * Settling a verification held as `identity_changed`: the environment, the `updatedAt` it was read at (staff decide
+ * on that check, not on one that came after), and why.
+ */
+data class HeldVerificationDecision(val environment: String, val updatedAt: Instant, val reason: String)
 
 /** A change of a network and direction's engine settings: the document, the version it was read at, and why. */
 data class RampEngineSettingsUpdate(

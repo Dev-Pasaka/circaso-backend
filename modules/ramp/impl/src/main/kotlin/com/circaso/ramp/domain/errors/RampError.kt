@@ -31,6 +31,41 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
+    /** Staff settle only an account held as `identity_changed`; this one isn't, or somebody just settled it. */
+    data object VerificationNotHeld : RampError(
+        "ramp.verification_not_held",
+        "This account isn't held for a changed identity. Reload it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The held verification moved since staff read it: what they decided on may be another check. */
+    data object VerificationChanged : RampError(
+        "ramp.verification_changed",
+        "This verification changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** A reset would erase the owner's keys and the session their face is known from. */
+    data object VerificationHeld : RampError(
+        "ramp.verification_held",
+        "This account is held because somebody else may have verified it. Keep the owner instead of resetting it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The new approval no longer stands, gives no ID number, or is somebody's who is barred or has an account. */
+    data object VerificationNotAcceptable : RampError(
+        "ramp.verification_not_acceptable",
+        "The new approval can't be accepted for this account.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The same code as [KycUnavailable], worded for staff: nothing was changed. */
+    data object VerificationUnreadable : RampError(
+        "ramp.kyc_unavailable",
+        "The identity provider can't be asked right now, so nothing was changed. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
     /** The identity provider can't be reached right now. */
     data object KycUnavailable : RampError(
         "ramp.kyc_unavailable",

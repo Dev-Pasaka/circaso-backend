@@ -4,6 +4,7 @@ import com.circaso.identity.api.AccountAdmin
 import com.circaso.ops.domain.errors.OpsError
 import com.circaso.ops.domain.models.Actor
 import com.circaso.ops.domain.models.AuditAction
+import com.circaso.ops.domain.models.HeldVerificationDecision
 import com.circaso.ops.domain.models.RampMerchantOrdersQuery
 import com.circaso.ops.domain.support.AuditTrail
 import com.circaso.ops.domain.support.Reasons
@@ -23,12 +24,14 @@ import com.circaso.ramp.api.OpsRampResolved
 import com.circaso.ramp.api.OpsRampSettings
 import com.circaso.ramp.api.OpsRampSettingsChange
 import com.circaso.ramp.api.OpsRampUserVerification
+import com.circaso.ramp.api.OpsRampVerification
 import com.circaso.ramp.api.OpsRampWithdrawals
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import com.circaso.shared.map
 
 /** The ramp's partner merchants and their states, newest first (decision 2026-11-22). */
 class GetRampMerchants(private val ramp: RampAdmin) {
@@ -358,6 +361,53 @@ class ResetRampMerchantVerification(private val ramp: RampAdmin, private val tra
         ) { ramp.resetMerchantVerification(merchantId, environment, actor.staffId) }
     }
 }
+
+/**
+ * Settles a user's held verification for the owner the account already had (the ramp's `identity_changed`): the new
+ * approval is dropped. A reason is required and audited; the line says how the row stands afterwards.
+ */
+class KeepRampUserOwner(private val ramp: RampAdmin, private val trail: AuditTrail) {
+    suspend operator fun invoke(
+        actor: Actor,
+        userId: UserId,
+        decision: HeldVerificationDecision,
+    ): Resource<OpsRampUserVerification> {
+        val why = Reasons.check(decision.reason) ?: return Resource.error(OpsError.ReasonRequired)
+        val kept =
+            trail.record<OpsRampVerification>(
+                actor,
+                AuditAction.RAMP_VERIFICATION_KEEP_OWNER,
+                userId.toString(),
+                reason = why,
+                detail = decision.asked(),
+                outcome = { it.kept() },
+            ) { ramp.keepVerifiedUser(userId, decision.environment, decision.updatedAt) }
+        return kept.map { ramp.userVerification(userId) }
+    }
+}
+
+/** The same for a merchant; their verification as it stands afterwards. */
+class KeepRampMerchantOwner(private val ramp: RampAdmin, private val trail: AuditTrail) {
+    suspend operator fun invoke(
+        actor: Actor,
+        merchantId: MerchantId,
+        decision: HeldVerificationDecision,
+    ): Resource<OpsRampVerification> {
+        val why = Reasons.check(decision.reason) ?: return Resource.error(OpsError.ReasonRequired)
+        return trail.record<OpsRampVerification>(
+            actor,
+            AuditAction.RAMP_MERCHANT_VERIFICATION_KEEP_OWNER,
+            merchantId.toString(),
+            reason = why,
+            detail = decision.asked(),
+            outcome = { it.kept() },
+        ) { ramp.keepVerifiedMerchant(merchantId, decision.environment, decision.updatedAt) }
+    }
+}
+
+private fun HeldVerificationDecision.asked() = "keep the owner ${environment.trim().uppercase()}"
+
+private fun OpsRampVerification.kept() = listOfNotNull("kept the owner $environment:", status, reason).joinToString(" ")
 
 /**
  * RO4 (2026-11-23): resolves a ramp order in `REVIEW`, either direction: mark it paid (with the M-Pesa receipt staff

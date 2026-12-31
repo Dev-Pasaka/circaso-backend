@@ -97,6 +97,8 @@ class RampKycRoutesTest {
                         remove("/blocks/$user?reason=Cleared", role),
                         post("/users/$user/verification/reset", reset, role),
                         post("/merchants/$merchant/verification/reset", reset, role),
+                        post("/users/$user/verification/keep-owner", keepOwner(), role),
+                        post("/merchants/$merchant/verification/keep-owner", keepOwner(), role),
                     )
                 assertTrue(refused.all { it.status == HttpStatusCode.Forbidden }, "$role")
             }
@@ -248,6 +250,52 @@ class RampKycRoutesTest {
                     """{"environment":"SANDBOX","reason":"Wrong document"}""",
                 )
             assertEquals(HttpStatusCode.NotFound, missing.status)
+        }
+
+    private fun keepOwner(updatedAt: String = "$at", reason: String = "Didit shows another face") =
+        """{"environment":"LIVE","updatedAt":"$updatedAt","reason":"$reason"}"""
+
+    @Test
+    fun `keeping the owner of a held account needs a reason and the reading it is about, and is audited`() =
+        testApplication {
+            application { harness.install(this) }
+            val user = harness.accounts.add()
+            val merchant = ramp.add()
+            val held = listOf(verification("LIVE", "IN_REVIEW", "identity_changed"))
+            ramp.verifications[user] = held
+            ramp.merchantVerifications[merchant] = held
+            val path = "/users/$user/verification/keep-owner"
+
+            assertEquals(HttpStatusCode.BadRequest, post(path, keepOwner(reason = "")).status)
+            for (unread in listOf("", "2026-11-22", "yesterday")) {
+                val refused = post(path, keepOwner(updatedAt = unread))
+                assertEquals(HttpStatusCode.BadRequest, refused.status, unread)
+                assertTrue("updatedAt" in refused.bodyAsText())
+            }
+            assertTrue(harness.audit.entries.isEmpty())
+
+            val stale = post(path, keepOwner(updatedAt = "2026-11-22T11:00:00Z"))
+            assertEquals(HttpStatusCode.Conflict, stale.status)
+            assertTrue("ramp.verification_changed" in stale.bodyAsText())
+            val failed = lines("user.ramp_verification_keep_owner").single()
+            assertEquals(AuditOutcome.FAILED to "ramp.verification_changed", failed.outcome to failed.errorCode)
+
+            val kept = post(path, keepOwner())
+            assertEquals(HttpStatusCode.OK, kept.status, kept.bodyAsText())
+            assertTrue("\"status\":\"EXPIRED\",\"reason\":\"document_expired\"" in kept.bodyAsText())
+            assertTrue("\"blocked\":false" in kept.bodyAsText(), "answers the user as they stand now")
+            val line = lines("user.ramp_verification_keep_owner").last()
+            assertEquals(user.toString() to "user", line.targetId to line.targetType)
+            assertEquals("Didit shows another face", line.reason)
+            assertEquals("kept the owner LIVE: EXPIRED document_expired", line.detail)
+            assertEquals(HttpStatusCode.Conflict, post(path, keepOwner()).status, "settled already")
+
+            val forMerchant = post("/merchants/$merchant/verification/keep-owner", keepOwner())
+            assertEquals(HttpStatusCode.OK, forMerchant.status, forMerchant.bodyAsText())
+            assertTrue("\"environment\":\"LIVE\",\"status\":\"EXPIRED\"" in forMerchant.bodyAsText())
+            val merchantLine = lines("ramp_merchant.verification_keep_owner").single()
+            assertEquals(merchant.toString() to "ramp_merchant", merchantLine.targetId to merchantLine.targetType)
+            assertEquals(2, ramp.kept.size)
         }
 
     @Test

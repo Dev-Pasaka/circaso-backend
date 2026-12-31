@@ -173,6 +173,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
@@ -250,6 +251,7 @@ import com.circaso.ramp.domain.usecases.HandlePaymentCallback
 import com.circaso.ramp.domain.usecases.HandlePayoutCallback
 import com.circaso.ramp.domain.usecases.HandleSaleTransfer
 import com.circaso.ramp.domain.usecases.HasOpenOrder
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKesWithdrawals
@@ -556,6 +558,7 @@ fun rampModule(config: Config): Module =
             )
         }
         single<KycGate> { get<Verifications>() }
+        single { HeldIdentities(get(), get(), get(), get(), get(), get(), get(), get(), clock) }
         single { RecoveryCheckBook(get(), get(), get(), get(), get(), get(), clock) }
         single { Gates(get(), get(), get()) }
         single { EngineBook(get(), get(), clock) }
@@ -744,9 +747,10 @@ fun rampModule(config: Config): Module =
         single { ListBlocks(get()) }
         single { BlockUser(get(), get(), get(), clock) }
         single { UnblockUser(get()) }
-        single { ResetVerification(get(), get(), get(), get(), get(), clock) }
+        single { ResetVerification(get()) }
         single { AnnounceVerifications(get(), get(), get(), get(), clock) }
         single { ResetMerchantVerification(get(), get()) }
+        single { KeepVerifiedOwner(get(), get()) }
         single { ListKycProviders(get()) }
         single { CreateQuote(get(), get(), get(), get(), clock, get(), get()) }
         single { PurchaseRouting(get(), get(), get(), clock) }
@@ -938,6 +942,7 @@ fun rampModule(config: Config): Module =
                 unblockUser = get(),
                 resetVerification = get(),
                 resetMerchantVerificationUseCase = get(),
+                keepVerifiedOwner = get(),
                 resolveOrder = get(),
                 listStaffWithdrawals = get(),
             )

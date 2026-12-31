@@ -71,6 +71,8 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     RAMP_UNBLOCK("user.ramp_unblock", AuditTarget.USER),
     RAMP_VERIFICATION_RESET("user.ramp_verification_reset", AuditTarget.USER),
     RAMP_MERCHANT_VERIFICATION_RESET("ramp_merchant.verification_reset", AuditTarget.RAMP_MERCHANT),
+    RAMP_VERIFICATION_KEEP_OWNER("user.ramp_verification_keep_owner", AuditTarget.USER),
+    RAMP_MERCHANT_VERIFICATION_KEEP_OWNER("ramp_merchant.verification_keep_owner", AuditTarget.RAMP_MERCHANT),
     RAMP_ENGINE_SETTINGS_UPDATE("ramp_engine_settings.update", AuditTarget.RAMP_ENGINE_SETTINGS),
     RAMP_PRICING_UPDATE("ramp_pricing.update", AuditTarget.RAMP_PRICING),
     RAMP_MERCHANT_TIER("ramp_merchant.tier", AuditTarget.RAMP_MERCHANT),

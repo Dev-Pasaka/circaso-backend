@@ -1373,12 +1373,12 @@ class MemoryVerifications : VerificationRepository {
                 identityKey = before?.identityKey ?: verification.identityKey,
                 personKey = before?.personKey ?: verification.personKey,
                 approvedIn =
-                    if (before ==
-                        null
-                    ) {
-                        verification.approvedIn
+                    if (before == null) verification.approvedIn else before.approvedBefore(verification.sessionId),
+                approvedAt =
+                    if (before == null || before.sessionId == verification.sessionId) {
+                        before?.approvedAt
                     } else {
-                        before.approvedBefore(verification.sessionId)
+                        before.approvedSessionAt
                     },
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
@@ -1412,17 +1412,7 @@ class MemoryVerifications : VerificationRepository {
         val row =
             rows[subject to environment]?.takeIf { it.sessionId == sessionId } ?: return VerifiedOutcome.AlreadyThere
         if (row.status == VerificationStatus.VERIFIED) return VerifiedOutcome.AlreadyThere
-        val taken =
-            rows.values.any {
-                val isSame =
-                    (identityKey != null && it.identityKey == identityKey) ||
-                        (personKey != null && it.personKey == personKey)
-                isSame &&
-                    it.environment == environment &&
-                    it.subject.kind == subject.kind &&
-                    it.subject != subject
-            }
-        if (taken) return VerifiedOutcome.IdentityInUse
+        if (isTaken(subject, environment, identityKey, personKey)) return VerifiedOutcome.IdentityInUse
         if (!row.mayBecome(identityKey, personKey)) return VerifiedOutcome.IdentityChanged
         val verified =
             row.copy(
@@ -1495,6 +1485,31 @@ class MemoryVerifications : VerificationRepository {
 
     override suspend fun lock(subject: Subject) = ofSubject(subject)
 
+    override suspend fun isTaken(
+        subject: Subject,
+        environment: KycEnvironment,
+        identityKey: String?,
+        personKey: String?,
+    ) = rows.values.any {
+        val isSame =
+            (identityKey != null && it.identityKey == identityKey) || (personKey != null && it.personKey == personKey)
+        isSame &&
+            it.environment == environment &&
+            it.subject.kind == subject.kind &&
+            it.subject != subject
+    }
+
+    override suspend fun settleHeld(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+        settle: (Verification) -> Verification,
+    ): Verification? =
+        rows[subject to environment]
+            ?.takeIf { it.isHeldAsSomebodyElse && it.updatedAt == readAt }
+            ?.let(settle)
+            ?.also { rows[subject to environment] = it }
+
     override suspend fun hold(
         subject: Subject,
         environment: KycEnvironment,
@@ -1503,14 +1518,7 @@ class MemoryVerifications : VerificationRepository {
         at: Instant,
     ): VerifiedOutcome {
         val row = rows[subject to environment] ?: return VerifiedOutcome.AlreadyThere
-        val taken =
-            rows.values.any {
-                it.identityKey == identityKey &&
-                    it.environment == environment &&
-                    it.subject.kind == subject.kind &&
-                    it.subject != subject
-            }
-        if (taken) return VerifiedOutcome.IdentityInUse
+        if (isTaken(subject, environment, identityKey, null)) return VerifiedOutcome.IdentityInUse
         val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
         val moved = move(subject, environment, sessionId, held, at) ?: return VerifiedOutcome.AlreadyThere
         val kept = moved.copy(identityKey = row.identityKey?.takeIf { row.wasVerified } ?: identityKey)

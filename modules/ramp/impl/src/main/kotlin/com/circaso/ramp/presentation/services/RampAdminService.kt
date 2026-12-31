@@ -29,6 +29,7 @@ import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetUserVerifications
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKycProviders
@@ -46,6 +47,7 @@ import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import java.time.Instant
 
 /** What staff ask the ramp, behind `ramp:api`'s `RampAdmin`. No logic of its own: each method is one use case. */
 class RampAdminService(
@@ -68,6 +70,7 @@ class RampAdminService(
     private val unblockUser: UnblockUser,
     private val resetVerification: ResetVerification,
     private val resetMerchantVerificationUseCase: ResetMerchantVerification,
+    private val keepVerifiedOwner: KeepVerifiedOwner,
     private val resolveOrder: ResolveOrder,
     private val listStaffWithdrawals: ListStaffWithdrawals,
 ) {
@@ -101,6 +104,12 @@ class RampAdminService(
 
     suspend fun resetMerchantVerification(merchantId: MerchantId, environment: KycEnvironment): Resource<Boolean> =
         resetMerchantVerificationUseCase(merchantId, environment)
+
+    suspend fun keepOwner(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Verification> = keepVerifiedOwner(subject, environment, readAt)
 
     suspend fun overview(network: Network, period: Period?): Resource<RampOverview> = getRampOverview(network, period)
 

@@ -51,6 +51,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
@@ -80,6 +81,7 @@ import com.circaso.ramp.domain.support.TestPayouts
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
+import com.circaso.ramp.domain.usecases.AcceptMisreadIdentity
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
@@ -116,6 +118,7 @@ import com.circaso.ramp.domain.usecases.HandleKycNotification
 import com.circaso.ramp.domain.usecases.HandlePaymentCallback
 import com.circaso.ramp.domain.usecases.HandlePayoutCallback
 import com.circaso.ramp.domain.usecases.HandleSaleTransfer
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListKesWithdrawals
 import com.circaso.ramp.domain.usecases.ListMerchantOrders
@@ -469,7 +472,21 @@ class Harness {
     val listBlocks = ListBlocks(blocks)
     val blockUser = BlockUser(verificationRows, blocks, transactor, clock)
     val unblockUser = UnblockUser(blocks)
-    val resetVerification = ResetVerification(verificationRows, verifications, transactor, outbox, bus, clock)
+    val resetVerification = ResetVerification(verifications)
+    val heldIdentities =
+        HeldIdentities(
+            verificationRows,
+            blocks,
+            kycProviders,
+            identities,
+            verifications,
+            transactor,
+            outbox,
+            bus,
+            clock,
+        )
+    val keepOwner = KeepVerifiedOwner(merchants, heldIdentities)
+    val acceptMisread = AcceptMisreadIdentity(heldIdentities)
     val announceVerifications = AnnounceVerifications(verificationRows, verifications, outbox, bus, clock)
     val createQuote = CreateQuote(gates, accounts, pricing, quotes, clock, payoutFees, collectionFees)
     val purchases = PurchaseRouting(engine, flow, counters, clock)

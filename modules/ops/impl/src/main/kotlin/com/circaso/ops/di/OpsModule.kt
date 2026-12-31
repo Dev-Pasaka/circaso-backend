@@ -72,6 +72,8 @@ import com.circaso.ops.domain.usecases.GetUserAccount
 import com.circaso.ops.domain.usecases.GetUserDevices
 import com.circaso.ops.domain.usecases.GetUserWallets
 import com.circaso.ops.domain.usecases.GetWalletNetworks
+import com.circaso.ops.domain.usecases.KeepRampMerchantOwner
+import com.circaso.ops.domain.usecases.KeepRampUserOwner
 import com.circaso.ops.domain.usecases.ListAudit
 import com.circaso.ops.domain.usecases.ListEmailTemplates
 import com.circaso.ops.domain.usecases.ListFeeDestinations
@@ -335,6 +337,8 @@ fun opsModule(config: Config): Module =
         single { UnblockRampUser(get(), get()) }
         single { ResetRampUserVerification(get(), get()) }
         single { ResetRampMerchantVerification(get(), get()) }
+        single { KeepRampUserOwner(get(), get()) }
+        single { KeepRampMerchantOwner(get(), get()) }
         single { ResolveRampOrder(get(), get()) }
         single { GetRampProviderFees(get()) }
         single {
@@ -355,6 +359,8 @@ fun opsModule(config: Config): Module =
                 unblockRampUser = get(),
                 resetRampUserVerification = get(),
                 resetRampMerchantVerification = get(),
+                keepRampUserOwner = get(),
+                keepRampMerchantOwner = get(),
                 resolveRampOrder = get(),
                 getRampMerchantWithdrawals = get(),
                 getRampProviderFees = get(),

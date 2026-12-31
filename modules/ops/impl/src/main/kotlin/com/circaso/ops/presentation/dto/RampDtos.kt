@@ -57,6 +57,17 @@ data class RampBlockRequest(val userId: String = "", val reason: String = "")
 @Serializable
 data class RampVerificationResetRequest(val environment: String = "", val reason: String = "")
 
+/**
+ * Keeping the owner of a verification held as `identity_changed`: which environment (SANDBOX | LIVE), its `updatedAt`
+ * exactly as it was read, and why.
+ */
+@Serializable
+data class RampVerificationKeepOwnerRequest(
+    val environment: String = "",
+    val updatedAt: String = "",
+    val reason: String = "",
+)
+
 @Serializable
 data class RampVerificationResetResponse(val removed: Boolean)
 
