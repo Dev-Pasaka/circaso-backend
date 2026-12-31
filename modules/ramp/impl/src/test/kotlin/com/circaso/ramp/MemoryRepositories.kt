@@ -1395,14 +1395,7 @@ class MemoryVerifications : VerificationRepository {
         val isThere =
             row.status == change.status && row.reason == change.reason && row.isSubmitted == change.isSubmitted
         if (isThere) return null
-        val moved =
-            row.copy(
-                status = change.status,
-                reason = change.reason,
-                isSubmitted = change.isSubmitted,
-                checkedAt = at,
-                updatedAt = at,
-            )
+        val moved = row.movedTo(change, at)
         rows[subject to environment] = moved
         return moved
     }

@@ -134,6 +134,7 @@ data class Verification(
     val startedAt: Instant?,
     /** When the provider was last asked about the session. */
     val checkedAt: Instant,
+    /** When the row's own session was approved; null again once that approval is taken back ([movedTo]). */
     val verifiedAt: Instant?,
     val createdAt: Instant,
     val updatedAt: Instant,
@@ -166,6 +167,26 @@ data class Verification(
 
     /** The approval the keys came from, for reading its document again: the row's own while it stands. */
     val keyedSessionId: String? get() = if (stands) sessionId else approvedSessionId
+
+    /**
+     * The row at [change], for every outcome but an approval. Only its document expiring leaves an approval standing;
+     * whatever else the provider says takes it back for good: the session keeps its name, so it is known that
+     * somebody was verified, and loses its [verifiedAt], so the document expiring later can't make it stand again.
+     */
+    fun movedTo(change: VerificationChange, at: Instant): Verification {
+        val isExpiry =
+            change.status == VerificationStatus.EXPIRED && change.reason == VerificationReason.DOCUMENT_EXPIRED
+        val isTakenBack = verifiedAt != null && !(stands && isExpiry)
+        return copy(
+            status = change.status,
+            reason = change.reason,
+            isSubmitted = change.isSubmitted,
+            approvedIn = if (isTakenBack && environment == KycEnvironment.LIVE) approvedIn ?: sessionId else approvedIn,
+            verifiedAt = verifiedAt.takeUnless { isTakenBack },
+            checkedAt = at,
+            updatedAt = at,
+        )
+    }
 
     /**
      * [approvedIn] once another session replaces the row's: an approval that stands gets its name, and one that was

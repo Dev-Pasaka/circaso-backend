@@ -583,6 +583,49 @@ class KycDataTest {
         }
 
     @Test
+    fun `an approval taken back never stands again because its document expired`() =
+        runBlocking<Unit> {
+            val takenBack =
+                listOf(
+                    VerificationChange(VerificationStatus.DECLINED, VerificationReason.DOCUMENT),
+                    VerificationChange(VerificationStatus.IN_REVIEW),
+                    VerificationChange(VerificationStatus.PENDING, VerificationReason.RESUBMISSION_REQUESTED),
+                )
+            // As this server names the session, and as an older one leaves it.
+            for (named in listOf(true, false)) {
+                for (change in takenBack) {
+                    val row = started(user())
+                    val (subject, environment, session) = Triple(row.subject, row.environment, row.sessionId!!)
+                    rows.verify(subject, environment, session, "card-$session", null, now)
+                    if (!named) sql("UPDATE ramp.verifications SET approved_session_id = NULL")
+
+                    rows.move(subject, environment, session, change, now)
+                    rows.move(subject, environment, session, documentExpired, now)
+
+                    assertNull(live(subject).approvedSessionId, "$change")
+                    assertTrue(live(subject).wasVerified, "the account keeps its person")
+                    val next = started(subject)
+                    assertNull(live(subject).approvedSessionId, "$change")
+                    val other = rows.verify(subject, environment, next.sessionId!!, "other", "somebody else", now)
+                    assertEquals(VerifiedOutcome.IdentityChanged, other)
+                }
+            }
+        }
+
+    @Test
+    fun `an approval an older server took back doesn't stand again either`() =
+        runBlocking<Unit> {
+            val row = started(user())
+            rows.verify(row.subject, row.environment, row.sessionId!!, "card-1", "person-1", now)
+            sql("UPDATE ramp.verifications SET status = 'DECLINED', reason = 'document'")
+
+            rows.move(row.subject, row.environment, row.sessionId!!, documentExpired, now)
+
+            assertNull(live(row.subject).approvedSessionId)
+            assertTrue(live(row.subject).wasVerified)
+        }
+
+    @Test
     fun `a session put back by the same reviewer who took it away is the approved one again`() =
         runBlocking<Unit> {
             val amina = user()

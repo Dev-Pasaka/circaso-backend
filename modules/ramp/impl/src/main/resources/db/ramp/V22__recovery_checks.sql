@@ -26,8 +26,9 @@ CREATE INDEX recovery_checks_matched_idx ON ramp.recovery_checks (decided_at) WH
 
 -- Who was really verified, and in which session their face is known from: kept while later checks run, and moved by a
 -- later approval only when its face is linked to it, so a new check can't hide whose the account is. '' says
--- "verified, in a session nobody can name any more". An older server never writes it; the code
--- reads the row's own session first and takes a person_key as proof too.
+-- "verified, in a session nobody can name any more". An older server never writes it, so
+-- the code reads this column first and the row's own session only where it is null or names that same session, while
+-- that approval stands. A person_key or a verified_at says "verified" too.
 ALTER TABLE ramp.verifications ADD COLUMN approved_session_id text;
 UPDATE ramp.verifications SET approved_session_id = session_id
     WHERE environment = 'LIVE'

@@ -134,15 +134,20 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         at: Instant,
     ): Verification? =
         database.tx("verifications.move") {
-            VerificationsTable
-                .updateReturning(where = { onSession(subject, environment, sessionId) and isNot(change) }) {
-                    it[status] = change.status.name
-                    it[reason] = change.reason?.code
-                    it[submitted] = change.isSubmitted
-                    it[checkedAt] = at
-                    it[updatedAt] = at
-                }.map { it.toVerification() }
-                .singleOrNull()
+            val current = onSession(subject, environment, sessionId)
+            val moved = locked(current)?.takeUnless { it.isAt(change) }?.movedTo(change, at)
+            if (moved != null) {
+                VerificationsTable.update({ current }) {
+                    it[status] = moved.status.name
+                    it[reason] = moved.reason?.code
+                    it[submitted] = moved.isSubmitted
+                    it[approvedSessionId] = moved.approvedIn
+                    it[verifiedAt] = moved.verifiedAt
+                    it[checkedAt] = moved.checkedAt
+                    it[updatedAt] = moved.updatedAt
+                }
+            }
+            moved
         }
 
     override suspend fun verify(
@@ -412,22 +417,6 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
         environment: KycEnvironment,
         sessionId: String,
     ): Op<Boolean> = row(subject, environment) and (VerificationsTable.sessionId eq sessionId)
-
-    /**
-     * The row isn't already exactly at [change]: another status, the same status for another reason, or the same of
-     * both with the person's part newly finished (or no longer).
-     */
-    private fun isNot(change: VerificationChange): Op<Boolean> {
-        val otherStatus =
-            (VerificationsTable.status neq change.status.name) or
-                (VerificationsTable.submitted neq change.isSubmitted)
-        val reason = change.reason?.code
-        return if (reason == null) {
-            otherStatus or VerificationsTable.reason.isNotNull()
-        } else {
-            otherStatus or VerificationsTable.reason.isNull() or (VerificationsTable.reason neq reason)
-        }
-    }
 
     private fun ResultRow.toVerification() =
         Verification(
