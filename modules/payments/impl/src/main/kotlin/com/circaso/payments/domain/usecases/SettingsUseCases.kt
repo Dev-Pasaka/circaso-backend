@@ -4,6 +4,8 @@ import com.circaso.integrations.api.PaymentPartners
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.OffRampState
 import com.circaso.payments.domain.models.OfferedPartner
+import com.circaso.payments.domain.models.OnRampChange
+import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.payments.domain.models.SettingsChange
@@ -33,7 +35,8 @@ class GetSettings(
  * partners this server offers, each once.
  *
  * Turning payments `OFF` is never refused for its partners: a stop must work even when one of them is no longer
- * offered here. The check comes back when they are turned on again.
+ * offered here. The check comes back when they are turned on again. Topping up and cashing out are stopped each on its
+ * own, so what is wrong with one that isn't being changed never stands in the way of stopping the other.
  */
 class UpdateSettings(
     private val rows: SettingsRepository,
@@ -46,24 +49,40 @@ class UpdateSettings(
         settings: PaymentSettings,
         ordersAllowed: Int?,
         by: String,
+        onRamp: OnRampChange = OnRampChange(),
     ): Resource<SettingsChange> {
-        val isStop = settings.offRampState == OffRampState.OFF
+        val before = rows.load()[settings.network] ?: book.of(settings.network)
+        val isOffRampSame =
+            settings.offRampState == before.offRampState && settings.offRampPartners == before.offRampPartners
+        val isOffRampChecked = settings.offRampState != OffRampState.OFF && !(isStop(onRamp) && isOffRampSame)
         val names = settings.offRampPartners
-        problem(names).takeUnless { isStop }?.let {
-            return Resource.error(PaymentsError.SettingsInvalid("offRampPartners", it))
+        if (isOffRampChecked) {
+            problem(names)?.let { return Resource.error(PaymentsError.SettingsInvalid("offRampPartners", it)) }
+        }
+        onRampProblem(before, onRamp)?.let {
+            return Resource.error(PaymentsError.SettingsInvalid("onRampPartners", it))
         }
         if (ordersAllowed != null && ordersAllowed !in 0..MOST_ORDERS) {
             return Resource.error(PaymentsError.SettingsInvalid("ordersAllowed", "must be 0 to $MOST_ORDERS"))
         }
         val wanted = settings.copy(offRampPartners = names.distinct())
-        val before = rows.load()[settings.network] ?: book.of(settings.network)
         // Everything the answer needs is read before the write: a failure after it would report a saved change as lost.
         val offered = partners.offeredOn(settings.network)
         val after =
-            rows.update(wanted, ordersAllowed, by, clock.instant())
+            rows.update(wanted, ordersAllowed, by, clock.instant(), onRamp.copy(partners = onRamp.partners?.distinct()))
                 ?: return Resource.error(PaymentsError.SettingsChanged)
         book.invalidate()
         return Resource.success(SettingsChange(before, after, offered))
+    }
+
+    private fun isStop(onRamp: OnRampChange): Boolean = onRamp.state == OnRampState.OFF
+
+    /** What is wrong with the partners topping up would have; null when it stays as it is or is off. */
+    private fun onRampProblem(before: PaymentSettings, change: OnRampChange): String? {
+        val state = change.state ?: before.onRampState
+        val names = change.partners ?: before.onRampPartners
+        val isSame = state == before.onRampState && names == before.onRampPartners
+        return if (isSame || state == OnRampState.OFF) null else problem(names)
     }
 
     private fun problem(names: List<String>): String? =

@@ -10,6 +10,8 @@ object SettingsTable : Table("payments.settings") {
     val offRampState = text("off_ramp_state")
     val offRampPartners = text("off_ramp_partners")
     val ordersAllowed = integer("orders_allowed").default(0)
+    val onRampState = text("on_ramp_state").default("OFF")
+    val onRampPartners = text("on_ramp_partners").default("")
     val updatedBy = text("updated_by").nullable()
     val updatedAt = timestamp("updated_at")
     val version = long("version").default(0)

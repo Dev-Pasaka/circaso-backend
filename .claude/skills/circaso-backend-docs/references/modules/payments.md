@@ -45,6 +45,8 @@ Ramp calls `payments:api`; payments never depends on ramp.
 
 `orders_allowed` is how many more orders may be made on the network, whatever the state. Each takes one, in the transaction that writes the order, and it isn't given back. At 0 nobody can start, and R1 says so. Taking one doesn't change the row's version, so an order never makes a staff change fail.
 
+**Topping up has its own switch and partners** (2027-01-01): `on_ramp_state` and `on_ramp_partners`, `OFF` and empty until staff open them, with the same preview list. `PaymentGate.openOnRamp(userId, network)` answers as `open` does. A staff change that leaves them out leaves them as they are, so an older admin page can't change them by not knowing them. What is wrong with the partners of one never stops the other from being turned `OFF`.
+
 **Turning payments `OFF` is always accepted**, even when a chosen partner is no longer offered. `PREVIEW` and `ON` refuse a partner this server doesn't offer.
 
 **`ON` can't mislead people.** They are told they can cash out only while a partner is offered, orders are allowed and its live limits were just read. Without a partner that has a consent wording, everybody stays with the merchants.
@@ -219,6 +221,10 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 - `payments.outbox`.
 
 `V4__missing_at_partner.sql` adds `partner_missing_since` and `partner_missing_at` to `payments.orders`, both or neither.
+
+`V5__partner_kyc.sql` adds `on_ramp_state` and `on_ramp_partners` to `payments.settings`, and:
+
+- `payments.partner_kyc`: primary key `(user_id, partner, network)`: where a person stands with the partner's own identity check as it last said (`state`; null: asked, not answered), the wording they agreed to and when, `checked_at`, `passed_at`. Never a name, a document, an email, a link or the partner's words.
 
 The payee is kept masked. Neither the email nor the IP address is stored.
 
