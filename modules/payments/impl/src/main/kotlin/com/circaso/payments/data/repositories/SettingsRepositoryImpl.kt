@@ -3,6 +3,8 @@ package com.circaso.payments.data.repositories
 import com.circaso.infrastructure.api.Database
 import com.circaso.payments.data.tables.SettingsTable
 import com.circaso.payments.domain.models.OffRampState
+import com.circaso.payments.domain.models.OnRampChange
+import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.repositories.SettingsRepository
 import com.circaso.shared.Network
@@ -42,6 +44,8 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 it[offRampState] = settings.offRampState.name
                 it[offRampPartners] = settings.offRampPartners.joinToString(SEPARATOR)
                 it[ordersAllowed] = settings.ordersAllowed
+                it[onRampState] = settings.onRampState.name
+                it[onRampPartners] = settings.onRampPartners.joinToString(SEPARATOR)
                 it[updatedBy] = settings.updatedBy
                 it[updatedAt] = settings.updatedAt
                 it[version] = settings.version
@@ -54,6 +58,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
         ordersAllowed: Int?,
         by: String,
         at: Instant,
+        onRamp: OnRampChange,
     ): PaymentSettings? =
         database.tx("settings.update") {
             SettingsTable
@@ -63,6 +68,8 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                     it[offRampState] = settings.offRampState.name
                     it[offRampPartners] = settings.offRampPartners.joinToString(SEPARATOR)
                     ordersAllowed?.let { allowed -> it[SettingsTable.ordersAllowed] = allowed }
+                    onRamp.state?.let { state -> it[onRampState] = state.name }
+                    onRamp.partners?.let { names -> it[onRampPartners] = names.joinToString(SEPARATOR) }
                     it[updatedBy] = by
                     it[updatedAt] = at
                     it[version] = version + 1
@@ -83,12 +90,16 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
         PaymentSettings(
             network = Network.valueOf(this[SettingsTable.network]),
             offRampState = OffRampState.valueOf(this[SettingsTable.offRampState]),
-            offRampPartners = this[SettingsTable.offRampPartners].split(SEPARATOR).filter { it.isNotBlank() },
+            offRampPartners = namesIn(this[SettingsTable.offRampPartners]),
             ordersAllowed = this[SettingsTable.ordersAllowed],
+            onRampState = OnRampState.valueOf(this[SettingsTable.onRampState]),
+            onRampPartners = namesIn(this[SettingsTable.onRampPartners]),
             updatedBy = this[SettingsTable.updatedBy],
             updatedAt = this[SettingsTable.updatedAt],
             version = this[SettingsTable.version],
         )
+
+    private fun namesIn(column: String): List<String> = column.split(SEPARATOR).filter { it.isNotBlank() }
 
     private companion object {
         const val SEPARATOR = ","

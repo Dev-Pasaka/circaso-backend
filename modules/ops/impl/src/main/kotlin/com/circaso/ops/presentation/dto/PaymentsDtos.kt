@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
  * `GET /ops/payments/settings?network=`. `offRampState`: `OFF`, `PREVIEW` or `ON`. `offRampPartners` are tried in this
  * order; `ordersAllowed` is how many more orders may be made (0: nobody can start). `offered` are the
  * names there are to choose from. `updatedBy` (a staff id) is null until the first change.
+ * `onRampState` and `onRampPartners` are the same for topping up, which `ordersAllowed` says nothing of.
  */
 @Serializable
 data class PaymentSettingsResponse(
@@ -17,6 +18,8 @@ data class PaymentSettingsResponse(
     val version: Long,
     val updatedBy: String? = null,
     val updatedAt: String,
+    val onRampState: String,
+    val onRampPartners: List<String>,
 )
 
 /** `available`: the server that answered has the partner's keys, and the partner works on the network. */
@@ -25,7 +28,7 @@ data class OfferedPartnerDto(val name: String, val available: Boolean)
 
 /**
  * `PUT /ops/payments/settings?network=`: the whole settings, the `version` they were read at, and why. Without
- * `ordersAllowed` the number stays as it is now.
+ * `ordersAllowed` the number stays as it is now, and so does topping up without `onRampState` or `onRampPartners`.
  */
 @Serializable
 data class UpdatePaymentSettingsRequest(
@@ -34,6 +37,8 @@ data class UpdatePaymentSettingsRequest(
     val version: Long,
     val reason: String = "",
     val ordersAllowed: Int? = null,
+    val onRampState: String? = null,
+    val onRampPartners: List<String>? = null,
 )
 
 /** `GET /ops/payments/preview?network=`, newest first. */

@@ -23,6 +23,8 @@ fun UpdatePaymentSettingsRequest.toUpdate(network: Network) =
         offRampPartners = offRampPartners.map { it.trim() },
         version = version,
         ordersAllowed = ordersAllowed,
+        onRampState = onRampState?.trim()?.uppercase(),
+        onRampPartners = onRampPartners?.map { it.trim() },
     )
 
 fun OpsPaymentSettings.toResponse() =
@@ -35,6 +37,8 @@ fun OpsPaymentSettings.toResponse() =
         version = version,
         updatedBy = updatedBy,
         updatedAt = updatedAt.toString(),
+        onRampState = onRampState,
+        onRampPartners = onRampPartners,
     )
 
 fun List<OpsPaymentPreviewAccess>.toPaymentPreview(network: Network) =

@@ -35,7 +35,7 @@ class UpdatePaymentSettings(private val payments: PaymentsAdmin, private val tra
             AuditAction.PAYMENTS_SETTINGS_UPDATE,
             update.network.name,
             reason = why,
-            detail = "offRampState ${update.offRampState}",
+            detail = "offRampState ${update.offRampState}" + update.onRampState?.let { "; onRampState $it" }.orEmpty(),
             outcome = { describe(it) },
         ) { payments.updateSettings(update, actor.staffId) }
     }
@@ -52,6 +52,12 @@ class UpdatePaymentSettings(private val payments: PaymentsAdmin, private val tra
         }
         if (before.ordersAllowed != after.ordersAllowed) {
             parts += "ordersAllowed ${before.ordersAllowed}→${after.ordersAllowed}"
+        }
+        if (before.onRampState != after.onRampState) {
+            parts += "onRampState ${before.onRampState}→${after.onRampState}"
+        }
+        if (before.onRampPartners != after.onRampPartners) {
+            parts += "onRampPartners ${names(before.onRampPartners)}→${names(after.onRampPartners)}"
         }
         return parts.joinToString("; ")
     }

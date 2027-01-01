@@ -2,6 +2,7 @@ package com.circaso.payments.domain.support
 
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.OffRampState
+import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
 import com.circaso.shared.Network
@@ -22,6 +23,21 @@ class PaymentGate(private val settings: SettingsBook, private val preview: Previ
                 OffRampState.PREVIEW -> preview.has(userId, network)
                 OffRampState.ON -> true
             }
-        return if (isOpen) Resource.success(current) else Resource.error(PaymentsError.Unavailable)
+        return answer(isOpen, current)
     }
+
+    /** [open] for starting a top-up, which has its own switch and partners. */
+    suspend fun openOnRamp(userId: UserId, network: Network): Resource<PaymentSettings> {
+        val current = settings.of(network)
+        val isOpen =
+            when (current.onRampState) {
+                OnRampState.OFF -> false
+                OnRampState.PREVIEW -> preview.has(userId, network)
+                OnRampState.ON -> true
+            }
+        return answer(isOpen, current)
+    }
+
+    private fun answer(isOpen: Boolean, settings: PaymentSettings): Resource<PaymentSettings> =
+        if (isOpen) Resource.success(settings) else Resource.error(PaymentsError.Unavailable)
 }
