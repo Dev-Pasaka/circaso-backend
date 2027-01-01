@@ -52,7 +52,7 @@ class PersonHoldRoutesTest {
         other: UUID = Uuid7.generate(),
         obstacle: String? = null,
     ) {
-        val account = OpsOtherAccount(type, other, false, at, false)
+        val account = OpsOtherAccount(type, other, isRecovery = false, at, isBlocked = false, isSuspended = true)
         val cause = OpsHoldCause("DUPLICATE", "SELFIE", true, false, account)
         ramp.holds[person] =
             OpsPersonHold(person, true, "seen_elsewhere", "v1", at, at, listOf(cause), obstacle, null)
@@ -87,7 +87,7 @@ class PersonHoldRoutesTest {
             val body = read(person).bodyAsText()
             val cause =
                 """{"kind":"DUPLICATE","check":"SELFIE","clearable":true,"hidden":false,"other":{"type":"MERCHANT",""" +
-                    """"id":"$merchant","recovery":false,"verifiedAt":"$at","blocked":false}}"""
+                    """"id":"$merchant","recovery":false,"verifiedAt":"$at","blocked":false,"suspended":true}}"""
             assertTrue(cause in body, body)
             assertTrue("\"held\":true" in body && "\"ownAccount\":false,\"objection\":null" in body, body)
             assertEquals("seen_elsewhere", lines("user.ramp_person_hold_read").single().detail)

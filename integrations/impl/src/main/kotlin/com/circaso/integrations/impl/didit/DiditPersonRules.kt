@@ -41,6 +41,10 @@ import java.time.format.DateTimeFormatter
  * out. Anything but two or three plain names is not guessed at.
  */
 internal object DiditPersonRules {
+    /**
+     * Knows nothing of what an admin cleared (the ramp's `PersonHolds`): it has no caller yet, and somebody cleared is
+     * still [KycSharing.KNOWN_ELSEWHERE] here. Once details are sent to a partner it has to respect the clearing.
+     */
     fun personOf(reply: PersonReply): ApprovedPerson {
         if (reply.status != APPROVED) return unclear(UnclearPerson.NOT_APPROVED)
         when (sharing(seenIn(reply))) {

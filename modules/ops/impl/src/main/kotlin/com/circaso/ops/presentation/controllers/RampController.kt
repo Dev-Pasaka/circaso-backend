@@ -491,8 +491,9 @@ private fun Route.rampPersonHolds(ramp: RampService) {
                     "ADMIN",
                 )} Audited with the reason. For this approval and the causes in `version` only: a new " +
                     "check, another cause or another match holds them again. It lets the partner be asked, and " +
-                    "changes no verification, badge or block. Never for a blocklist, a proven attack, a screening " +
-                    "hit, an age, an unknown risk or a match Didit doesn't name. One admin is enough; not on your " +
+                    "changes no verification, badge or block. Never for a blocklist, a sign of an attack, a " +
+                    "screening hit, an age, an unknown risk or a match whose session or account isn't known. " +
+                    "One admin is enough; not on your " +
                     "own account unless you are the only admin. The app follows within 30 seconds.",
         )
     }

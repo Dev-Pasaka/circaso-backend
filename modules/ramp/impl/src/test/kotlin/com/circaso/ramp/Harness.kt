@@ -676,7 +676,7 @@ class Harness {
 
     val clearances = MemoryPersonClearances()
     val personHolds =
-        PersonHolds(verificationRows, blocks, recoveryRows, clearances, kycProviders, transactor, clock)
+        PersonHolds(verificationRows, blocks, recoveryRows, merchants, clearances, kycProviders, transactor, clock)
     private val personKeys = PersonKeys(verificationRows, blocks, identities, transactor, kycProviders)
 
     /** What payments answers on R11; null is a process without it. */

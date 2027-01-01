@@ -174,7 +174,14 @@ private fun OpsHoldCause.toDto() =
         hidden = isHidden,
         other =
             other?.let {
-                RampOtherAccountDto(it.type, it.id.toString(), it.isRecovery, it.verifiedAt?.toString(), it.isBlocked)
+                RampOtherAccountDto(
+                    type = it.type,
+                    id = it.id.toString(),
+                    recovery = it.isRecovery,
+                    verifiedAt = it.verifiedAt?.toString(),
+                    blocked = it.isBlocked,
+                    suspended = it.isSuspended,
+                )
             },
     )
 

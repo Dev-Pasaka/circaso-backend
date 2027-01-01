@@ -10,12 +10,13 @@ import com.circaso.integrations.api.KycMatch
 import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.payments.api.PartnerKycStanding
-import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.BlockReason
-import com.circaso.ramp.domain.models.HeldCause
+import com.circaso.ramp.domain.models.MerchantState
 import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.Verification
+import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.shared.DomainError
 import com.circaso.shared.Network
@@ -39,7 +40,7 @@ class PersonHoldsTest {
     private val amina = ramp.amina
     private val subject = Subject.user(amina)
     private val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
-    private val merchant = Subject.merchant(MerchantId.new())
+    private val merchant = Subject.merchant(ramp.merchant("Shop", floatMinor = 0).merchantId)
 
     private suspend fun verified(): String {
         ramp.requireKyc(Network.MAINNET) {
@@ -59,6 +60,15 @@ class PersonHoldsTest {
         check: KycCheck = KycCheck.SELFIE,
         isBlocklisted: Boolean? = false,
     ) = KycCause(KycCauseKind.DUPLICATE, check, match = KycMatch(of.reference, session, isBlocklisted))
+
+    private fun only(subject: String?, session: String?) =
+        KycCause(KycCauseKind.DUPLICATE, KycCheck.SELFIE, match = KycMatch(subject, session, false))
+
+    private fun row(of: Subject = subject) = ramp.verificationRows.rows.getValue(of to KycEnvironment.LIVE)
+
+    private fun put(row: Verification) {
+        ramp.verificationRows.rows[row.subject to KycEnvironment.LIVE] = row
+    }
 
     private fun risk(kind: KycCauseKind, code: String? = "A_CODE") = KycCause(kind, KycCheck.DOCUMENT, code)
 
@@ -97,6 +107,12 @@ class PersonHoldsTest {
                     .other
                     ?.subject,
             )
+
+            assertFalse(assertNotNull(hold.causes.single().other).isSuspended)
+            ramp.merchants.rows.replaceAll { _, shop -> shop.copy(state = MerchantState.SUSPENDED) }
+            val suspended = hold()
+            assertTrue(assertNotNull(suspended.causes.single().other).isSuspended)
+            assertEquals(hold.version, suspended.version, "the admin is shown it, and decides")
 
             val before = ramp.verificationRows.rows.toMap()
             val cleared = assertIs<Resource.Success<PersonHold>>(clear(hold.version)).data
@@ -137,33 +153,108 @@ class PersonHoldsTest {
             }
 
             said(session, match(), suspicious)
-            val row = ramp.verificationRows.rows.getValue(subject to KycEnvironment.LIVE)
-            assertNotNull(ramp.clearances.latest(amina, session))
-            assertNull(ramp.clearances.latest(amina, "the next session"))
-            assertEquals(session, row.sessionId)
-        }
-
-    @Test
-    fun `a match that doesn't name its session is counted, so one more is a new one`() =
-        runTest {
-            val session = verified()
-            said(session, match(session = null))
-            clear(hold().version)
             assertEquals(PartnerKycStanding.CLEAR, standing())
-            said(session, match(session = null), match(session = null))
-            assertEquals(PartnerKycStanding.UNDER_REVIEW, standing())
+            ramp.didit.set(session, KycStatus.DOCUMENT_EXPIRED, card)
+            ramp.webhook(session, KycEnvironment.LIVE)
+            val next = verified()
+            assertNotEquals(session, next)
+            said(next, match(), suspicious)
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, standing(), "the same causes, in another check")
+            assertNull(hold().clearance)
+            assertIs<Resource.Success<PersonHold>>(clear(hold().version))
+            assertEquals(PartnerKycStanding.CLEAR, standing())
         }
 
     @Test
-    fun `a blocklist, a proven attack, a screening and what can't be named are never cleared`() =
+    fun `a match that names only its session is looked up by it, and its block counts`() =
         runTest {
             val session = verified()
-            val clearable = listOf(KycCauseKind.OTHER_IDENTITY, KycCauseKind.ATTACK_SIGN, KycCauseKind.SUSPICIOUS)
+            val other = ramp.user("+254700000031")
+            assertNotNull(ramp.startKyc(other, Network.MAINNET).getOrNull())
+            val theirs = ramp.sessionOf(Subject.user(other))
+            said(session, only(null, theirs))
+            val found = hold().causes.single()
+            assertEquals(Subject.user(other), found.other?.subject, "so staff's own account is recognised too")
+            assertTrue(found.isClearable)
+
+            ramp.blockUser(other, BlockReason.OPS, "why", "staff-1")
+            assertEquals(RampError.PersonBarred, clear(hold().version).refusal())
+            ramp.unblockUser(other)
+            assertIs<Resource.Success<PersonHold>>(clear(hold().version))
+            assertEquals(PartnerKycStanding.CLEAR, standing())
+
+            ramp.verificationRows.rows.remove(Subject.user(other) to KycEnvironment.LIVE)
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, standing(), "nobody can say any more whose it was")
+            assertEquals(RampError.PersonNotClearable, hold().obstacle)
+        }
+
+    @Test
+    fun `a match with a recovery check's session is the account it was for`() =
+        runTest {
+            val session = verified()
+            val owner = ramp.user("+254700000032")
+            val case = UUID.randomUUID()
+            val now = ramp.clock.instant()
+            val reserved = assertNotNull(ramp.recoveryRows.reserve(case, owner, "didit", now, now))
+            assertNotNull(ramp.recoveryRows.attach(reserved, "their-recovery", null, now))
+            for (reference in listOf(null, "recovery:$case")) {
+                said(session, only(reference, "their-recovery"))
+                val other = assertNotNull(hold().causes.single().other)
+                assertEquals(Subject.user(owner) to true, other.subject to other.isRecovery)
+            }
+        }
+
+    @Test
+    fun `a merchant refused as a barred person is barred, though no block names them`() =
+        runTest {
+            val session = verified()
+            val refused = VerificationStatus.DECLINED to VerificationReason.BLOCKED
+            put(
+                row().copy(
+                    subject = merchant,
+                    sessionId = "their-session",
+                    status = refused.first,
+                    reason = refused.second,
+                    identityKey = null,
+                    personKey = null,
+                ),
+            )
+            said(session, match())
+            assertTrue(assertNotNull(hold().causes.single().other).isBarred)
+            assertEquals(RampError.PersonBarred, clear(hold().version).refusal())
+
+            put(row(merchant).copy(reason = VerificationReason.DOCUMENT))
+            assertIs<Resource.Success<PersonHold>>(clear(hold().version))
+            put(row(merchant).copy(reason = VerificationReason.BLOCKED))
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, standing())
+            assertEquals("person_barred", ramp.alerts.stuck.last())
+        }
+
+    @Test
+    fun `somebody cleared who has no person key yet is still held when theirs is another account's`() =
+        runTest {
+            val session = verified()
+            val other = Subject.user(ramp.user("+254700000033"))
+            put(row().copy(subject = other, sessionId = "another", identityKey = "another document"))
+            put(row().copy(personKey = null))
+            said(session, match())
+            assertIs<Resource.Success<PersonHold>>(clear(hold().version))
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, standing())
+            assertEquals("other_account ${other.userId}", ramp.alerts.stuck.last())
+            assertNull(row().personKey)
+        }
+
+    @Test
+    fun `a blocklist, any sign of an attack, a screening and what can't be named are never cleared`() =
+        runTest {
+            val session = verified()
+            val clearable = listOf(KycCauseKind.OTHER_IDENTITY, KycCauseKind.SUSPICIOUS)
             val never = KycCauseKind.entries - clearable.toSet() - KycCauseKind.DUPLICATE
             val causes =
                 never.map { risk(it) } +
                     KycCause(KycCauseKind.DUPLICATE, KycCheck.SELFIE, isWhole = false) +
                     match(isBlocklisted = null) +
+                    match(session = null) +
                     KycCause(KycCauseKind.DUPLICATE, KycCheck.SELFIE, match = KycMatch(null, null, false))
             for (cause in causes) {
                 said(session, match(), cause)
@@ -241,20 +332,16 @@ class PersonHoldsTest {
         }
 
     @Test
-    fun `a session that isn't ours shows no account, and can be cleared only while it has a name`() =
+    fun `a match with an account we can't find is never cleared`() =
         runTest {
             val session = verified()
-
-            suspend fun cause(subject: String?, theirs: String?): HeldCause {
-                val match = KycMatch(subject, theirs, false)
-                said(session, KycCause(KycCauseKind.DUPLICATE, KycCheck.SELFIE, match = match))
-                return hold().causes.single()
+            val unknown = listOf("recovery:${UUID.randomUUID()}", "merchant:${UUID.randomUUID()}")
+            for (reference in listOf(null, "somebody", "user:not-an-id") + unknown) {
+                said(session, only(reference, "their-session"))
+                assertNull(hold().causes.single().other)
+                assertEquals(RampError.PersonNotClearable, hold().obstacle, "$reference")
+                assertEquals(RampError.PersonNotClearable, clear(hold().version).refusal(), "$reference")
             }
-            for (reference in listOf(null, "somebody", "user:not-an-id", "recovery:${UUID.randomUUID()}")) {
-                val cause = cause(reference, "their-session")
-                assertNull(cause.other)
-                assertTrue(cause.isClearable)
-            }
-            assertFalse(cause(null, null).isClearable)
+            assertTrue(ramp.clearances.rows.isEmpty())
         }
 }

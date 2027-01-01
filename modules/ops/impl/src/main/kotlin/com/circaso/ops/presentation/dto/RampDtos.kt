@@ -76,7 +76,8 @@ data class RampVerificationKeepOwnerRequest(
 
 /**
  * An account of ours a held person was matched with. `type`: USER | MERCHANT. `recovery`: in a check to recover that
- * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't.
+ * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't. `blocked`: barred, or a merchant
+ * refused as a barred person. `suspended`: a merchant staff suspended; it can still be cleared.
  */
 @Serializable
 data class RampOtherAccountDto(
@@ -85,6 +86,7 @@ data class RampOtherAccountDto(
     val recovery: Boolean,
     val verifiedAt: String? = null,
     val blocked: Boolean,
+    val suspended: Boolean,
 )
 
 /**

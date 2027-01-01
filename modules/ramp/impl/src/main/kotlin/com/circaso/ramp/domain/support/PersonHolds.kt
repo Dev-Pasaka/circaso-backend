@@ -8,17 +8,22 @@ import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.errors.RampError
-import com.circaso.ramp.domain.models.Block
+import com.circaso.ramp.domain.models.Bar
 import com.circaso.ramp.domain.models.HeldCause
 import com.circaso.ramp.domain.models.HoldProblem
+import com.circaso.ramp.domain.models.Merchant
+import com.circaso.ramp.domain.models.MerchantState
 import com.circaso.ramp.domain.models.OtherAccount
 import com.circaso.ramp.domain.models.PersonClearance
 import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.Verification
+import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.ports.Transactor
 import com.circaso.ramp.domain.repositories.BlockRepository
+import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.PersonClearanceRepository
 import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
@@ -40,6 +45,7 @@ class PersonHolds(
     private val rows: VerificationRepository,
     private val blocks: BlockRepository,
     private val recoveries: RecoveryCheckRepository,
+    private val merchants: MerchantRepository,
     private val clearances: PersonClearanceRepository,
     private val providers: KycProviders,
     private val transactor: Transactor,
@@ -74,7 +80,7 @@ class PersonHolds(
             problem = problemOf(decision.sharing),
             causes = causes,
             clearance = clearances.latest(userId, sessionId),
-            block = (listOf(row.subject) + others).firstNotNullOfOrNull { blockOn(it) },
+            bar = (listOf(row.subject) + others).firstNotNullOfOrNull { barOn(it) },
             version = digest((listOf(sessionId) + causes.map { it.key }).joinToString()),
             readAt = clock.instant(),
         )
@@ -101,7 +107,7 @@ class PersonHolds(
                 // The lock a block and a reset take too.
                 val row = rows.lock(Subject.user(userId)).firstOrNull { it.environment == KycEnvironment.LIVE }
                 val isSameApproval = row?.status == VerificationStatus.VERIFIED && row.sessionId == hold.sessionId
-                val isFree = isSameApproval && blockOn(Subject.user(userId)) == null
+                val isFree = isSameApproval && barOn(Subject.user(userId)) == null
                 if (isFree) clearances.add(clearance)
                 isFree
             }
@@ -132,18 +138,37 @@ class PersonHolds(
     }
 
     private suspend fun otherIn(cause: KycCause): OtherAccount? {
-        val (kind, id) = referenceIn(cause.match?.subject) ?: return null
-        val isRecovery = kind == RECOVERY
-        val subject =
-            when (kind) {
-                USER -> Subject.user(UserId(id))
-                MERCHANT -> Subject.merchant(MerchantId(id))
-                RECOVERY -> recoveries.find(id)?.let { Subject.user(it.account) }
-                else -> null
-            } ?: return null
-        val verifiedAt = rows.find(subject, KycEnvironment.LIVE)?.verifiedAt
-        return OtherAccount(subject, isRecovery, verifiedAt, blockOn(subject) != null)
+        val match = cause.match ?: return null
+        val (subject, isRecovery) = namedIn(match.subject) ?: match.sessionId?.let { holderOf(it) } ?: return null
+        val merchant = merchantOf(subject)
+        if (subject.userId == null && merchant == null) return null
+        return OtherAccount(
+            subject = subject,
+            isRecovery = isRecovery,
+            verifiedAt = rows.find(subject, KycEnvironment.LIVE)?.verifiedAt,
+            isBarred = barOn(subject) != null,
+            isSuspended = merchant?.state == MerchantState.SUSPENDED,
+        )
     }
+
+    private suspend fun merchantOf(subject: Subject): Merchant? =
+        if (subject.kind == SubjectKind.MERCHANT) merchants.find(MerchantId(subject.id)) else null
+
+    /** The account a provider's [reference] names, and whether by a recovery case of it. */
+    private suspend fun namedIn(reference: String?): Pair<Subject, Boolean>? {
+        val (kind, id) = referenceIn(reference) ?: return null
+        return when (kind) {
+            USER -> Subject.user(UserId(id)) to false
+            MERCHANT -> Subject.merchant(MerchantId(id)) to false
+            RECOVERY -> recoveries.find(id)?.let { Subject.user(it.account) to true }
+            else -> null
+        }
+    }
+
+    /** The account whose check [sessionId] is now; one that has been replaced since is nobody's. */
+    private suspend fun holderOf(sessionId: String): Pair<Subject, Boolean>? =
+        rows.bySession(sessionId)?.takeIf { it.environment == KycEnvironment.LIVE }?.let { it.subject to false }
+            ?: recoveries.bySession(sessionId)?.let { Subject.user(it.account) to true }
 
     private fun referenceIn(subject: String?): Pair<String, UUID>? {
         val kind = subject?.substringBefore(':') ?: return null
@@ -151,11 +176,20 @@ class PersonHolds(
         return kind to id
     }
 
-    /** A block on the account, or on the identity it was verified as. */
-    private suspend fun blockOn(subject: Subject): Block? {
-        subject.userId?.let { blocks.ofUser(it) }?.let { return it }
-        val keys = rows.find(subject, KycEnvironment.LIVE)?.identityKeys.orEmpty()
-        return if (keys.isEmpty()) null else blocks.ofIdentity(keys)
+    /**
+     * A block on the account, or on the identity it was verified as. A merchant has no block of their own: one who was
+     * refused as a barred person has only the refusal, until staff reset the verification.
+     */
+    private suspend fun barOn(subject: Subject): Bar? {
+        subject.userId?.let { blocks.ofUser(it) }?.let { return Bar(it.userId) }
+        val row = rows.find(subject, KycEnvironment.LIVE) ?: return null
+        val isRefused = row.status == VerificationStatus.DECLINED && row.reason == VerificationReason.BLOCKED
+        val block = if (row.identityKeys.isEmpty()) null else blocks.ofIdentity(row.identityKeys)
+        return when {
+            block != null -> Bar(block.userId ?: block.sourceUserId)
+            isRefused -> Bar(subject.userId)
+            else -> null
+        }
     }
 
     private fun digest(text: String): String =

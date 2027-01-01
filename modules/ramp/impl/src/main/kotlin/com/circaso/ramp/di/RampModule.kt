@@ -1152,7 +1152,7 @@ private fun Scope.treasury(): TreasuryCustody? =
 private fun Module.partnerKyc(clock: Clock) {
     single { PersonKeys(get(), get(), get(), get(), get()) }
     single<PersonClearanceRepository> { PersonClearanceRepositoryImpl(get(named("ramp.database"))) }
-    single { PersonHolds(get(), get(), get(), get(), get(), get(), clock) }
+    single { PersonHolds(get(), get(), get(), get(), get(), get(), get(), clock) }
     single { GetPersonHold(get()) }
     single { ClearPersonHold(get()) }
     single { PartnerKycStandings(get(), get(), get(), get(), get(), get(), get(), clock) }

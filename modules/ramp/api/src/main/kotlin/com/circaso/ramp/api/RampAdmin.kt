@@ -47,7 +47,8 @@ data class OpsRampVerification(
 
 /**
  * An account of ours a held person was matched with. [type] is `USER` or `MERCHANT`, [id] its id; [isRecovery] says it
- * was in a check to recover that account. [verifiedAt] is when it was verified, null when it isn't.
+ * was in a check to recover that account. [verifiedAt] is when it was verified, null when it isn't. [isBlocked]:
+ * barred, or a merchant refused as a barred person. [isSuspended]: a merchant staff suspended, which doesn't stop a clearing.
  */
 data class OpsOtherAccount(
     val type: String,
@@ -55,6 +56,7 @@ data class OpsOtherAccount(
     val isRecovery: Boolean,
     val verifiedAt: Instant?,
     val isBlocked: Boolean,
+    val isSuspended: Boolean,
 )
 
 /**

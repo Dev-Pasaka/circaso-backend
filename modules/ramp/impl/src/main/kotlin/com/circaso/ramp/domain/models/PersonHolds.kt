@@ -20,62 +20,64 @@ data class PersonHold(
     val causes: List<HeldCause>,
     /** What was last cleared for this approval, whether or not it covers every cause there is now. */
     val clearance: PersonClearance?,
-    /** Somebody barred: the person themselves, or an account they were matched with. */
-    val block: Block?,
+    /** Set when the person themselves, or an account they were matched with, is barred. */
+    val bar: Bar?,
     /** Names these causes of this approval: what staff send back with their decision. */
     val version: String,
     val readAt: Instant,
 ) {
-    /** Staff cleared every cause there is now. */
-    val isCleared: Boolean get() = causes.isNotEmpty() && clearance != null && clearance.covers(causes)
+    /** Staff cleared every cause there is now, and each is still one they may: an account behind it can go missing. */
+    val isCleared: Boolean
+        get() = causes.isNotEmpty() && causes.all { it.isClearable } && clearance != null && clearance.covers(causes)
 
     /** Cleared by staff, and nobody behind it is barred. */
-    val isHeld: Boolean get() = problem != null && (!isCleared || block != null)
+    val isHeld: Boolean get() = problem != null && (!isCleared || bar != null)
 
     /** Why staff can't clear it now, or null. */
     val obstacle: RampError?
         get() =
             when {
-                problem == null || (isCleared && block == null) -> RampError.PersonNotHeld
-                block != null -> RampError.PersonBarred
+                problem == null || (isCleared && bar == null) -> RampError.PersonNotHeld
+                bar != null -> RampError.PersonBarred
                 causes.isEmpty() || causes.any { !it.isClearable } -> RampError.PersonNotClearable
                 else -> null
             }
 }
+
+/** Somebody is barred. [account]: whose block it is, null for a merchant refused as a barred person. */
+data class Bar(val account: UserId?)
 
 enum class HoldProblem(val code: String) { SEEN_ELSEWHERE("seen_elsewhere"), SUSPECT("suspect") }
 
 /** [cause], with [key] telling it from every other of the same approval, and [other] the account behind it. */
 data class HeldCause(val cause: KycCause, val key: String, val other: OtherAccount?) {
     /**
-     * Whether a person may look past it. Never a blocklist, a proven attack or a screening hit, whatever staff think.
-     * Nor an age, which looking doesn't change, a risk nobody has looked up, or a match that can't be named exactly:
-     * another one in its place would go unseen.
+     * Whether an admin may look past it: a possible duplicate, or something merely odd. Never a blocklist, any sign
+     * of an attack or a screening hit, an age, or a risk nobody has looked up. Nor a match that doesn't name its
+     * session, as another in its place would go unseen, or whose account we can't find, as it may be barred.
      */
     val isClearable: Boolean
         get() {
             val match = cause.match
-            val isNamed = match == null || (match.isBlocklisted == false && (match.subject ?: match.sessionId) != null)
-            return cause.kind in CLEARABLE && cause.isWhole && isNamed
+            val isNamed = match?.isBlocklisted == false && match.sessionId != null && other != null
+            return cause.kind in CLEARABLE && cause.isWhole && (match == null || isNamed)
         }
 
     private companion object {
-        val CLEARABLE =
-            setOf(
-                KycCauseKind.DUPLICATE,
-                KycCauseKind.OTHER_IDENTITY,
-                KycCauseKind.ATTACK_SIGN,
-                KycCauseKind.SUSPICIOUS,
-            )
+        val CLEARABLE = setOf(KycCauseKind.DUPLICATE, KycCauseKind.OTHER_IDENTITY, KycCauseKind.SUSPICIOUS)
     }
 }
 
-/** An account of ours the person was matched with. [isRecovery]: in a check to recover it, not to verify it. */
+/**
+ * An account of ours the person was matched with. [isRecovery]: in a check to recover it, not to verify it.
+ * [isSuspended]: a merchant staff suspended, for the admin to weigh.
+ */
 data class OtherAccount(
     val subject: Subject,
     val isRecovery: Boolean,
     val verifiedAt: Instant?,
     val isBarred: Boolean,
+    val isSuspended: Boolean,
 )
 
 /** An admin looked at the [causes] (their keys) of one approval and found nothing wrong with them. */

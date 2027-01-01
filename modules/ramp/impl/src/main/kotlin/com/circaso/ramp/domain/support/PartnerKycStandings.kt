@@ -122,10 +122,10 @@ class PartnerKycStandings(
     ): Said {
         val hold = holds.of(row, sessionId, decision)
         val problem = hold.problem
-        val block = hold.block
+        val bar = hold.bar
         return when {
             problem == null || !hold.isHeld -> named(row, decision)
-            hold.isCleared && block != null -> held("person_barred", block.userId ?: block.sourceUserId)
+            hold.isCleared && bar != null -> held("person_barred", bar.account)
             else -> held(problem.code)
         }
     }

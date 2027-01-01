@@ -17,6 +17,7 @@ import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.data.repositories.BlockRepositoryImpl
 import com.circaso.ramp.data.repositories.DatabaseTransactor
+import com.circaso.ramp.data.repositories.MerchantRepositoryImpl
 import com.circaso.ramp.data.repositories.PersonClearanceRepositoryImpl
 import com.circaso.ramp.data.repositories.RecoveryCheckRepositoryImpl
 import com.circaso.ramp.data.repositories.SettingsRepositoryImpl
@@ -1646,8 +1647,18 @@ class KycDataTest {
             val session = didit.sessionOf(Subject.user(userId))
             val clearances = PersonClearanceRepositoryImpl(database)
             val recoveries = RecoveryCheckRepositoryImpl(database)
-            val holds = PersonHolds(rows, blocks, recoveries, clearances, kycProviders, transactor, clock)
-            val match = KycMatch("merchant:${Uuid7.generate()}", "theirs", false)
+            val holds =
+                PersonHolds(
+                    rows,
+                    blocks,
+                    recoveries,
+                    MerchantRepositoryImpl(database),
+                    clearances,
+                    kycProviders,
+                    transactor,
+                    clock,
+                )
+            val match = KycMatch("user:${Uuid7.generate()}", "theirs", false)
 
             fun say(vararg kinds: KycCauseKind) {
                 val causes = kinds.map { KycCause(it, KycCheck.SELFIE, match = match) }

@@ -465,7 +465,14 @@ private fun HeldCause.toOps() =
         isHidden = !cause.isWhole,
         other =
             other?.let {
-                OpsOtherAccount(it.subject.kind.name, it.subject.id, it.isRecovery, it.verifiedAt, it.isBarred)
+                OpsOtherAccount(
+                    type = it.subject.kind.name,
+                    id = it.subject.id,
+                    isRecovery = it.isRecovery,
+                    verifiedAt = it.verifiedAt,
+                    isBlocked = it.isBarred,
+                    isSuspended = it.isSuspended,
+                )
             },
     )
 

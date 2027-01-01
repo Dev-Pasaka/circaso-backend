@@ -94,7 +94,7 @@ sealed class RampError(
         ErrorKind.CONFLICT,
     )
 
-    /** A blocklist, a proven attack, a screening hit, an age, or something nobody can name exactly. */
+    /** A blocklist, a sign of an attack, a screening hit, an age, or a match whose session or account isn't known. */
     data object PersonNotClearable : RampError(
         "ramp.person_not_clearable",
         "One of the causes can't be cleared by staff.",
