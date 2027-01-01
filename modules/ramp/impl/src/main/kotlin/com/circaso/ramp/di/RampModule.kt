@@ -18,6 +18,9 @@ import com.circaso.integrations.api.TreasuryCustody
 import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
+import com.circaso.payments.api.PartnerKycListener
+import com.circaso.payments.api.PartnerKycPolicy
+import com.circaso.payments.api.PartnerKycScreen
 import com.circaso.ramp.api.Ramp
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.ramp.api.RampEngineAdmin
@@ -185,6 +188,7 @@ import com.circaso.ramp.domain.support.MerchantStatsBook
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
+import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
 import com.circaso.ramp.domain.support.PinGuard
@@ -211,6 +215,7 @@ import com.circaso.ramp.domain.support.WithdrawalSends
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AddWithdrawalDestination
 import com.circaso.ramp.domain.usecases.AgreeToPartner
+import com.circaso.ramp.domain.usecases.AgreeToPartnerKyc
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.BlockUser
@@ -220,6 +225,7 @@ import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
 import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ConfirmPartnerKycStanding
 import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
@@ -232,6 +238,7 @@ import com.circaso.ramp.domain.usecases.GetCashOutStanding
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
 import com.circaso.ramp.domain.usecases.GetKesWithdrawal
+import com.circaso.ramp.domain.usecases.GetKnownPartnerKycStanding
 import com.circaso.ramp.domain.usecases.GetMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
@@ -241,6 +248,7 @@ import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerKyc
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetPricingSettings
 import com.circaso.ramp.domain.usecases.GetRampOverview
@@ -282,6 +290,7 @@ import com.circaso.ramp.domain.usecases.ListTopUps
 import com.circaso.ramp.domain.usecases.ListWithdrawalDestinations
 import com.circaso.ramp.domain.usecases.ListWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.OpenPartnerKycPage
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.QueueDailySummaries
 import com.circaso.ramp.domain.usecases.QuotePartnerSale
@@ -326,6 +335,7 @@ import com.circaso.ramp.domain.usecases.SweepOrders
 import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerKycMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UnlockWithdrawals
@@ -338,6 +348,8 @@ import com.circaso.ramp.domain.usecases.WithdrawFloat
 import com.circaso.ramp.domain.usecases.WithdrawKes
 import com.circaso.ramp.presentation.api.CashOutOrderListenerImpl
 import com.circaso.ramp.presentation.api.CashOutPolicyImpl
+import com.circaso.ramp.presentation.api.PartnerKycListenerImpl
+import com.circaso.ramp.presentation.api.PartnerKycPolicyImpl
 import com.circaso.ramp.presentation.api.RampAdminImpl
 import com.circaso.ramp.presentation.api.RampCollectionNotifications
 import com.circaso.ramp.presentation.api.RampEngineAdminImpl
@@ -350,11 +362,13 @@ import com.circaso.ramp.presentation.api.RampSecurityAdminImpl
 import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.controllers.merchantController
 import com.circaso.ramp.presentation.controllers.partnerConsentController
+import com.circaso.ramp.presentation.controllers.partnerKycController
 import com.circaso.ramp.presentation.controllers.rampController
 import com.circaso.ramp.presentation.events.WalletEventHandler
 import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.MerchantAuthService
 import com.circaso.ramp.presentation.services.MerchantService
+import com.circaso.ramp.presentation.services.PartnerKycService
 import com.circaso.ramp.presentation.services.PartnerSaleService
 import com.circaso.ramp.presentation.services.RampAdminService
 import com.circaso.ramp.presentation.services.RampEngineService
@@ -908,6 +922,7 @@ fun rampModule(config: Config): Module =
         // presentation
         single { PartnerSaleService(get(), get(), get(), get(), get()) }
         // Payments asks and tells these (E3): it never depends on the ramp.
+        partnerKyc()
         single<CashOutPolicy> { CashOutPolicyImpl(get()) }
         single<CashOutOrderListener> { CashOutOrderListenerImpl(get()) }
         single {
@@ -1016,9 +1031,11 @@ fun rampModule(config: Config): Module =
             val merchants = get<MerchantService>()
             val security = get<SecurityService>()
             val sales = get<PartnerSaleService>()
+            val checks = get<PartnerKycService>()
             RouteContributor { route ->
                 route.rampController(ramp)
                 route.partnerConsentController(sales)
+                route.partnerKycController(checks)
                 route.merchantController(auth, merchants, get(), security, get())
             }
         }
@@ -1122,3 +1139,26 @@ private fun logSessions(tally: SessionTally) {
 
 private fun Scope.treasury(): TreasuryCustody? =
     getOrNull<TreasuryCustody>() ?: getOrNull<TreasuryCustody>(named(DEV_TREASURY))
+
+/** A payment partner's own identity check (2027-01-01): R11, and the two contracts payments looks up. */
+private fun Module.partnerKyc() {
+    single { PartnerKycStandings(get(), get(), get(), get(), get()) }
+    single {
+        val koin = this
+        GetPartnerKyc { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single {
+        val koin = this
+        AgreeToPartnerKyc { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single {
+        val koin = this
+        OpenPartnerKycPage { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single { GetKnownPartnerKycStanding(get()) }
+    single { ConfirmPartnerKycStanding(get()) }
+    single { TellPartnerKycMoved(get()) }
+    single { PartnerKycService(get(), get(), get(), get(), get(), get()) }
+    single<PartnerKycPolicy> { PartnerKycPolicyImpl(get()) }
+    single<PartnerKycListener> { PartnerKycListenerImpl(get()) }
+}

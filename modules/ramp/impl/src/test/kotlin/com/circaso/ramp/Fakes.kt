@@ -28,6 +28,7 @@ import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.MobileCollections
@@ -58,6 +59,7 @@ import com.circaso.integrations.api.TreasuryWalletRequest
 import com.circaso.integrations.api.UnclearPerson
 import com.circaso.messaging.api.ChatId
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.PartnerKycState
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
 import com.circaso.ramp.domain.models.CodeCheck
@@ -190,6 +192,17 @@ class RecordingFrames : FrameSender {
 
     override suspend fun saleUpdated(sale: CashOutOrder) {
         sales += sale.state
+    }
+
+    /** Every state told of a payment partner's own check. */
+    val partnerKyc = mutableListOf<Pair<Network, PartnerKycState>>()
+
+    override suspend fun partnerKycUpdated(
+        userId: UserId,
+        network: Network,
+        state: PartnerKycState,
+    ) {
+        partnerKyc += network to state
     }
 
     override suspend fun kycUpdated(
@@ -356,8 +369,9 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         subject: String? = kept(sessionId).request.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
         proofs: KycProofs? = null,
+        sharing: KycSharing? = KycSharing.CLEAR.takeIf { status == KycStatus.APPROVED },
     ) {
-        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted, proofs)
+        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted, proofs, sharing)
     }
 
     /** The provider no longer knows the session (deleted on its side). */

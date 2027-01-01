@@ -85,6 +85,7 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     PAYMENTS_SETTINGS_UPDATE("payments_settings.update", AuditTarget.PAYMENTS_SETTINGS),
     PAYMENTS_ORDER_CHECK("payments_order.check", AuditTarget.PAYMENTS_ORDER),
     PAYMENTS_PREVIEW_ACCESS("user.payments_preview_access", AuditTarget.USER),
+    PAYMENTS_PARTNER_KYC_READ("user.partner_kyc_read", AuditTarget.USER),
     EMAIL_TEMPLATE_SET("email_template.set", AuditTarget.EMAIL_TEMPLATE),
     APPROVAL_REQUEST("approval.request", AuditTarget.APPROVAL),
     APPROVAL_CONFIRM("approval.confirm", AuditTarget.APPROVAL),

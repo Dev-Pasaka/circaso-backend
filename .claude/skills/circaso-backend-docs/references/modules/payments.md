@@ -2,7 +2,7 @@
 
 How does a user's USDC become shillings through a company that pays out for us? Schema `payments`, Redis prefix `pay:` (nothing stored yet), stream `events:payments`.
 
-**Status (2026-12-31):** E2 and E3 are built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, people's cash-outs, and the staff routes. No real order has been made. The app's routes are the ramp's. There is no identity check for partners yet (E4). Everything starts `OFF`, with no partner, no orders allowed and an empty preview list.
+**Status (2026-12-31):** E2 and E3 are built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, people's cash-outs, and the staff routes. No real order has been made. The app's routes are the ramp's. The partner's own identity check is read, and done on its own page (E4, 2027-01-01); no person has been through it. Everything starts `OFF`, with no partner, no orders allowed and an empty preview list.
 
 ## Overview
 
@@ -21,6 +21,8 @@ It never holds USDC and never signs for it. It knows no partner's name in code.
 - `PartnerCashOut`: offer, consent, quote, order, list and cancel, for the ramp's routes.
 - `CashOutPolicy` (may this person trade; do they have a merchant's order open) and `CashOutOrderListener` (an order moved): declared here, **bound by the ramp**, looked up when needed. Without a ramp everybody is refused.
 - `PaymentsAdmin`: settings, preview list and the partner check, for ops only. `PaymentOrdersAdmin`: the orders, for ops only.
+- `PartnerKyc`: may this person top up through this partner for these amounts. For the top-up orders. `PartnerKycScreen`: the person's own screen, for the ramp's R11.
+- `PartnerKycPolicy` (do we stand behind this person) and `PartnerKycListener` (their state moved): declared here, **bound by the ramp**, like `CashOutPolicy`. An answer and no detail of the person. Without a ramp nobody is named to a partner.
 - `CashOutMoved` on `events:payments`: ids and state, no amount.
 
 ### Integrations used
@@ -33,7 +35,7 @@ It never holds USDC and never signs for it. It knows no partner's name in code.
 
 - `identity:api`: `AccountDirectory` (the number is the account's own) and `SignInEmails` (the email for the partner).
 - `wallet:api`: `Wallets` (the proof of a payment), and `RampSaleDeposits`, bound here as `payments.sale-deposits`.
-- It hears `wallet.transfer.confirmed` as group `payments`.
+- It hears `wallet.transfer.confirmed` and `identity.AccountDeleted` as group `payments`.
 
 Ramp calls `payments:api`; payments never depends on ramp.
 
@@ -200,6 +202,47 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 
 `PaymentPartnerNotifications.onOrderChanged` carries ids only. If the reference is an order we asked that partner for, on that network, `PartnerOrderBell` (`CashOutAnswers`) is rung and reads the order itself; its error makes the partner ring again. An unknown order is acknowledged and logged by the partner's id. A ring without our reference is passed on for the orders to judge.
 
+## The partner's identity check
+
+A partner checks a person's identity itself before it takes shillings from them. This first version (2027-01-01) has our consent, the state read from the partner, and a fresh link to **the partner's own page**. We send it no name, document or photo: that part of the design isn't built ([decisions.md](decisions.md)).
+
+**Asking the partner is already sharing**: reading somebody's state gives it their email and country. So every contact goes through `PartnerKycGate`, in this order, and stops at the first no:
+
+1. topping up is open to them, through a partner this server offers and that has a wording;
+2. our own rows stand behind them (`PartnerKycPolicy.known`, bound by the ramp);
+3. they agreed to the wording in force for topping up. It is of its own: agreeing for cash-out doesn't count;
+4. their account is `ACTIVE` and has a confirmed sign-in email;
+5. our identity provider, asked now, still stands by its approval and doesn't know the person elsewhere (`PartnerKycPolicy.confirmed`).
+
+**"Can't say" is always a no**, at every step, and an ERROR line tells staff (partner, network, user id, a code).
+
+**The wording** (`TopUpWordings`) is versioned, and each says whether it is approved. **Fonbnk's isn't yet.** An unapproved wording is shown only in `PREVIEW`, to people on the preview list: with the switch `ON` nobody can start until it is approved. A changed text is a new version, and everybody agrees again.
+
+**The state** comes from the partner alone. `payments.partner_kyc` is what it last said, for the screen and for staff; **no order is ever decided on it**. `PartnerKyc.check` asks both companies every time, for the amounts of that order, and remembers no yes.
+
+- Nothing required, or its checks are off for our account: `NOT_NEEDED`. What is required was passed: `PASSED`. Under way there: `PENDING`. No tries left: `LIMIT`; waiting gives none back, only the partner can. Else `NEEDS_PAGE`.
+- The screen's state is about the person in general and counts only an advanced check as passed. An order's amounts can need less.
+- The screen asks the partner at most every five seconds. `checked_at` is the claim: one reader at a time asks, and only the holder writes the answer. Nothing polls in the background.
+
+**The link** is asked for on every tap and passed straight to the person. It is never stored, logged or put in a frame, and the answer is `no-store`. It is also given while `PENDING`: a check that was opened and left is gone on with there. The partner gives none when its dashboard has no signing secret for our account: `payments.partner_kyc_unavailable`, and staff are told.
+
+## What a deletion leaves
+
+Identity's `AccountDeleted` comes when an account is gone for good, 30 days after the person asked. Payments then deletes their `partner_kyc` rows. It is safe twice, and while a read is running: a late answer finds no row and writes nothing, and no new read starts, as the account hasn't been `ACTIVE` for those 30 days. **The partner keeps what it has**; nothing tells it of a deletion.
+
+Not built, written down for Pasaka. **How long each is kept is his decision**; until then all of it stays for good:
+
+| What stays | Where | Proposal for the end of the period |
+| --- | --- | --- |
+| The **full phone number** of each purchase, sale and top-up of float | `ramp.orders.payer_phone`, `ramp.topups.payer_phone` | Keep it while the order can still be disputed or matched with M-Pesa, then mask it as payments' orders are. Amounts, states and receipts stay for the books |
+| The full number of a merchant's payouts, test payout and contact | `ramp.payout_numbers.phone`, `ramp.kes_withdrawals.phone`, `ramp.test_payouts.payee_phone`, `ramp.merchants.contact_phone` | The same; a merchant isn't an account, so their own closing starts the period |
+| The **hashes of the ID** (`identity_key`, `person_key`) and the sessions at Didit | `ramp.verifications` | Delete the row, so that the person can verify again on a new account. Until then the ID stays taken, and only a staff reset frees it. Before that, Didit's own copy has to be deleted there too |
+| The hashes on a **block** | `ramp.blocks` | Keep them for as long as the block stands: deleting the account must not lift it |
+| Who agreed to what, and when | `payments.consents` | Keep it as proof for as long as the orders |
+| The masked number, the wallet address and the amounts of a cash-out | `payments.orders` | Stay with the books |
+
+The hashes can't be read back without our key, but they still single a person out, so they count as personal data. Nobody may delete rows by hand before the period is decided.
+
 ## Staff routes
 
 `/v1/ops/payments`: see [ops.md](ops.md) → Payments.
@@ -226,6 +269,8 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 
 - `payments.partner_kyc`: primary key `(user_id, partner, network)`: where a person stands with the partner's own identity check as it last said (`state`; null: asked, not answered), the wording they agreed to and when, `checked_at`, `passed_at`. Never a name, a document, an email, a link or the partner's words.
 
+`state` is null too when the partner never answered. `AccountDeleted` deletes the rows.
+
 The payee is kept masked. Neither the email nor the IP address is stored.
 
 ## Alerts and metrics
@@ -245,6 +290,8 @@ ERROR lines with ids and codes only: keys refused, access denied, USDC contract 
 | `payments.settings_invalid` | Staff: a state or partner that can't be saved |
 | `payments.settings_changed` | Staff: someone saved meanwhile |
 | `payments.partner_unknown` | Staff: a partner this server doesn't offer |
+| `payments.partner_kyc_closed` | The partner's check isn't open to this person |
+| `payments.partner_kyc_unavailable` | The partner or our identity provider couldn't say; try again |
 | `payments.order_over` | Staff: "check now" on an order that has ended for good |
 
 The rest (`PaymentErrorCodes`: consent, email, phone, price, quote, order, identity, block) reach the app in the ramp's words: see [ramp.md](ramp.md) → "As built: selling through a payment partner".

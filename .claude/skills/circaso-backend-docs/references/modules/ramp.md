@@ -841,7 +841,7 @@ CREATE TABLE ramp.outbox (…);                                -- the shared DDL
 | `events:wallet` | `wallet.TransferConfirmed` with `rampOrderId` | Off-ramp: verifies the transfer and moves the order to `FUNDED` |
 | `events:wallet` | `wallet.TransferFailed` | Off-ramp: an order waiting on that transfer ends `FAILED` |
 | `events:identity` | `identity.AccountStatusChanged` | A suspended or blocked account: no new orders; a merchant goes offline |
-| `events:identity` | `identity.AccountDeleted` | Closes the user's quotes; keeps order records for the retention period (Open questions) |
+| `events:identity` | `identity.AccountDeleted` | **Not built:** the ramp doesn't hear it, and keeps its orders, verifications and blocks. What stays, and the proposal: [payments.md](payments.md) → "What a deletion leaves" |
 
 **From vendors** (through the integrations' notification interfaces, not a stream): `CollectionNotifications.onPaymentCallback` (and `onPayoutCallback` once a provider pays out: doorbells that start a status query), `KycNotifications.onStatusChanged` (ramp re-reads the decision, writes the verification, and refuses or blocks on a known identity key) and Circle's webhook for a developer-controlled wallet whose `refId` is an order (a release reaching the chain; a deposit into a merchant's wallet clears `rmp:float`).
 
@@ -2162,3 +2162,16 @@ People staff open it to sell their USDC to a company instead of a merchant ([pay
 - **Bound here for payments:** `CashOutPolicy` (the block list, the identity check, an open merchant order) and `CashOutOrderListener` (sends `order.updated`).
 - A confirmed transfer that names a payments order isn't an unknown order here, so nobody is alerted. `ramp.release`, `ramp.payouts` and the merchants' books never see a partner's order.
 - **Codes added:** `ramp.consent_required`, `ramp.consent_outdated`, `ramp.email_unconfirmed` (403, 409, 403), `ramp.phone_unsupported` (400), `ramp.price_changed` (409), `ramp.partner_unavailable` (502).
+
+## As built: a payment partner's own identity check (2027-01-01, `feat/onramp-kyc-2`)
+
+The rules, the consent and the state are in payments ([payments.md](payments.md) → "The partner's identity check"). Here are the routes and our word on the person. Closed until staff open topping up.
+
+- **R11** `GET /ramp/partner-kyc`, `POST /ramp/partner-kyc/consent` `{version}`, `GET /ramp/partner-kyc/page` (`no-store`). For the app: `docs/mobile-integration.md` → "Topping up through a payment partner".
+- **Bound here for payments:** `PartnerKycPolicy` and `PartnerKycListener` (sends `ramp`/`partner_kyc.updated` `{network, state}`, never pushed).
+- **`PartnerKycStandings`, from our rows:** blocked → `BLOCKED`; not verified → `IDENTITY_REQUIRED`; on the mainnet also `CANT_SAY` where the network's checks are simulated, or for a row without a `person_key` or a session (verified before people had a key).
+- **And from Didit, asked before anything reaches the partner:** the approval must still stand and carry no sign of another account. Known elsewhere or a shared face → `UNDER_REVIEW`. No answer, an answer about somebody else, or one we can't read → `CANT_SAY`. Both are an ERROR line. Afterwards our rows are read once more, as a block may have come meanwhile.
+- **An approval Didit has taken back** is applied at once, as its webhook would: the person loses their verification for the whole app, not only here.
+- On the testnet our rows are enough. Its checks are simulated and no real partner works there.
+- No detail of the person leaves the ramp. `approvedPerson` has no caller.
+- **Codes added:** `ramp.partner_kyc_closed` (403), `ramp.partner_kyc_unavailable` (502).

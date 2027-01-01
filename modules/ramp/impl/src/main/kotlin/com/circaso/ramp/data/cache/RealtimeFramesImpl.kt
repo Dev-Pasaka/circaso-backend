@@ -3,8 +3,10 @@ package com.circaso.ramp.data.cache
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.RedisScope
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.PartnerKycState
 import com.circaso.ramp.api.KycUpdatedFrame
 import com.circaso.ramp.api.OrderUpdatedFrame
+import com.circaso.ramp.api.PartnerKycUpdatedFrame
 import com.circaso.ramp.api.RampFrames
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.data.tables.RealtimeTable
@@ -56,6 +58,21 @@ class RealtimeFramesImpl(
 
     override suspend fun saleUpdated(sale: CashOutOrder) =
         send(sale.userId, sale.state) { seq, at -> sale.toEnvelope(seq, at) }
+
+    override suspend fun partnerKycUpdated(
+        userId: UserId,
+        network: Network,
+        state: PartnerKycState,
+    ) = send(userId, state.name) { seq, at ->
+        RealtimeEnvelope.of(
+            RampFrames.MODULE,
+            RampFrames.PARTNER_KYC_UPDATED,
+            seq,
+            PartnerKycUpdatedFrame(network.name, state.name),
+            PartnerKycUpdatedFrame.serializer(),
+            at,
+        )
+    }
 
     private suspend fun send(
         userId: UserId,

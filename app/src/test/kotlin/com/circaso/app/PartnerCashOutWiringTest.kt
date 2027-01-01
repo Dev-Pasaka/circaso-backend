@@ -251,7 +251,31 @@ class PartnerCashOutWiringTest {
             val page = assertNotNull(staff.orders(Network.TESTNET, emptySet(), 10, null).getOrNull())
             assertEquals(1, page.ordersAtRisk, "the one a person must look at")
             open(koin, "OFF", allowed = 0)
+            agreeToTopUp(koin, buyer)
         }
+
+    /** R11 with the local partner, which checks nobody: its own switch, its own consent, and staff's look at it. */
+    private suspend fun ApplicationTestBuilder.agreeToTopUp(koin: Koin, buyer: Buyer) {
+        val admin = koin.get<PaymentsAdmin>()
+        val now = assertNotNull(admin.settings(Network.TESTNET).getOrNull())
+        val update =
+            OpsPaymentSettingsUpdate(
+                network = Network.TESTNET,
+                offRampState = "OFF",
+                offRampPartners = now.offRampPartners,
+                version = now.version,
+                onRampState = "ON",
+                onRampPartners = listOf("local"),
+            )
+        assertIs<Resource.Success<*>>(admin.updateSettings(update, UUID.randomUUID()))
+        val shown = read(buyer, "/v1/ramp/partner-kyc")
+        assertEquals("CONSENT", field(shown, "state"), shown)
+        val version = field(shown, "version")
+        val agreed = send(buyer, "/v1/ramp/partner-kyc/consent", """{"version":"$version"}""")
+        assertEquals("NOT_NEEDED", field(agreed, "state"), agreed)
+        val standing = admin.partnerKyc(UserId(UUID.fromString(buyer.userId)), Network.TESTNET).getOrNull()?.single()
+        assertEquals("local" to "NOT_NEEDED", standing?.let { it.partner to it.state })
+    }
 
     /** What a deploy leaves: no staff member has touched payments, and Fonbnk's keys are already on the server. */
     private suspend fun assertOff(koin: Koin) {
@@ -261,6 +285,7 @@ class PartnerCashOutWiringTest {
             assertEquals("OFF", settings.offRampState, "$network")
             assertEquals(emptyList(), settings.offRampPartners, "$network")
             assertEquals(0, settings.ordersAllowed, "$network")
+            assertEquals("OFF" to emptyList(), settings.onRampState to settings.onRampPartners, "$network")
             assertEquals(emptyList(), admin.previewAccess(network).getOrNull(), "$network")
         }
         val mainnet = assertNotNull(admin.settings(Network.MAINNET).getOrNull())
@@ -346,6 +371,10 @@ class PartnerCashOutWiringTest {
                 asBuyer(seller, """{"version":"fonbnk-2026-12-31"}""", network)
             }
         assertTrue("ramp.offramp_unavailable" in agreed.bodyAsText(), agreed.bodyAsText())
+        val check = client.get("/v1/ramp/partner-kyc") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("\"state\":\"OFF\"" in check, check)
+        val page = client.get("/v1/ramp/partner-kyc/page") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("ramp.partner_kyc_closed" in page, page)
     }
 
     @Test

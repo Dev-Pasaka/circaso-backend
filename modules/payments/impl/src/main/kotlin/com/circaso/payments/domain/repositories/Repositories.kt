@@ -1,5 +1,6 @@
 package com.circaso.payments.domain.repositories
 
+import com.circaso.payments.api.PartnerKycState
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CallCursor
 import com.circaso.payments.domain.models.CallKind
@@ -13,6 +14,8 @@ import com.circaso.payments.domain.models.Consent
 import com.circaso.payments.domain.models.MoneyAtRisk
 import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.PartnerCall
+import com.circaso.payments.domain.models.PartnerStanding
+import com.circaso.payments.domain.models.PartnerStandingKey
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.shared.Network
@@ -111,6 +114,33 @@ interface ConsentRepository {
 
     /** Does nothing when the person agreed to it before. */
     suspend fun record(consent: Consent)
+}
+
+/** `payments.partner_kyc`. Only [claim] makes a row, so a partner's late answer can't bring a deleted one back. */
+interface PartnerStandingRepository {
+    suspend fun find(key: PartnerStandingKey): PartnerStanding?
+
+    /**
+     * The right to ask the partner at [now], for one caller: null when somebody was given it after [notSince]. The row
+     * then says who [consent] is from, and still has the state from before.
+     */
+    suspend fun claim(
+        key: PartnerStandingKey,
+        consent: Consent,
+        now: Instant,
+        notSince: Instant,
+    ): PartnerStanding?
+
+    /** Writes what the partner said; false when somebody claimed it since or the row is gone. */
+    suspend fun settle(
+        claim: PartnerStanding,
+        state: PartnerKycState,
+        at: Instant,
+    ): Boolean
+
+    suspend fun ofUser(userId: UserId, network: Network): List<PartnerStanding>
+
+    suspend fun deleteAll(userId: UserId)
 }
 
 /** `payments.orders` and `payments.order_events`. */

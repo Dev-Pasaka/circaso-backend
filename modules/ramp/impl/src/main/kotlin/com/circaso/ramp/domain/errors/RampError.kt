@@ -180,6 +180,18 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
+    data object PartnerKycClosed : RampError(
+        "ramp.partner_kyc_closed",
+        "Topping up this way isn't open to you yet.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycUnavailable : RampError(
+        "ramp.partner_kyc_unavailable",
+        "We couldn't check your verification. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
     data object PriceChanged : RampError(
         "ramp.price_changed",
         "The price changed. Nothing was taken. Ask for a new one.",

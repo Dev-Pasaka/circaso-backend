@@ -61,6 +61,7 @@ import com.circaso.ops.domain.usecases.GetEmailTemplateId
 import com.circaso.ops.domain.usecases.GetFeeWallets
 import com.circaso.ops.domain.usecases.GetFinanceReport
 import com.circaso.ops.domain.usecases.GetGroup
+import com.circaso.ops.domain.usecases.GetPartnerKyc
 import com.circaso.ops.domain.usecases.GetPaymentOrder
 import com.circaso.ops.domain.usecases.GetPaymentPreviewAccess
 import com.circaso.ops.domain.usecases.GetPaymentSettings
@@ -456,7 +457,8 @@ fun opsModule(config: Config): Module =
         single { GetPaymentOrder(get()) }
         single { CheckPaymentOrder(get(), get()) }
         single { PaymentOrdersService(get(), get(), get()) }
-        single { PaymentsService(get(), get(), get(), get(), get()) }
+        single { GetPartnerKyc(get(), get(), get()) }
+        single { PaymentsService(get(), get(), get(), get(), get(), get()) }
         single<StaffDirectory> { StaffDirectoryImpl(get()) }
         single<OpsRouteContributor>(named("ops.routes")) {
             val me = get<MeService>()

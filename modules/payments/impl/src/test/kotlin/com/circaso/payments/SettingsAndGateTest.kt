@@ -122,7 +122,12 @@ class SettingsAndGateTest {
             val version = book.of(Network.TESTNET).version
             rows.breaksAfterUpdate = true
             val asked = OpsPaymentSettingsUpdate(Network.TESTNET, "PREVIEW", listOf("acme"), version)
-            val change = PaymentsAdminImpl(service, clock).updateSettings(asked, UUID.randomUUID()).getOrNull()
+            val change =
+                PaymentsAdminImpl(
+                    service,
+                    PartnerKycHarness().service,
+                    clock,
+                ).updateSettings(asked, UUID.randomUUID()).getOrNull()
             assertTrue(rows.isBroken)
             assertEquals("OFF" to "PREVIEW", change?.let { it.before.offRampState to it.after.offRampState })
             assertEquals(listOf(OpsOfferedPartner("acme", true)), change?.after?.offered)

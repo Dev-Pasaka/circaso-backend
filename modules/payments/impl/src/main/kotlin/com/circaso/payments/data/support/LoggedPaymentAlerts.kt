@@ -6,6 +6,7 @@ import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.shared.Network
+import com.circaso.shared.UserId
 import org.slf4j.LoggerFactory
 
 /** What needs a person, as an ERROR line for the people on call: ids and codes, nothing else. */
@@ -94,6 +95,21 @@ class LoggedPaymentAlerts : PaymentAlerts {
             order.partnerOrderId,
             order.partnerSide?.status,
             order.funding?.transferId,
+        )
+    }
+
+    override fun verificationUnknown(
+        partner: String,
+        network: Network,
+        userId: UserId,
+        problem: String,
+    ) {
+        log.error(
+            "nobody can say whether a person may top up, so they can't: partner={} network={} user={} problem={}",
+            partner,
+            network,
+            userId,
+            problem,
         )
     }
 

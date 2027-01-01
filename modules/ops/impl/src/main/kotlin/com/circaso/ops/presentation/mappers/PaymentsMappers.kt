@@ -2,6 +2,8 @@ package com.circaso.ops.presentation.mappers
 
 import com.circaso.ops.presentation.dto.OfferedPartnerDto
 import com.circaso.ops.presentation.dto.PartnerCheckResponse
+import com.circaso.ops.presentation.dto.PartnerKycStandingDto
+import com.circaso.ops.presentation.dto.PartnerKycStandingsResponse
 import com.circaso.ops.presentation.dto.PartnerLimitsDto
 import com.circaso.ops.presentation.dto.PartnerRouteDto
 import com.circaso.ops.presentation.dto.PaymentPreviewDto
@@ -9,12 +11,14 @@ import com.circaso.ops.presentation.dto.PaymentPreviewResponse
 import com.circaso.ops.presentation.dto.PaymentSettingsResponse
 import com.circaso.ops.presentation.dto.UpdatePaymentSettingsRequest
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPartnerLimits
 import com.circaso.payments.api.OpsPartnerRoute
 import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
 import com.circaso.shared.Network
+import com.circaso.shared.UserId
 
 fun UpdatePaymentSettingsRequest.toUpdate(network: Network) =
     OpsPaymentSettingsUpdate(
@@ -54,6 +58,23 @@ fun OpsPartnerCheck.toResponse() =
         available = isAvailable,
         problem = problem,
         routes = routes.map { it.toDto() },
+    )
+
+fun List<OpsPartnerKyc>.toStandings(userId: UserId, network: Network) =
+    PartnerKycStandingsResponse(
+        userId = userId.toString(),
+        network = network.name,
+        partners =
+            map {
+                PartnerKycStandingDto(
+                    partner = it.partner,
+                    state = it.state,
+                    agreedAt = it.agreedAt.toString(),
+                    consentVersion = it.consentVersion,
+                    checkedAt = it.checkedAt.toString(),
+                    passedAt = it.passedAt?.toString(),
+                )
+            },
     )
 
 private fun OpsPartnerRoute.toDto() =

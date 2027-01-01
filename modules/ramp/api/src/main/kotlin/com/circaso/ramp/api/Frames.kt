@@ -10,6 +10,7 @@ object RampFrames {
     const val MODULE = "ramp"
     const val ORDER_UPDATED = "order.updated"
     const val KYC_UPDATED = "kyc.updated"
+    const val PARTNER_KYC_UPDATED = "partner_kyc.updated"
 }
 
 /** An amount as the ramp hands it out: [unit] is `USDC` or `KES`, [amountMinor] exact, [amount] for display. */
@@ -64,3 +65,10 @@ data class KycUpdatedFrame(
      */
     val submitted: Boolean = false,
 )
+
+/**
+ * `ramp/partner_kyc.updated`, to the user, when where they stand with a payment partner's own identity check changed
+ * (R11). Never pushed: it moves while the person is on the screen that reads it. [state] is R11's.
+ */
+@Serializable
+data class PartnerKycUpdatedFrame(val network: String, val state: String)

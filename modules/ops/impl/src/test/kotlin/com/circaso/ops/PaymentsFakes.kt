@@ -2,6 +2,7 @@ package com.circaso.ops
 
 import com.circaso.payments.api.OpsOfferedPartner
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPartnerLimits
 import com.circaso.payments.api.OpsPartnerRoute
 import com.circaso.payments.api.OpsPaymentPreviewAccess
@@ -87,6 +88,11 @@ class FakePaymentsAdmin : PaymentsAdmin {
         if (enabled) people += OpsPaymentPreviewAccess(userId, network, by.toString(), AT)
         return Resource.success(removed != enabled)
     }
+
+    val standings = CopyOnWriteArrayList<Triple<UserId, Network, OpsPartnerKyc>>()
+
+    override suspend fun partnerKyc(userId: UserId, network: Network): Resource<List<OpsPartnerKyc>> =
+        Resource.success(standings.filter { it.first == userId && it.second == network }.map { it.third })
 
     override suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck> {
         if (name != PARTNER) return Resource.Error(PaymentsRefusal("payments.partner_unknown", ErrorKind.NOT_FOUND))

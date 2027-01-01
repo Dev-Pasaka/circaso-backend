@@ -10,6 +10,7 @@ import com.circaso.ramp.domain.ports.RampAlerts
 import com.circaso.ramp.domain.ports.RampTokens
 import com.circaso.ramp.domain.ports.UsdcContracts
 import com.circaso.shared.Network
+import com.circaso.shared.UserId
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -25,6 +26,10 @@ class LoggedAlerts : RampAlerts {
 
     override fun stuck(what: String, reason: String) {
         log.warn("ramp step not done, will be tried again: what={} reason={}", what, reason)
+    }
+
+    override fun partnerKycHeld(userId: UserId, standing: String) {
+        log.error("verified person can't be named to a payment partner: user={} standing={}", userId, standing)
     }
 
     override fun securityLocked(merchantId: MerchantId, cancelled: Int) {

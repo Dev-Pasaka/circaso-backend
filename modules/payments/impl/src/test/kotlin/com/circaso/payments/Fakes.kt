@@ -128,6 +128,13 @@ class RecordingAlerts : PaymentAlerts {
         way: PayoutWay,
     ) = say("ambiguous $partner ${way.blockchain} ${way.operator}")
 
+    override fun verificationUnknown(
+        partner: String,
+        network: Network,
+        userId: UserId,
+        problem: String,
+    ) = say("verification $partner $network $problem")
+
     override fun unsentConfirm(call: PartnerCall) = say("unsent ${call.key.orderId}")
 
     override fun outcomeLost(call: PartnerCall, reason: String) = say("outcome-lost ${call.callId} $reason")

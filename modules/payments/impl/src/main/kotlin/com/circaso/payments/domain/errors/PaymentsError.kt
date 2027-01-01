@@ -151,6 +151,19 @@ sealed class PaymentsError(
         ErrorKind.CONFLICT,
     )
 
+    data object PartnerKycClosed : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_CLOSED,
+        "Topping up this way isn't open to you yet.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    /** Our identity provider or the partner didn't answer. */
+    data object PartnerKycUnavailable : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_UNAVAILABLE,
+        "We couldn't check your verification. Try again in a moment.",
+        ErrorKind.UNAVAILABLE,
+    )
+
     // ---- staff ---------------------------------------------------------------------------------------------
 
     class SettingsInvalid(field: String, problem: String) :

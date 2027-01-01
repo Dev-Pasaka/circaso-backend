@@ -8,6 +8,7 @@ import com.circaso.integrations.api.CustodyTransactionState
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.MobileCollections
+import com.circaso.payments.api.PartnerKycScreen
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.data.cache.RedisCeremonies
 import com.circaso.ramp.data.cache.RedisOnlineSessionCopies
@@ -60,6 +61,7 @@ import com.circaso.ramp.domain.support.MerchantStatsBook
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
+import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
 import com.circaso.ramp.domain.support.PinGuard
@@ -84,6 +86,7 @@ import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AgreeToPartner
+import com.circaso.ramp.domain.usecases.AgreeToPartnerKyc
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.BlockUser
@@ -93,6 +96,7 @@ import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
 import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ConfirmPartnerKycStanding
 import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
@@ -103,12 +107,14 @@ import com.circaso.ramp.domain.usecases.GetCashOutStanding
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
 import com.circaso.ramp.domain.usecases.GetKesWithdrawal
+import com.circaso.ramp.domain.usecases.GetKnownPartnerKycStanding
 import com.circaso.ramp.domain.usecases.GetMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerKyc
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
@@ -138,6 +144,7 @@ import com.circaso.ramp.domain.usecases.ListRoutingDecisions
 import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
 import com.circaso.ramp.domain.usecases.ListStaffWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.OpenPartnerKycPage
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.QuotePartnerSale
 import com.circaso.ramp.domain.usecases.ReleaseOrders
@@ -175,6 +182,7 @@ import com.circaso.ramp.domain.usecases.SweepOrders
 import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerKycMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UpdateEngineSettings
@@ -183,6 +191,7 @@ import com.circaso.ramp.domain.usecases.VerifySignInCode
 import com.circaso.ramp.domain.usecases.WithdrawKes
 import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.services.KesWithdrawalService
+import com.circaso.ramp.presentation.services.PartnerKycService
 import com.circaso.ramp.presentation.services.PartnerSaleService
 import com.circaso.ramp.presentation.services.RecoveryCheckService
 import com.circaso.ramp.presentation.services.SecurityService
@@ -662,6 +671,20 @@ class Harness {
     val decideMerchant =
         DecideMerchant(merchants, merchantWallets, credentials, presence, book, verificationRows, clock)
     val getSettings = GetSettings(settingsRows, book)
+
+    /** What payments answers on R11; null is a process without it. */
+    var partnerKycScreen: PartnerKycScreen? = null
+    val partnerKycService =
+        PartnerKycStandings(gates, verificationRows, kycProviders, verifications, alerts).let { standings ->
+            PartnerKycService(
+                GetPartnerKyc { partnerKycScreen },
+                AgreeToPartnerKyc { partnerKycScreen },
+                OpenPartnerKycPage { partnerKycScreen },
+                GetKnownPartnerKycStanding(standings),
+                ConfirmPartnerKycStanding(standings),
+                TellPartnerKycMoved(frames),
+            )
+        }
     val updateSettings = UpdateSettings(settingsRows, book, providers, kycProviders, clock)
 
     /**

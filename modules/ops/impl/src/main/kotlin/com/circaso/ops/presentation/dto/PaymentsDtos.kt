@@ -67,6 +67,29 @@ data class PartnerCheckResponse(
 )
 
 /**
+ * `GET /ops/payments/partner-kyc/{userId}?network=`: where somebody stood with each payment partner's identity check
+ * when it was last read; empty for whoever never agreed to one. `state`: `NOT_NEEDED`, `NEEDS_PAGE`, `PENDING`,
+ * `PASSED` or `LIMIT` (no tries left there; only the partner can give one), null when the partner hasn't answered.
+ */
+@Serializable
+data class PartnerKycStandingsResponse(
+    val userId: String,
+    val network: String,
+    val partners: List<PartnerKycStandingDto>,
+)
+
+/** `checkedAt` is when the partner was last asked, `passedAt` when it was first seen passed. */
+@Serializable
+data class PartnerKycStandingDto(
+    val partner: String,
+    val state: String? = null,
+    val agreedAt: String,
+    val consentVersion: String,
+    val checkedAt: String,
+    val passedAt: String? = null,
+)
+
+/**
  * `contract`: the partner's USDC contract beside our custody settings: `MATCHES`, `DIFFERS` or `NOT_SET` (we hold no
  * USDC there). Only a match is ever used. `operator`: whose network it pays to (`SAFARICOM`, `AIRTEL`), null when
  * we don't know the partner's `carrier` code. `closed`: why the route is never used (`NOT_USDC_TO_KES`,

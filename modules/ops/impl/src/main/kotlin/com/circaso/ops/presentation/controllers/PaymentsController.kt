@@ -2,6 +2,7 @@ package com.circaso.ops.presentation.controllers
 
 import com.circaso.ops.domain.models.Permission
 import com.circaso.ops.presentation.dto.PartnerCheckResponse
+import com.circaso.ops.presentation.dto.PartnerKycStandingsResponse
 import com.circaso.ops.presentation.dto.PaymentPreviewRequest
 import com.circaso.ops.presentation.dto.PaymentPreviewResponse
 import com.circaso.ops.presentation.dto.PaymentSettingsResponse
@@ -15,6 +16,7 @@ import com.circaso.ops.presentation.mappers.parseUserId
 import com.circaso.ops.presentation.mappers.roles
 import com.circaso.ops.presentation.mappers.toPaymentPreview
 import com.circaso.ops.presentation.mappers.toResponse
+import com.circaso.ops.presentation.mappers.toStandings
 import com.circaso.ops.presentation.mappers.toUpdate
 import com.circaso.ops.presentation.services.PaymentsService
 import com.circaso.shared.Network
@@ -74,6 +76,23 @@ private fun Route.paymentsReads(payments: PaymentsService) {
         TAG_PAYMENTS,
         listOf(MALFORMED, FORBIDDEN),
         notes = "${roles("FINANCE", "ADMIN")} $NETWORK Newest first.",
+    )
+
+    get("partner-kyc/{userId}") {
+        val result =
+            paymentsNetwork().flatMap { network ->
+                parseUserId(call.parameters["userId"]).flatMap { userId ->
+                    payments.partnerKyc(call.actor(), userId, network).map { it.toStandings(userId, network) }
+                }
+            }
+        call.respondDefault(result.toDefaultResponse { it })
+    }.docs<NoBody, PartnerKycStandingsResponse>(
+        "OPS · Where someone stands with the payment partners' identity checks",
+        TAG_PAYMENTS,
+        listOf("ops.user_not_found", MALFORMED, FORBIDDEN),
+        notes =
+            "${roles("FINANCE", "ADMIN")} $NETWORK As it was last read: it asks no partner. Empty for someone who " +
+                "never agreed to one. Audited.",
     )
 
     get("partners/{name}/check") {

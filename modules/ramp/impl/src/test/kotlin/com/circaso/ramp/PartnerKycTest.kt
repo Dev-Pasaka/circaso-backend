@@ -1,0 +1,271 @@
+package com.circaso.ramp
+
+import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.KycDocument
+import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycSharing
+import com.circaso.integrations.api.KycStatus
+import com.circaso.payments.api.PartnerKycPage
+import com.circaso.payments.api.PartnerKycScreen
+import com.circaso.payments.api.PartnerKycStanding
+import com.circaso.payments.api.PartnerKycState
+import com.circaso.payments.api.PartnerKycView
+import com.circaso.payments.api.PartnerKycWording
+import com.circaso.payments.api.PaymentErrorCodes
+import com.circaso.payments.api.SharedDetail
+import com.circaso.ramp.domain.models.Block
+import com.circaso.ramp.domain.models.BlockReason
+import com.circaso.ramp.domain.models.KycState
+import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.VerificationStatus
+import com.circaso.ramp.presentation.controllers.partnerKycController
+import com.circaso.shared.DeviceId
+import com.circaso.shared.DomainError
+import com.circaso.shared.ErrorKind
+import com.circaso.shared.Network
+import com.circaso.shared.Resource
+import com.circaso.shared.Scope
+import com.circaso.shared.UserId
+import com.circaso.shared.getOrNull
+import com.circaso.web.CallPrincipal
+import com.circaso.web.CallPrincipalKey
+import com.circaso.web.installJson
+import com.circaso.web.installRequestId
+import com.circaso.web.installStatusPages
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.test.runTest
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** The ramp's side of a payment partner's identity check: whom we stand behind, and R11. */
+class PartnerKycTest {
+    private val ramp = Harness()
+    private val amina = ramp.amina
+    private val subject = Subject.user(amina)
+    private val card = KycDocument("KEN", "Identity Card", "12345678", "12345678")
+    private val key = subject to KycEnvironment.LIVE
+
+    private suspend fun verified(document: KycDocument = card): String {
+        ramp.requireKyc(Network.MAINNET) {
+            it.copy(kycEnvironment = KycEnvironment.LIVE, kycWorkflowUser = "workflow")
+        }
+        ramp.book.invalidate()
+        assertNotNull(ramp.startKyc(amina, Network.MAINNET).getOrNull())
+        val session = ramp.sessionOf(subject)
+        ramp.didit.approve(session, document)
+        ramp.webhook(session, KycEnvironment.LIVE)
+        assertEquals(VerificationStatus.VERIFIED, ramp.verificationRows.rows[key]?.status)
+        ramp.didit.decisionQueries.clear()
+        return session
+    }
+
+    private suspend fun known(network: Network = Network.MAINNET) = ramp.partnerKycService.known(amina, network)
+
+    private suspend fun confirmed(network: Network = Network.MAINNET) = ramp.partnerKycService.confirmed(amina, network)
+
+    @Test
+    fun `we stand behind somebody only while their provider does, and the look at the rows asks nobody`() =
+        runTest {
+            ramp.requireKyc(Network.MAINNET) { it.copy(kycEnvironment = KycEnvironment.LIVE) }
+            assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, known())
+            val session = verified()
+            assertEquals(PartnerKycStanding.CLEAR, known())
+            assertTrue(ramp.didit.decisionQueries.isEmpty())
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+            assertEquals(listOf(session), ramp.didit.decisionQueries)
+        }
+
+    @Test
+    fun `seen elsewhere or suspect is held, and whatever can't be told is a no`() =
+        runTest {
+            val session = verified()
+
+            suspend fun said(sharing: KycSharing?, of: String? = subject.reference): PartnerKycStanding {
+                ramp.didit.set(session, KycStatus.APPROVED, card, subject = of, sharing = sharing)
+                return confirmed()
+            }
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, said(KycSharing.KNOWN_ELSEWHERE))
+            assertEquals(PartnerKycStanding.UNDER_REVIEW, said(KycSharing.SUSPECT))
+            assertEquals(PartnerKycStanding.CANT_SAY, said(null))
+            assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, "user:${UserId.new()}"))
+            assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, null))
+            val told = listOf("UNDER_REVIEW", "UNDER_REVIEW", "CANT_SAY", "CANT_SAY", "CANT_SAY")
+            assertEquals(told, ramp.alerts.stuck.toList(), "staff hear of each")
+
+            assertEquals(PartnerKycStanding.CLEAR, said(KycSharing.CLEAR))
+            ramp.didit.failure = IntegrationError.Unavailable("didit")
+            assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            ramp.didit.failure = null
+            ramp.didit.available -= KycEnvironment.LIVE
+            assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            assertEquals(VerificationStatus.VERIFIED, ramp.verificationRows.rows[key]?.status, "nothing else changed")
+        }
+
+    @Test
+    fun `somebody verified before people had a key, or where checks are simulated, can't be told`() =
+        runTest {
+            verified()
+            val row = ramp.verificationRows.rows.getValue(key)
+            ramp.verificationRows.rows[key] = row.copy(personKey = null)
+            assertEquals(PartnerKycStanding.CANT_SAY to PartnerKycStanding.CANT_SAY, known() to confirmed())
+            assertTrue(ramp.didit.decisionQueries.isEmpty())
+        }
+
+    @Test
+    fun `an approval its provider took back is taken back for the whole app`() =
+        runTest {
+            val session = verified()
+            ramp.didit.set(session, KycStatus.DOCUMENT_EXPIRED)
+            assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, confirmed())
+            val view = ramp.getKyc(amina, Network.MAINNET).getOrNull()
+            assertEquals(KycState.EXPIRED, view?.state)
+            assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, known())
+        }
+
+    @Test
+    fun `somebody barred while their provider was being asked isn't named`() =
+        runTest {
+            verified()
+            ramp.didit.afterDecision = {
+                val now = ramp.clock.instant()
+                val reason = BlockReason.entries.first()
+                ramp.blocks.rows += Block(UUID.randomUUID(), amina, null, reason, "", null, "staff", now)
+            }
+            assertEquals(PartnerKycStanding.BLOCKED, confirmed())
+            assertEquals(PartnerKycStanding.BLOCKED, known())
+        }
+
+    @Test
+    fun `on the testnet our rows are enough`() =
+        runTest {
+            ramp.requireKyc()
+            assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, confirmed(Network.TESTNET))
+            ramp.verified(amina)
+            ramp.didit.decisionQueries.clear()
+            assertEquals(PartnerKycStanding.CLEAR, confirmed(Network.TESTNET))
+            assertTrue(ramp.didit.decisionQueries.isEmpty())
+        }
+
+    @Test
+    fun `a move at the partner reaches the person's app`() =
+        runTest {
+            ramp.partnerKycService.moved(amina, Network.MAINNET, PartnerKycState.PASSED)
+            assertEquals(listOf(Network.MAINNET to PartnerKycState.PASSED), ramp.frames.partnerKyc.toList())
+        }
+
+    private class Refusal(override val code: String) : DomainError {
+        override val message = code
+        override val kind = ErrorKind.INVALID
+    }
+
+    private class Screen : PartnerKycScreen {
+        var refusal: String? = null
+        var view = PartnerKycView(PartnerKycState.OFF)
+        val agreed = mutableListOf<String>()
+
+        private fun <T> answer(value: T): Resource<T> =
+            refusal?.let { Resource.error(Refusal(it)) } ?: Resource.success(value)
+
+        override suspend fun view(userId: UserId, network: Network) = answer(view)
+
+        override suspend fun agree(
+            userId: UserId,
+            network: Network,
+            version: String,
+        ): Resource<PartnerKycView> {
+            agreed += version
+            return answer(view)
+        }
+
+        override suspend fun page(userId: UserId, network: Network) =
+            answer(PartnerKycPage(view.state, "https://partner.test/page"))
+    }
+
+    private fun app(test: suspend ApplicationTestBuilder.() -> Unit) =
+        testApplication {
+            application {
+                installRequestId()
+                installJson()
+                installStatusPages()
+                intercept(ApplicationCallPipeline.Plugins) {
+                    call.attributes.put(
+                        CallPrincipalKey,
+                        CallPrincipal(amina, DeviceId.new(), UUID.randomUUID(), Scope.APP),
+                    )
+                }
+                routing { route("/v1") { partnerKycController(ramp.partnerKycService) } }
+            }
+            test()
+        }
+
+    private suspend fun ApplicationTestBuilder.read(path: String = ""): HttpResponse =
+        client.get("/v1/ramp/partner-kyc$path") { header("X-Wallet-Network", "TESTNET") }
+
+    private suspend fun ApplicationTestBuilder.agree(): HttpResponse =
+        client.post("/v1/ramp/partner-kyc/consent") {
+            contentType(ContentType.Application.Json)
+            header("X-Wallet-Network", "TESTNET")
+            setBody("""{"version":"v1"}""")
+        }
+
+    @Test
+    fun `R11 shows the words as they are, and the link only on its own route, which nobody may keep`() =
+        app {
+            assertTrue("""{"state":"OFF","partner":null,"consent":null}""" in read().bodyAsText())
+            assertTrue("ramp.partner_kyc_closed" in read("/page").bodyAsText())
+            assertTrue("ramp.partner_kyc_closed" in agree().bodyAsText())
+
+            val screen = Screen().also { ramp.partnerKycScreen = it }
+            val words = PartnerKycWording("v1", "Share?", "Your email.", listOf(SharedDetail.EMAIL))
+            screen.view = PartnerKycView(PartnerKycState.CONSENT, "Fonbnk", words)
+            val consent = """{"version":"v1","title":"Share?","text":"Your email.","shares":["EMAIL"]}"""
+            val shown = """{"state":"CONSENT","partner":"Fonbnk","consent":$consent}"""
+            assertTrue(shown in read().bodyAsText(), read().bodyAsText())
+            screen.view = PartnerKycView(PartnerKycState.NEEDS_PAGE, "Fonbnk")
+            assertTrue(""""state":"NEEDS_PAGE"""" in agree().bodyAsText())
+            assertEquals(listOf("v1"), screen.agreed)
+            val page = read("/page")
+            assertTrue("""{"state":"NEEDS_PAGE","url":"https://partner.test/page"}""" in page.bodyAsText())
+            assertEquals("no-store", page.headers["Cache-Control"])
+            assertTrue("partner.test" !in read().bodyAsText())
+        }
+
+    @Test
+    fun `R11's refusals are in the ramp's own codes`() =
+        app {
+            val screen = Screen().also { ramp.partnerKycScreen = it }
+            val codes =
+                mapOf(
+                    PaymentErrorCodes.PARTNER_KYC_CLOSED to (403 to "ramp.partner_kyc_closed"),
+                    PaymentErrorCodes.PARTNER_KYC_UNAVAILABLE to (502 to "ramp.partner_kyc_unavailable"),
+                    PaymentErrorCodes.CONSENT_OUTDATED to (409 to "ramp.consent_outdated"),
+                    PaymentErrorCodes.KYC_REQUIRED to (403 to "ramp.kyc_required"),
+                    PaymentErrorCodes.EMAIL_UNCONFIRMED to (403 to "ramp.email_unconfirmed"),
+                    PaymentErrorCodes.BLOCKED to (403 to "ramp.blocked"),
+                    PaymentErrorCodes.ACCOUNT_RESTRICTED to (403 to "ramp.account_restricted"),
+                )
+            for ((theirs, ours) in codes) {
+                screen.refusal = theirs
+                for (answer in listOf(read(), read("/page"), agree())) {
+                    assertEquals(ours.first, answer.status.value, theirs)
+                    assertTrue(ours.second in answer.bodyAsText(), theirs)
+                }
+            }
+        }
+}

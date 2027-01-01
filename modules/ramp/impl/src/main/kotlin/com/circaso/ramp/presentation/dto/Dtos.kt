@@ -265,6 +265,32 @@ data class ConsentResponse(
 )
 
 /**
+ * R11 response. `partner` is the company's name, null while `state` is `OFF`. `consent` is there only when `state` is
+ * `CONSENT`.
+ */
+@Serializable
+data class PartnerKycResponse(
+    val state: String,
+    val partner: String? = null,
+    val consent: PartnerKycConsentDto? = null,
+)
+
+/** The wording to agree to; `shares` as in [ConsentResponse]. */
+@Serializable
+data class PartnerKycConsentDto(
+    val version: String,
+    val title: String,
+    val text: String,
+    val shares: List<String>,
+)
+
+/** R11's link: for the person who asked, once. */
+@Serializable
+data class PartnerKycPageResponse(val state: String, val url: String? = null) {
+    override fun toString(): String = "PartnerKycPageResponse($state, ***)"
+}
+
+/**
  * One band of the ramp fee (2026-11-24): an amount from `from` up to (not including) `to` (null: and up) pays
  * `feePercent` of the whole amount. The quote is always what counts; this is for showing the schedule.
  */

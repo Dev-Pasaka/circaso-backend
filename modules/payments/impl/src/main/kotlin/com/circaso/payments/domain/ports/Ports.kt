@@ -9,6 +9,7 @@ import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.shared.EventEnvelope
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import com.circaso.shared.UserId
 
 /**
  * The domain's transaction boundary (architecture.md → Transactions). Inside a block there are repository calls
@@ -110,6 +111,17 @@ interface PaymentAlerts {
         what: OrderAlert,
         order: CashOut,
         detail: String? = null,
+    )
+
+    /**
+     * Nobody could say whether [userId] may top up through [partner], so they can't for now: [problem] is a code, of
+     * the partner's, or for our own identity check.
+     */
+    fun verificationUnknown(
+        partner: String,
+        network: Network,
+        userId: UserId,
+        problem: String,
     )
 
     /** Something payments does by itself couldn't be done and will be tried again. */
