@@ -260,7 +260,7 @@ internal object DiditPersonRules {
     private fun othersIn(part: Part, subject: String?): List<KycCause> {
         val isRenamed = part.warnings.any { DiditWarnings.isNamedIdentity(it) }
         val others =
-            part.matches.filter { isRenamed || it.vendorData != subject || it.isBlocklisted == true }.map {
+            part.matches.filter { isRenamed || !isOwn(it, subject) }.map {
                 val kind = if (it.isBlocklisted == true) KycCauseKind.BLOCKLIST else KycCauseKind.DUPLICATE
                 KycCause(kind, part.check, match = matchOf(it))
             }
@@ -268,6 +268,9 @@ internal object DiditPersonRules {
             part.check in WITH_MATCHES && mayHideOne(part.warnings, part.matches, DiditWarnings::isExplained)
         return others + listOfNotNull(part.hidden(null).takeIf { mayHide })
     }
+
+    private fun isOwn(match: PersonMatch, subject: String?): Boolean =
+        match.vendorData != null && match.vendorData == subject && match.isBlocklisted != true
 
     private fun Part.hidden(code: String?) = KycCause(KycCauseKind.DUPLICATE, check, code, null, isWhole = false)
 

@@ -102,7 +102,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 is Resource.Success -> read.data
             }
         val status = statusOf(reply.status) ?: return Resource.error(IntegrationError.Unavailable(VENDOR))
-        if (status == KycStatus.APPROVED || status == KycStatus.DECLINED) logUnknownRisks(reply, environment)
+        if (status == KycStatus.APPROVED || status == KycStatus.DECLINED) logUnknowns(reply, environment)
         if (status == KycStatus.DECLINED) {
             val reason = declineReasonOf(reply)
             log.info("didit declined: environment={} reason={} kinds={}", environment, reason, endingKindsOf(reply))
@@ -122,7 +122,11 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
     }
 
     /** For the people on call: until a new code is in [DiditWarnings], approvals with it aren't handed to a partner. */
-    private fun logUnknownRisks(reply: DecisionReply, environment: KycEnvironment) {
+    private fun logUnknowns(reply: DecisionReply, environment: KycEnvironment) {
+        val unreadable = matchesOf(reply).count { !it.isReadable }
+        if (unreadable > 0) {
+            log.error("didit matches not readable, look them up: environment={} matches={}", environment, unreadable)
+        }
         val unknown = DiditWarnings.unknownIn(warningsOf(reply))
         if (unknown.isEmpty) return
         log.error(
@@ -338,12 +342,14 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
 
         /** What ends a declined session for good, by kind: nothing in it is about the person. */
         private fun endingKindsOf(reply: DecisionReply): Set<DiditRisk> {
-            val matches =
-                reply.idVerifications.orEmpty().flatMap { it.matches.orEmpty() } +
-                    reply.livenessChecks.orEmpty().flatMap { it.matches.orEmpty() }
-            val listed = setOf(DiditRisk.BLOCKLIST).takeIf { matches.any { it.isBlocklisted == true } }.orEmpty()
+            val isListed = matchesOf(reply).any { it.isBlocklisted == true }
+            val listed = setOf(DiditRisk.BLOCKLIST).takeIf { isListed }.orEmpty()
             return listed + warningsOf(reply).filter { DiditWarnings.isFinal(it) }.map { DiditWarnings.riskOf(it.risk) }
         }
+
+        private fun matchesOf(reply: DecisionReply): List<PersonMatch> =
+            reply.idVerifications.orEmpty().flatMap { it.matches.orEmpty() } +
+                reply.livenessChecks.orEmpty().flatMap { it.matches.orEmpty() }
 
         private fun warningsOf(reply: DecisionReply): List<Warning> =
             (

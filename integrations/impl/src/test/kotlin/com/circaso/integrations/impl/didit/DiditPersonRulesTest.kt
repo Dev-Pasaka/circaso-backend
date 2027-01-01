@@ -355,6 +355,22 @@ class DiditPersonRulesTest {
     }
 
     @Test
+    fun `a warning, match or zone that can't be read hands nobody over, and is still read`() {
+        fun read(checks: String) = DiditPersonRules.personOf(personIn("""{"status":"Approved",$checks}"""))
+
+        val elsewhere = ApprovedPerson.Unclear(UnclearPerson.KNOWN_ELSEWHERE)
+        assertEquals(elsewhere, read(""""id_verifications":[{"status":"Approved","matches":[7]}]"""))
+        assertEquals(elsewhere, read(""""liveness_checks":[{"status":"Approved","matches":{}}]"""))
+        val suspect = ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_SUSPECT)
+        assertEquals(suspect, read(""""id_verifications":[{"status":"Approved","warnings":{}}]"""))
+        val passport =
+            """{"status":"Approved","document_type":"Passport","document_subtype":"EPASSPORT",
+               "issuing_state":"KEN","document_number":"ZZ0000001",
+               "personal_number":"10000008","mrz":"P<KEN"}"""
+        assertEquals(ApprovedPerson.Unclear(UnclearPerson.ID_NUMBER), read(""""id_verifications":[$passport]"""))
+    }
+
+    @Test
     fun `an ordinary selfie or network warning on an approved session changes nothing`() {
         for (risk in listOf("LOW_FACE_LUMINANCE", "FACE_MATCH_MAX_ATTEMPTS_EXCEEDED", "PRIVATE_NETWORK_DETECTED")) {
             for (check in listOf("selfie", "face match", "device")) {

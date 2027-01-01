@@ -6,9 +6,12 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.KycCauseKind
+import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycSessionRequest
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.integrations.impl.FakeHttpClients
 import com.circaso.integrations.impl.FakeHttpClients.Companion.json
@@ -586,6 +589,100 @@ class DiditKycTest {
             assertEquals(Level.ERROR, logged("Approved", """"ip_analyses":$shape""").single().first, shape)
         }
         assertTrue(logged("Approved", """"ip_analyses":null""").isEmpty())
+    }
+
+    /** An approved session with one [document] detail of our choosing beside its number. */
+    private fun approvedWith(document: String, selfie: String = ""): KycDecision =
+        (
+            decision(
+                """{"session_id":"$sessionId","status":"Approved","vendor_data":"user:42",
+                   "id_verifications":[{"status":"Approved","document_type":"Identity Card","issuing_state":"KEN",
+                     "document_number":"200000017","personal_number":"10000008"$document}],
+                   "liveness_checks":[{"status":"Approved"$selfie}],"face_matches":[{"status":"Approved"}]}""",
+            ) as Resource.Success
+        ).data
+
+    @Test
+    fun `a warning of a shape we don't know leaves the decision readable and hands nobody over`() {
+        val shapes =
+            listOf(
+                "\"none\"",
+                "{\"risk\":\"X\"}",
+                "7",
+                "[\"x\"]",
+                "[null]",
+                "[[]]",
+                "[{\"risk\":{}}]",
+                "[{\"risk\":null}]",
+            )
+        for (shape in shapes) {
+            for (read in listOf(approvedWith(",\"warnings\":$shape"), approvedWith("", ",\"warnings\":$shape"))) {
+                assertEquals(KycStatus.APPROVED, read.status, shape)
+                assertEquals("10000008", read.document?.nationalIdNumber, "their verification isn't held up: $shape")
+                assertEquals(KycSharing.SUSPECT, read.sharing, shape)
+                assertEquals(listOf(KycCauseKind.UNKNOWN), read.causes.map { it.kind }, shape)
+                assertTrue(read.proofs!!.isDoubted, "a recovery goes to staff: $shape")
+            }
+            val features = """"liveness_checks":[{"status":"Declined","warnings":$shape}]"""
+            assertEquals(KycDeclineReason.LIVENESS, reason(features), shape)
+            assertEquals(Level.ERROR, logged("Approved", """"face_matches":[{"warnings":$shape}]""").single().first)
+        }
+        assertEquals(KycSharing.CLEAR, approvedWith(",\"warnings\":null", ",\"warnings\":[]").sharing)
+    }
+
+    @Test
+    fun `a warning keeps its risk when only its level can't be read, and the others theirs`() {
+        val warnings = ""","warnings":[7,{"risk":"FACE_IN_BLOCKLIST","log_type":{}},{"risk":"LOW_FACE_QUALITY"}]"""
+        val kinds = approvedWith("", warnings).causes.map { it.kind }
+        assertEquals(listOf(KycCauseKind.UNKNOWN, KycCauseKind.BLOCKLIST), kinds)
+        val declined = """"liveness_checks":[{"status":"Declined"$warnings}]"""
+        assertEquals(KycDeclineReason.REFUSED, reason(declined))
+    }
+
+    @Test
+    fun `a match of a shape we don't know is somebody nobody can name, and the others stay as they are`() {
+        val own = """{"vendor_data":"user:42","is_blocklisted":false,"session_id":"own"}"""
+        val shapes =
+            listOf(
+                "\"none\"",
+                "{}",
+                "[$own,7]",
+                "[$own,null]",
+                "[$own,{\"vendor_data\":\"user:42\",\"is_blocklisted\":\"perhaps\"}]",
+                "[$own,{\"vendor_data\":\"user:42\",\"session_id\":{}}]",
+                "[$own,{\"vendor_data\":[\"user:42\"],\"is_blocklisted\":false}]",
+            )
+        for (shape in shapes) {
+            for (read in listOf(approvedWith(",\"matches\":$shape"), approvedWith("", ",\"matches\":$shape"))) {
+                assertEquals(KycStatus.APPROVED, read.status, shape)
+                assertEquals("10000008", read.document?.nationalIdNumber, shape)
+                assertEquals(KycSharing.KNOWN_ELSEWHERE, read.sharing, shape)
+                val cause = read.causes.single()
+                assertEquals(KycCauseKind.DUPLICATE, cause.kind, shape)
+                assertNull(cause.match?.subject ?: cause.match?.sessionId, "so staff can't clear it: $shape")
+                val proofs = read.proofs!!
+                assertTrue((proofs.documentMatches + proofs.faceMatches).any { it.subject == null }, shape)
+            }
+        }
+        val listed = approvedWith("", ",\"matches\":[{\"session_id\":{},\"is_blocklisted\":true}]")
+        assertEquals(KycCauseKind.BLOCKLIST, listed.causes.single().kind, "a blocklist is never lost")
+        val told = logged("Approved", """"liveness_checks":[{"status":"Approved","matches":[$own,7,{}]}]""").single()
+        assertTrue(told.first == Level.ERROR && "matches=2" in told.second, told.second)
+        assertEquals(KycSharing.CLEAR, approvedWith(",\"matches\":null", ",\"matches\":[$own]").sharing)
+    }
+
+    @Test
+    fun `a document's zone that can't be read gives no number from it, and nothing else is lost`() {
+        for (shape in listOf("\"P<KEN\"", "[]", "{\"personal_number\":[]}", "null")) {
+            assertEquals("10000008", approvedWith(",\"mrz\":$shape").document?.nationalIdNumber, shape)
+            val passport =
+                """{"status":"Approved","vendor_data":"user:42","id_verifications":[{"status":"Approved",
+                   "document_type":"Passport","document_subtype":"EPASSPORT","issuing_state":"KEN",
+                   "document_number":"ZZ0000001","personal_number":"10000008","mrz":$shape}]}"""
+            val read = (decision(passport) as Resource.Success).data.document
+            assertEquals("ZZ0000001", read?.number, shape)
+            assertNull(read?.nationalIdNumber, "staff decide, as for a passport without one: $shape")
+        }
     }
 
     @Test

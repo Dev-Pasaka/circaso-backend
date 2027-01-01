@@ -70,10 +70,10 @@ internal data class IdVerification(
     @SerialName("issuing_state") val issuingState: String? = null,
     @SerialName("document_subtype") val documentSubtype: String? = null,
     @SerialName("personal_number") val personalNumber: String? = null,
-    val mrz: ZoneNumbers? = null,
-    val warnings: List<Warning>? = null,
+    @Serializable(with = ZoneNumbersIfRead::class) val mrz: ZoneNumbers? = null,
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
     /** Sessions with the same document: whose they are, never what they show. */
-    val matches: List<PersonMatch>? = null,
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
 ) {
     override fun toString(): String = "IdVerification(***)"
 }
@@ -118,9 +118,9 @@ internal data class PersonDocument(
     @SerialName("last_name") val lastName: String? = null,
     /** `YYYY-MM-DD`. */
     @SerialName("date_of_birth") val dateOfBirth: String? = null,
-    val mrz: PersonMrz? = null,
-    val warnings: List<Warning>? = null,
-    val matches: List<PersonMatch>? = null,
+    @Serializable(with = PersonMrzIfRead::class) val mrz: PersonMrz? = null,
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
 ) {
     override fun toString(): String = "PersonDocument(***)"
 }
@@ -128,21 +128,24 @@ internal data class PersonDocument(
 /** The selfie's result, read for the other sessions the same face was seen in. */
 @Serializable
 internal data class PersonLiveness(
-    val warnings: List<Warning>? = null,
-    val matches: List<PersonMatch>? = null,
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
     val status: String = "",
 )
 
 /**
  * Another session Didit thinks is the same person, by whose it is: [vendorData] is our own reference. That a match
- * names its [sessionId] hasn't been seen in a live answer yet; without it no face is ever linked to a session.
+ * names its [sessionId] was seen in two live answers (2027-01-01); without it no face is ever linked to a session.
  */
 @Serializable
 internal data class PersonMatch(
     @SerialName("vendor_data") val vendorData: String? = null,
     @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
     @SerialName("session_id") val sessionId: String? = null,
-)
+) {
+    /** It says whose it is and in which session, or there is nobody to look up. */
+    val isReadable: Boolean get() = vendorData != null || sessionId != null
+}
 
 /** The machine-readable zone. [personalNumber] and [optionalDataHash] are a passport's. */
 @Serializable
@@ -159,7 +162,10 @@ internal data class PersonMrz(
 
 /** One feature's result, of which only its own status and its warnings are read. */
 @Serializable
-internal data class FeatureResult(val status: String = "", val warnings: List<Warning>? = null)
+internal data class FeatureResult(
+    val status: String = "",
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+)
 
 /** The same decision, read for the device and network it came from and nothing else ([deviceResultsIn]). */
 @Serializable
