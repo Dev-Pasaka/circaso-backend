@@ -3,6 +3,7 @@ package com.circaso.ops.di
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.DatabaseModuleSpec
 import com.circaso.infrastructure.api.Databases
+import com.circaso.infrastructure.api.OpsJob
 import com.circaso.integrations.api.EmailTemplateIds
 import com.circaso.ops.api.StaffDirectory
 import com.circaso.ops.data.repositories.ApprovalRepositoryImpl
@@ -21,6 +22,7 @@ import com.circaso.ops.domain.repositories.AuditRepository
 import com.circaso.ops.domain.repositories.EmailTemplateRepository
 import com.circaso.ops.domain.repositories.StaffRepository
 import com.circaso.ops.domain.support.AiPricing
+import com.circaso.ops.domain.support.ApprovalNotifier
 import com.circaso.ops.domain.support.ApprovalRules
 import com.circaso.ops.domain.support.ApprovedActions
 import com.circaso.ops.domain.support.AuditTrail
@@ -117,6 +119,7 @@ import com.circaso.ops.domain.usecases.SetUserNetworkAccess
 import com.circaso.ops.domain.usecases.SignInStaff
 import com.circaso.ops.domain.usecases.SimulateRampRouting
 import com.circaso.ops.domain.usecases.SuspendUser
+import com.circaso.ops.domain.usecases.TellOfApprovals
 import com.circaso.ops.domain.usecases.UnblockRampUser
 import com.circaso.ops.domain.usecases.UnlockRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.UnsuspendUser
@@ -172,6 +175,7 @@ import com.circaso.ops.presentation.services.StaffService
 import com.circaso.ops.presentation.services.SupportAccountService
 import com.circaso.ops.presentation.services.TicketService
 import com.circaso.ops.presentation.services.UserService
+import com.circaso.shared.getOrThrow
 import com.circaso.web.OpsRouteContributor
 import com.circaso.web.networkFiltered
 import org.koin.core.module.Module
@@ -179,6 +183,7 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import java.math.BigDecimal
 import java.time.Clock
+import java.time.Duration
 import java.time.LocalDate
 
 /** Schema `ops`: the staff list, the audit log and the email template ids. It publishes no events, so it has no outbox. */
@@ -224,6 +229,9 @@ fun opsSettings(config: Config): OpsSettings =
                 .toSet(),
     )
 
+/** `ops.approval-notices` (ops process): how often an email that couldn't be sent is looked for; each has its pause. */
+private val APPROVAL_NOTICES_INTERVAL: Duration = Duration.ofMinutes(1)
+
 /**
  * The ops module's Koin bindings: its database spec, `StaffDirectory` for the ops gateway, and every staff route as one
  * [OpsRouteContributor]. Bound in both processes (so the app's `Migrate` and readiness see the schema), but only the
@@ -254,7 +262,9 @@ fun opsModule(config: Config): Module =
         single { ApprovalRules(get(), settings, clock) }
         single { ApprovedActions(get(), get(), get(), get(), clock) }
         single { ListApprovals(get(), get(), clock) }
-        single { RequestApproval(get(), get(), get(), get(), get(), clock) }
+        single { ApprovalNotifier(get(), get(), get(), get(), get(), settings, get(), clock) }
+        single { RequestApproval(get(), get(), get(), get(), get(), get(), clock) }
+        single { TellOfApprovals(get(), get(), clock) }
         single { ConfirmApproval(get(), get(), get(), get(), clock) }
         single { ApplyApproval(get(), get(), get(), clock) }
         single { RefuseApproval(get(), get(), get(), clock) }
@@ -321,7 +331,11 @@ fun opsModule(config: Config): Module =
         single { CallService(get(), get()) }
         single { DiagnosticService(get(), get()) }
         single { StaffService(get(), get(), get()) }
-        single { ApprovalService(get(), get(), get(), get(), get(), get()) }
+        single { ApprovalService(get(), get(), get(), get(), get(), get(), get()) }
+        single(named("ops.approval-notices")) {
+            val service = get<ApprovalService>()
+            OpsJob("ops.approval-notices", APPROVAL_NOTICES_INTERVAL) { service.tell().getOrThrow() }
+        }
         single { AuditService(get()) }
         single { SupportAccountService(get(), get()) }
         single { FeeService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }

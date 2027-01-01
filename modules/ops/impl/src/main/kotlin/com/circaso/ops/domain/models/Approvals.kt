@@ -57,6 +57,16 @@ data class ApprovalStep(
 }
 
 /**
+ * Who was told of a request by email, meaning that the email service took it: not that anybody read it. [announcedFrom]
+ * is the time the emails give as the earliest it can be confirmed; null before the first try.
+ */
+data class ApprovalNotices(
+    val announcedFrom: Instant? = null,
+    val adminsToldAt: Instant? = null,
+    val ownerToldAt: Instant? = null,
+)
+
+/**
  * A decision that takes two ADMINs, or a single one twice with a wait between: [requested] by one, [decided]
  * (confirmed, refused or withdrawn) later.
  */
@@ -66,7 +76,8 @@ data class Approval(
     val requested: ApprovalStep,
     /**
      * Asked for by the only ADMIN there was: nobody confirms it before this, and then they may themselves, unless
-     * there is another by then. It never moves, because it was announced. Null: another ADMIN confirms, at once.
+     * there is another by then. Null: another ADMIN confirms, at once. It is set once more when the ADMINs were told
+     * ([ApprovalNotices.adminsToldAt]), to the time their email says, and never moves after that.
      */
     val waitsUntil: Instant?,
     /** Until when it can be confirmed, and once confirmed, applied. */
@@ -76,6 +87,7 @@ data class Approval(
     val appliedAt: Instant?,
     /** Why a confirmed request failed, or why it isn't applied yet. */
     val errorCode: String?,
+    val notices: ApprovalNotices = ApprovalNotices(),
 ) {
     /** Nothing runs at the expiry: a request past it is simply over, and is written so when the next one is made. */
     fun stateAt(now: Instant): ApprovalState {

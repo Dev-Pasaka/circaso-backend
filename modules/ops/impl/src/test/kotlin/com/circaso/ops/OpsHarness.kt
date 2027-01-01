@@ -7,6 +7,7 @@ import com.circaso.identity.api.SupportAccounts
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.Environment
 import com.circaso.integrations.api.AiBilling
+import com.circaso.integrations.api.EmailGateway
 import com.circaso.integrations.api.EmailTemplateSeeds
 import com.circaso.messaging.api.GroupReports
 import com.circaso.ops.di.opsModule
@@ -63,6 +64,10 @@ class OpsHarness(
     val staff = MemoryStaff()
     val audit = MemoryAudit()
     val approvals = MemoryApprovals(staff)
+    val mail = FakeMail()
+
+    /** The tries to tell people of a request that failed: `admins` or `owner`, and why. */
+    val untold = CopyOnWriteArrayList<Pair<String, String>>()
 
     /** The requests the people on call were told of. */
     val waiting = CopyOnWriteArrayList<UUID>()
@@ -101,6 +106,7 @@ class OpsHarness(
                     single<StaffRepository> { staff }
                     single<AuditRepository> { audit }
                     single<ApprovalRepository> { approvals }
+                    single<EmailGateway> { mail }
                     single<ApprovalAlerts> {
                         object : ApprovalAlerts {
                             override fun waitsForItsRequester(approval: Approval) {
@@ -108,6 +114,14 @@ class OpsHarness(
                             }
 
                             override fun notApplied(approval: Approval, error: String) = Unit
+
+                            override fun adminsNotTold(approval: Approval, error: String) {
+                                untold += "admins" to error
+                            }
+
+                            override fun ownerNotTold(approval: Approval, error: String) {
+                                untold += "owner" to error
+                            }
                         }
                     }
                     single<FeeAdmin> { fees }

@@ -9,4 +9,10 @@ interface ApprovalAlerts {
 
     /** Confirmed, and not known to be done: somebody has to apply it again. [error] is the exception's class. */
     fun notApplied(approval: Approval, error: String)
+
+    /** The email to every ADMIN isn't sent yet, so a single one waits much longer. It is tried again. */
+    fun adminsNotTold(approval: Approval, error: String)
+
+    /** The account's owner has not been told: no address, no template, or no answer. It is tried again. */
+    fun ownerNotTold(approval: Approval, error: String)
 }

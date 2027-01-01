@@ -10,6 +10,7 @@ import com.circaso.identity.api.SignUpStats
 import com.circaso.identity.api.SupportAccountPage
 import com.circaso.identity.api.SupportAccountView
 import com.circaso.identity.api.SupportAccounts
+import com.circaso.identity.presentation.mappers.signInEmail
 import com.circaso.identity.presentation.mappers.supportAccountCommand
 import com.circaso.identity.presentation.mappers.toAdmin
 import com.circaso.identity.presentation.mappers.toView
@@ -40,6 +41,13 @@ class AccountAdminImpl(private val admin: AccountAdminService) : AccountAdmin {
             .mapValues { (_, record) -> record.toAdmin() }
 
     override suspend fun findByPhone(phone: PhoneNumber): UserId? = admin.findByPhone(phone).getOrNull()
+
+    override suspend fun signInEmail(userId: UserId): String? =
+        admin
+            .accounts(setOf(userId))
+            .getOrNull()
+            ?.get(userId)
+            ?.signInEmail()
 
     override suspend fun findByEmail(email: String): List<UserId> = admin.findByEmail(email).getOrNull().orEmpty()
 

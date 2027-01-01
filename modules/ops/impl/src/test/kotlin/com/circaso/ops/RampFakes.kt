@@ -277,6 +277,8 @@ class FakeRampAdmin : RampAdmin {
     ): Resource<OpsRampVerification> =
         keep(merchantId.toString(), merchantVerifications[merchantId], environment, updatedAt)
 
+    override suspend fun merchantEmail(merchantId: MerchantId): String? = merchants[merchantId]?.email
+
     override suspend fun merchants(before: MerchantId?, limit: Int): List<OpsMerchant> =
         merchants.values.sortedByDescending { it.merchantId.value }.take(limit)
 

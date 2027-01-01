@@ -5,6 +5,7 @@ import com.circaso.ops.data.tables.ApprovalsTable
 import com.circaso.ops.data.tables.StaffTable
 import com.circaso.ops.domain.models.Approval
 import com.circaso.ops.domain.models.ApprovalAction
+import com.circaso.ops.domain.models.ApprovalNotices
 import com.circaso.ops.domain.models.ApprovalState
 import com.circaso.ops.domain.models.ApprovalStep
 import com.circaso.ops.domain.models.ApprovalSubject
@@ -24,8 +25,10 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.andWhere
@@ -73,6 +76,7 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
                 it[waitsUntil] = approval.waitsUntil
                 it[expiresAt] = approval.expiresAt
                 it[state] = approval.state.name
+                it[noticeDueAt] = approval.requested.at
             }
         return inserted.insertedCount > 0
     }
@@ -185,6 +189,53 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
             }
         }
 
+    override suspend fun untold(now: Instant, limit: Int): List<Approval> =
+        database.tx("approvals.untold") {
+            ApprovalsTable
+                .selectAll()
+                .where { isUntold(now) }
+                .orderBy(ApprovalsTable.noticeDueAt)
+                .limit(limit)
+                .mapNotNull { it.toApproval() }
+                .toList()
+        }
+
+    override suspend fun claimNotices(
+        id: UUID,
+        now: Instant,
+        announcedFrom: Instant,
+        nextAt: Instant,
+    ): Approval? =
+        database.tx("approvals.claim-notices") {
+            change((ApprovalsTable.approvalId eq id) and isUntold(now)) {
+                it[ApprovalsTable.announcedFrom] = announcedFrom
+                it[noticeDueAt] = nextAt
+            }
+        }
+
+    override suspend fun adminsTold(told: Approval, at: Instant): Approval? =
+        database.tx("approvals.admins-told") {
+            val isThisTry =
+                ApprovalsTable.adminsToldAt.isNull() and
+                    (ApprovalsTable.announcedFrom eq told.notices.announcedFrom)
+            change(open(told.id, at) and isThisTry) {
+                it[adminsToldAt] = at
+                it[waitsUntil] = told.waitsUntil
+                it[expiresAt] = told.expiresAt
+            }
+        }
+
+    override suspend fun ownerTold(id: UUID, at: Instant): Approval? =
+        database.tx("approvals.owner-told") {
+            change((ApprovalsTable.approvalId eq id) and ApprovalsTable.ownerToldAt.isNull()) { it[ownerToldAt] = at }
+        }
+
+    private fun isUntold(now: Instant): Op<Boolean> =
+        (ApprovalsTable.state eq ApprovalState.OPEN.name) and
+            (ApprovalsTable.expiresAt greater now) and
+            (ApprovalsTable.noticeDueAt lessEq now) and
+            (ApprovalsTable.adminsToldAt.isNull() or ApprovalsTable.ownerToldAt.isNull())
+
     private fun open(id: UUID, now: Instant): Op<Boolean> =
         (ApprovalsTable.approvalId eq id) and
             (ApprovalsTable.state eq ApprovalState.OPEN.name) and
@@ -227,6 +278,12 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
             decided = decided(),
             appliedAt = this[ApprovalsTable.appliedAt],
             errorCode = this[ApprovalsTable.errorCode],
+            notices =
+                ApprovalNotices(
+                    announcedFrom = this[ApprovalsTable.announcedFrom],
+                    adminsToldAt = this[ApprovalsTable.adminsToldAt],
+                    ownerToldAt = this[ApprovalsTable.ownerToldAt],
+                ),
         )
     }
 
@@ -260,5 +317,13 @@ class LoggedApprovalAlerts : ApprovalAlerts {
 
     override fun notApplied(approval: Approval, error: String) {
         log.warn("approval confirmed but not known to be done: approval={} error={}", approval.id, error)
+    }
+
+    override fun adminsNotTold(approval: Approval, error: String) {
+        log.error("approval not announced to every admin: approval={} error={}", approval.id, error)
+    }
+
+    override fun ownerNotTold(approval: Approval, error: String) {
+        log.warn("approval not announced to the account's owner: approval={} error={}", approval.id, error)
     }
 }

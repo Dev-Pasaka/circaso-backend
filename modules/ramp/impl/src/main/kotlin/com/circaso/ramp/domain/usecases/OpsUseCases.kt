@@ -113,6 +113,12 @@ class ListMerchants(
     }
 }
 
+/** The address a merchant signs in with, for a notice the server sends them. */
+class GetMerchantEmail(private val merchants: MerchantRepository) {
+    suspend operator fun invoke(merchantId: MerchantId): Resource<String?> =
+        Resource.success(merchants.find(merchantId)?.email)
+}
+
 /**
  * RO2: approves ([approve]) or suspends a merchant. Approval takes one who applied (or was suspended); the ops
  * process then makes their float wallet within seconds. A suspension takes them offline at once.

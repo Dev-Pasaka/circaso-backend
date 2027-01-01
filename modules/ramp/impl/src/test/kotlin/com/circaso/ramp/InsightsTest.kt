@@ -14,6 +14,7 @@ import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.Period
 import com.circaso.ramp.domain.models.StaffOrderFilter
 import com.circaso.ramp.domain.support.Periods
+import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKycProviders
@@ -47,6 +48,7 @@ class InsightsTest {
         RampAdminImpl(
             RampAdminService(
                 listMerchants = ramp.listMerchants,
+                getMerchantEmail = GetMerchantEmail(ramp.merchants),
                 decideMerchant = ramp.decideMerchant,
                 getSettings = ramp.getSettings,
                 updateSettingsUseCase = ramp.updateSettings,
@@ -121,6 +123,13 @@ class InsightsTest {
         open()
         return listOf(ramp.crynce.merchantId, bidii.merchantId)
     }
+
+    @Test
+    fun `a notice to a merchant goes to the address they sign in with`() =
+        runTest {
+            assertEquals(ramp.crynce.email, admin.merchantEmail(ramp.crynce.merchantId))
+            assertEquals(null, admin.merchantEmail(MerchantId.new()))
+        }
 
     @Test
     fun `a merchant's figures for staff are exactly the merchant's own earnings, for the same period`() =

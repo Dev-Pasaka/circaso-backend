@@ -44,6 +44,8 @@ fun ApprovalView.toDto(now: Instant) =
         isMine = isMine,
         canConfirm = objection == null,
         cannotConfirmReason = objection?.code,
+        adminsToldAt = approval.notices.adminsToldAt?.toString(),
+        ownerToldAt = approval.notices.ownerToldAt?.toString(),
         reason = approval.requested.reason,
         requestedBy = approval.requested.email,
         requestedAt = approval.requested.at.toString(),

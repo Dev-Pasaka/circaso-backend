@@ -1,9 +1,12 @@
 package com.circaso.ops
 
+import com.circaso.integrations.api.Email
+import com.circaso.integrations.api.EmailTemplate
 import com.circaso.ops.domain.models.ApprovalState
 import com.circaso.ops.domain.models.AuditOutcome
 import com.circaso.ops.domain.models.Staff
 import com.circaso.ops.domain.support.StaffRoster
+import com.circaso.ops.presentation.services.ApprovalService
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.OpsRampVerification
 import com.circaso.shared.StaffRole
@@ -22,6 +25,9 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -195,6 +201,7 @@ class ApprovalsTest {
                 requested = row.requested.copy(at = row.requested.at.minus(by)),
                 waitsUntil = row.waitsUntil?.minus(by),
                 expiresAt = row.expiresAt.minus(by),
+                notices = row.notices.copy(announcedFrom = row.notices.announcedFrom?.minus(by)),
             )
     }
 
@@ -206,20 +213,163 @@ class ApprovalsTest {
             assertEquals("OPEN", asked.state())
             assertTrue("\"path\":\"WAIT\"" in asked.bodyAsText() && "\"canConfirm\":false" in asked.bodyAsText())
             val row = rows.values.single()
-            assertEquals(Duration.ofHours(48), Duration.between(row.requested.at, row.waitsUntil))
-            assertEquals(Duration.ofHours(72), Duration.between(row.requested.at, row.expiresAt))
+            val wait = Duration.between(row.requested.at, row.waitsUntil)
+            assertTrue(wait >= Duration.ofHours(48) && wait < Duration.ofHours(48).plusMinutes(16), "$wait")
+            assertEquals(Duration.ofHours(24), Duration.between(row.waitsUntil, row.expiresAt))
             assertTrue("\"confirmableFrom\":\"${row.waitsUntil}\"" in asked.bodyAsText())
             assertEquals(listOf(row.id), harness.waiting.toList(), "the people on call are told")
-            assertTrue("WAIT until ${row.waitsUntil}" in lines("approval.request").single().detail.orEmpty())
+            assertEquals("user.ramp_verification_reset LIVE $user, WAIT", lines("approval.request").single().detail)
 
             post("/approvals/${row.id}/confirm", asks).refusedWith("ops.approval_too_early")
-            waited(Duration.ofHours(48).minusMinutes(1))
+            waited(wait.minusMinutes(1))
             post("/approvals/${row.id}/confirm", asks).refusedWith("ops.approval_too_early")
             assertTrue(user in ramp.verifications.keys)
             waited(Duration.ofMinutes(1))
             assertTrue("\"canConfirm\":true" in list(asks).bodyAsText())
             assertEquals("APPLIED", post("/approvals/${row.id}/confirm", asks).state())
             assertTrue(user !in ramp.verifications.keys)
+        }
+
+    /** The time an email gives, as the emails write it. */
+    private fun words(at: Instant?) =
+        DateTimeFormatter
+            .ofPattern("d MMM yyyy, HH:mm 'EAT'", Locale.ENGLISH)
+            .format(at!!.atZone(ZoneId.of("Africa/Nairobi")))
+
+    /** The next try of `ops.approval-notices`, as if its pause were over. */
+    private suspend fun tryAgain() {
+        harness.approvals.due.clear()
+        harness.koin.get<ApprovalService>().tell()
+    }
+
+    @Test
+    fun `the owner and every admin are told of a wait, and it runs from there`() =
+        alone { user ->
+            harness.accounts.emails[user] = "owner@example.com"
+            member("new@circaso.com", days = 0)
+            member("gone@circaso.com").also { harness.staff.rows[it.id] = it.copy(active = false) }
+            member("finance@circaso.com", StaffRole.FINANCE)
+            val asked = request(user).bodyAsText()
+
+            val row = rows.values.single()
+            assertEquals(row.waitsUntil, row.notices.announcedFrom)
+            assertTrue(row.waitsUntil!! >= row.notices.adminsToldAt!!.plus(Duration.ofHours(48)))
+            assertEquals(
+                setOf("first@circaso.com", "new@circaso.com"),
+                harness.mail.to(EmailTemplate.RESET_REQUESTED_ADMIN).toSet(),
+            )
+            assertEquals(
+                Email.ResetRequestedAdmin(asks.email, words(row.waitsUntil), words(row.expiresAt)),
+                harness.mail.sent
+                    .first()
+                    .email,
+            )
+            val owner = harness.mail.sent.single { it.to == "owner@example.com" }
+            assertEquals(Email.ResetRequestedOwner(words(row.waitsUntil)), owner.email)
+            assertTrue("\"adminsToldAt\":\"${row.notices.adminsToldAt}\"" in asked, asked)
+            assertTrue("\"ownerToldAt\":\"${row.notices.ownerToldAt}\"" in asked, asked)
+            assertTrue("example.com" !in asked && "example.com" !in "${harness.audit.entries}", "staff never see it")
+
+            tryAgain()
+            assertEquals(3, harness.mail.sent.size, "once")
+        }
+
+    @Test
+    fun `with two admins nothing waits, and the owner reads that it can happen at any time`() =
+        scenario {
+            val merchant = ramp.add()
+            ramp.merchantVerifications[merchant] = listOf(verified())
+            harness.mail.failing += confirms.email
+            post("/ramp/merchants/$merchant/verification/reset-request", asks, reset())
+            val row = rows.values.single()
+            val owner = harness.mail.sent.single { it.email == Email.ResetRequestedOwnerNow }
+            assertEquals(ramp.merchants.getValue(merchant).email, owner.to)
+            assertEquals(null, row.notices.adminsToldAt, "one of the two wasn't")
+            assertEquals("APPLIED", post("/approvals/${row.id}/confirm", confirms).state(), "but nobody waits for it")
+        }
+
+    @Test
+    fun `without a template for the admins the wait is seven days, and the owner is told all the same`() =
+        alone { user ->
+            harness.accounts.emails[user] = "owner@example.com"
+            harness.mail.unset += EmailTemplate.RESET_REQUESTED_ADMIN
+            assertTrue("\"adminsToldAt\":null" in request(user).bodyAsText())
+            val row = rows.values.single()
+            assertEquals(Duration.ofDays(7), Duration.between(row.requested.at, row.waitsUntil))
+            val owner =
+                harness.mail.sent
+                    .single()
+                    .email as Email.ResetRequestedOwner
+            assertEquals(words(row.notices.announcedFrom), owner.confirmableFrom)
+            assertTrue(row.notices.announcedFrom!! < row.waitsUntil, "still true: not before")
+            assertEquals("admins", harness.untold.single().first)
+
+            waited(Duration.ofDays(7).minusMinutes(1))
+            post("/approvals/${row.id}/confirm", asks).refusedWith("ops.approval_too_early")
+            waited(Duration.ofMinutes(1))
+            assertEquals("APPLIED", post("/approvals/${row.id}/confirm", asks).state(), "never impossible for ever")
+        }
+
+    @Test
+    fun `a wait starts when the last admin's email is taken, with a time that is still right`() =
+        alone { user ->
+            val new = member("new@circaso.com", days = 0)
+            harness.mail.failing += new.email
+            request(user)
+            assertEquals(
+                null,
+                rows.values
+                    .single()
+                    .notices.adminsToldAt,
+                "one missing is not everybody",
+            )
+
+            // A day later the time in the first emails no longer leaves 48 hours.
+            waited(Duration.ofDays(1))
+            val saidFirst =
+                rows.values
+                    .single()
+                    .notices.announcedFrom
+            harness.mail.failing.clear()
+            tryAgain()
+            val told = rows.values.single()
+            assertTrue(told.waitsUntil!! >= told.notices.adminsToldAt!!.plus(Duration.ofHours(48)))
+            assertTrue(told.waitsUntil!! > saidFirst, "later than anybody was told")
+            assertEquals(2, harness.mail.sent.count { it.to == asks.email }, "told again, because the time changed")
+
+            tryAgain()
+            assertEquals(told.waitsUntil, rows.values.single().waitsUntil, "and it never moves again")
+        }
+
+    @Test
+    fun `an owner who can't be told is no obstacle, and whoever confirms sees it`() =
+        alone { user ->
+            request(user)
+            assertEquals(listOf("owner" to "no address"), harness.untold.toList())
+            waited(Duration.ofHours(49))
+            assertTrue("\"ownerToldAt\":null" in list(asks).bodyAsText())
+
+            // Late, but told: by now it can happen at any time.
+            harness.accounts.emails[user] = "owner@example.com"
+            tryAgain()
+            assertEquals(
+                Email.ResetRequestedOwnerNow,
+                harness.mail.sent
+                    .last()
+                    .email,
+            )
+            assertEquals("APPLIED", post("/approvals/${rows.keys.single()}/confirm", asks).state())
+        }
+
+    @Test
+    fun `nobody is told of a request that is over`() =
+        alone { user ->
+            harness.mail.unset += EmailTemplate.entries
+            request(user)
+            post("/approvals/${rows.keys.single()}/withdraw", asks)
+            harness.mail.unset.clear()
+            tryAgain()
+            assertTrue(harness.mail.sent.isEmpty())
         }
 
     @Test
@@ -229,7 +379,7 @@ class ApprovalsTest {
             assertEquals("WITHDRAWN", post("/approvals/${rows.keys.single()}/withdraw", asks).state())
             rows.clear()
             request(user)
-            waited(Duration.ofHours(72))
+            waited(Duration.ofHours(73))
             post("/approvals/${rows.keys.single()}/confirm", asks).refusedWith("ops.approval_closed")
             assertTrue(user in ramp.verifications.keys)
         }

@@ -19,7 +19,8 @@ data class RampVerificationResetApprovalRequest(
  * why) | `REFUSED` | `WITHDRAWN` | `EXPIRED`. `targetUpdatedAt` is the reading the decision is about. `decidedBy` is
  * who confirmed, refused or withdrew it. `isMine`: the caller asked for it. `path`: `SECOND_ADMIN` (another ADMIN
  * confirms) | `WAIT` (there is no other, so whoever asked does); nobody before `confirmableFrom`. `canConfirm`:
- * `confirm` would accept the caller now; `cannotConfirmReason`: the error it would answer instead.
+ * `confirm` would accept the caller now; `cannotConfirmReason`: the error it would answer instead. `adminsToldAt`,
+ * `ownerToldAt`: when the email service took their emails, which isn't when anybody read them; null: not told.
  */
 @Serializable
 data class ApprovalDto(
@@ -36,6 +37,8 @@ data class ApprovalDto(
     val isMine: Boolean,
     val canConfirm: Boolean,
     val cannotConfirmReason: String?,
+    val adminsToldAt: String?,
+    val ownerToldAt: String?,
     val reason: String,
     val requestedBy: String,
     val requestedAt: String,

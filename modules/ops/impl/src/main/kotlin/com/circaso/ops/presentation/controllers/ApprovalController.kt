@@ -51,10 +51,12 @@ private const val ASKS =
     "Asks for the reset of a verification whose `resetNeedsApproval` is true: the account was verified before, and a " +
         "reset hands it to whoever verifies next. Nothing is reset until the answered approval is confirmed. `path` " +
         "says by whom: `SECOND_ADMIN`, another ADMIN, within 24 hours; `WAIT`, yourself, there being no other, from " +
-        "`confirmableFrom` (48 hours from now) until `expiresAt`. `updatedAt` is the verification's own, sent back " +
-        "exactly as it was read: when it moves before the confirmation, nothing is reset. Only ADMINs who joined, " +
-        "and whose role or access last changed, at least 7 days ago ask or confirm; while a colleague changed more " +
-        "recently and there is no other, nobody can (`$ADMINS_CHANGED`). Audited."
+        "`confirmableFrom` (48 hours after the ADMINs were told) until `expiresAt`. `updatedAt` is the " +
+        "verification's own, sent back exactly as it was read: when it moves before the confirmation, nothing is " +
+        "reset. Only ADMINs who joined, and whose role or access last changed, at least 7 days ago ask or confirm; " +
+        "while a colleague changed more recently and there is no other, nobody can (`$ADMINS_CHANGED`). Every ADMIN " +
+        "and the account's owner are told by email: `adminsToldAt` and `ownerToldAt` say when the email service took " +
+        "it, null when it hasn't. A `WAIT` is 7 days instead of 48 hours until the ADMINs are told. Audited."
 
 /**
  * Decisions that take two ADMINs, or a wait where there is only one (2027-01-01): the routes that ask for one, and the

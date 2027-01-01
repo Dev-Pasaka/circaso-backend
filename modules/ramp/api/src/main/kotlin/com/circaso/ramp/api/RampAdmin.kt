@@ -301,6 +301,9 @@ interface RampAdmin {
     /** Merchants, newest first; [before] is the last id of the previous page. */
     suspend fun merchants(before: MerchantId?, limit: Int): List<OpsMerchant>
 
+    /** Where a security notice to the merchant goes: the address they sign in with. Null: no such merchant. */
+    suspend fun merchantEmail(merchantId: MerchantId): String?
+
     /**
      * Partner approval: an `APPLIED` or `SUSPENDED` merchant becomes `APPROVED`. Approving twice changes nothing.
      * Refused with `ramp.merchant_kyc_required` while the merchant's identity isn't verified on a network whose ramp

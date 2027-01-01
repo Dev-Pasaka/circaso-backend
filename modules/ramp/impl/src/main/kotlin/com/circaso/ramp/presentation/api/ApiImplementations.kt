@@ -139,6 +139,8 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
             .orEmpty()
             .map { it.toOps() }
 
+    override suspend fun merchantEmail(merchantId: MerchantId): String? = admin.merchantEmail(merchantId).getOrNull()
+
     override suspend fun approve(merchantId: MerchantId, by: UUID): Resource<OpsMerchant> =
         admin.decide(merchantId, approve = true, by = by.toString()).map { it.toOps() }
 

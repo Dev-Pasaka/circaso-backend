@@ -25,6 +25,7 @@ import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CheckVerifiedReset
 import com.circaso.ramp.domain.usecases.DecideMerchant
+import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.GetRampOverview
@@ -54,6 +55,7 @@ import java.time.Instant
 /** What staff ask the ramp, behind `ramp:api`'s `RampAdmin`. No logic of its own: each method is one use case. */
 class RampAdminService(
     private val listMerchants: ListMerchants,
+    private val getMerchantEmail: GetMerchantEmail,
     private val decideMerchant: DecideMerchant,
     private val getSettings: GetSettings,
     private val updateSettingsUseCase: UpdateSettings,
@@ -143,6 +145,8 @@ class RampAdminService(
 
     suspend fun merchants(before: MerchantId?, limit: Int): Resource<List<MerchantRecord>> =
         listMerchants(before, limit)
+
+    suspend fun merchantEmail(merchantId: MerchantId): Resource<String?> = getMerchantEmail(merchantId)
 
     suspend fun decide(
         merchantId: MerchantId,

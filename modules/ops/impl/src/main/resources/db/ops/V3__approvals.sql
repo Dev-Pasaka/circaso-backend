@@ -24,6 +24,10 @@ CREATE TABLE ops.approvals (
     decision_reason    text,
     applied_at         timestamptz,
     error_code         text,                            -- why a confirmed request couldn't be applied, or not yet
+    announced_from     timestamptz,                     -- the earliest time the emails give; NULL: none tried yet
+    admins_told_at     timestamptz,                     -- the email service took every ADMIN's email
+    owner_told_at      timestamptz,                     -- and the account owner's
+    notice_due_at      timestamptz NOT NULL,            -- the next try to send what is missing
     CHECK (state <> 'APPLIED' OR applied_at IS NOT NULL),
     CHECK (state IN ('OPEN', 'EXPIRED') OR decided_by IS NOT NULL),
     -- Two people, or a wait that is over, whatever the code does.

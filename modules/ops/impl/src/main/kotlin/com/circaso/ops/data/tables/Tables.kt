@@ -78,6 +78,10 @@ object ApprovalsTable : Table("ops.approvals") {
     val decisionReason = text("decision_reason").nullable()
     val appliedAt = timestamp("applied_at").nullable()
     val errorCode = text("error_code").nullable()
+    val announcedFrom = timestamp("announced_from").nullable()
+    val adminsToldAt = timestamp("admins_told_at").nullable()
+    val ownerToldAt = timestamp("owner_told_at").nullable()
+    val noticeDueAt = timestamp("notice_due_at")
     override val primaryKey = PrimaryKey(approvalId)
 
     init {

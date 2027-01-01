@@ -74,6 +74,12 @@ interface AccountAdmin {
     /** The account on [phone] (E.164), if any. */
     suspend fun findByPhone(phone: PhoneNumber): UserId?
 
+    /**
+     * Where a security notice about [userId] goes: the email of their sign-in, whole. For the server to send to, never
+     * to show to staff ([AdminAccount] has it masked) and never to log. Null: no such account, or no address known.
+     */
+    suspend fun signInEmail(userId: UserId): String?
+
     /** Accounts with a Google or Apple sign-in on [email], compared case-insensitively. */
     suspend fun findByEmail(email: String): List<UserId>
 

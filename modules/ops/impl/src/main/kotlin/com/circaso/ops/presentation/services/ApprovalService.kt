@@ -9,6 +9,7 @@ import com.circaso.ops.domain.usecases.ConfirmApproval
 import com.circaso.ops.domain.usecases.ListApprovals
 import com.circaso.ops.domain.usecases.RefuseApproval
 import com.circaso.ops.domain.usecases.RequestApproval
+import com.circaso.ops.domain.usecases.TellOfApprovals
 import com.circaso.ops.domain.usecases.WithdrawApproval
 import com.circaso.shared.Resource
 import java.util.UUID
@@ -21,6 +22,7 @@ class ApprovalService(
     private val applyApproval: ApplyApproval,
     private val refuseApproval: RefuseApproval,
     private val withdrawApproval: WithdrawApproval,
+    private val tellOfApprovals: TellOfApprovals,
 ) {
     suspend fun list(
         viewer: Actor,
@@ -54,4 +56,7 @@ class ApprovalService(
         id: UUID,
         reason: String,
     ): Resource<ApprovalView> = withdrawApproval(actor, id, reason)
+
+    /** `ops.approval-notices`: the emails that couldn't be sent when the request was made. */
+    suspend fun tell(): Resource<Int> = tellOfApprovals()
 }

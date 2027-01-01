@@ -214,4 +214,40 @@ class ApprovalsDataTest {
             assertTrue(twice.isFailure)
             assertEquals(ApprovalState.OPEN, approvals.find(asked.id)?.state)
         }
+
+    @Test
+    fun `one process at a time tells people of a request, and a time once told stays`() =
+        runBlocking<Unit> {
+            val asks = admin("a@circaso.com")
+            val asked = request(asks).copy(waitsUntil = now.plusSeconds(3_000)).also { open(it) }
+            assertEquals(listOf(asked.id), approvals.untold(now, 10).map { it.id })
+            val from = now.plusSeconds(60)
+            val later = now.plusSeconds(30)
+            val claims = List(6) { async(Dispatchers.IO) { approvals.claimNotices(asked.id, now, from, later) } }
+            val claimed = claims.awaitAll().filterNotNull().single()
+            assertEquals(from, claimed.notices.announcedFrom)
+            assertTrue(approvals.untold(now, 10).isEmpty(), "not before its pause is over")
+
+            val told = claimed.copy(waitsUntil = from, expiresAt = until.plusSeconds(60))
+            val other = told.copy(notices = told.notices.copy(announcedFrom = from.plusSeconds(1)))
+            assertNull(approvals.adminsTold(other, now), "another try's time")
+            val written = approvals.adminsTold(told, now)
+            assertEquals(told.copy(notices = told.notices.copy(adminsToldAt = now)), written)
+            assertNull(approvals.adminsTold(told, now))
+            assertEquals(1, approvals.untold(later, 10).size, "the owner is still missing")
+            assertEquals(now, approvals.ownerTold(asked.id, now)?.notices?.ownerToldAt)
+            assertTrue(approvals.untold(later, 10).isEmpty())
+        }
+
+    @Test
+    fun `a request that is decided is announced to nobody`() =
+        runBlocking<Unit> {
+            val asks = admin("a@circaso.com")
+            val asked = request(asks).also { open(it) }
+            val claimed = assertNotNull(approvals.claimNotices(asked.id, now, now, now))
+            approvals.close(asked.id, ApprovalState.WITHDRAWN, asks.step())
+            assertNull(approvals.adminsTold(claimed, now))
+            assertNull(approvals.claimNotices(asked.id, now, now, now))
+            assertTrue(approvals.untold(now, 10).isEmpty())
+        }
 }

@@ -26,7 +26,10 @@ import java.time.Instant
 class ApprovalRules(private val roster: StaffRoster, private val settings: OpsSettings, private val clock: Clock) {
     private enum class Others { SOMEBODY, CHANGED_RECENTLY, NOBODY }
 
-    /** Until when the request [actor] makes at [now] waits for them; null when another ADMIN confirms it. */
+    /**
+     * Until when the request [actor] makes at [now] waits for them; null when another ADMIN confirms it. Nobody was
+     * told yet, so this is the long wait; [ApprovalNotifier] shortens it.
+     */
     fun waitsUntil(
         actor: Actor,
         rows: List<Staff>,
@@ -37,7 +40,7 @@ class ApprovalRules(private val roster: StaffRoster, private val settings: OpsSe
         return when (others(everyone, actor, now)) {
             Others.SOMEBODY -> Resource.success(null)
             Others.CHANGED_RECENTLY -> Resource.error(OpsError.AdminsChangedRecently)
-            Others.NOBODY -> Resource.success(now.plus(settings.soleAdminWait))
+            Others.NOBODY -> Resource.success(now.plus(settings.untoldWait))
         }
     }
 

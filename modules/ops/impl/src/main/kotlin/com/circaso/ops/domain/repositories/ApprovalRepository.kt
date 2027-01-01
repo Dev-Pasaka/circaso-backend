@@ -55,4 +55,26 @@ interface ApprovalRepository {
         errorCode: String,
         isFinal: Boolean,
     ): Approval?
+
+    /** The open requests that somebody has still to be told of, and whose next try is due. */
+    suspend fun untold(now: Instant, limit: Int): List<Approval>
+
+    /**
+     * Takes the next try to tell people of [id], so that one process makes it: writes that the emails say
+     * [announcedFrom], and that the try after this one is due at [nextAt]. Null when it isn't due, or nothing is left.
+     */
+    suspend fun claimNotices(
+        id: UUID,
+        now: Instant,
+        announcedFrom: Instant,
+        nextAt: Instant,
+    ): Approval?
+
+    /**
+     * Every ADMIN's email was taken at [at]: [told]'s wait and expiry now hold. Null when it was decided meanwhile, or
+     * another try announced another time.
+     */
+    suspend fun adminsTold(told: Approval, at: Instant): Approval?
+
+    suspend fun ownerTold(id: UUID, at: Instant): Approval?
 }

@@ -225,6 +225,7 @@ import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
 import com.circaso.ramp.domain.usecases.GetKesWithdrawal
 import com.circaso.ramp.domain.usecases.GetMerchant
+import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSecurity
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
@@ -844,6 +845,7 @@ fun rampModule(config: Config): Module =
         single { GetEarnings(get(), get(), get(), clock) }
         single { GetStatement(get(), clock) }
         single { ListMerchants(get(), get(), get(), get()) }
+        single { GetMerchantEmail(get()) }
         single { DecideMerchant(get(), get(), get(), get(), get(), get(), clock) }
         single { GetSettings(get(), get()) }
         single { UpdateSettings(get(), get(), get(), get(), clock) }
@@ -928,6 +930,7 @@ fun rampModule(config: Config): Module =
         single {
             RampAdminService(
                 listMerchants = get(),
+                getMerchantEmail = get(),
                 decideMerchant = get(),
                 getSettings = get(),
                 updateSettingsUseCase = get(),

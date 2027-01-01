@@ -1,5 +1,10 @@
 package com.circaso.ops
 
+import com.circaso.integrations.api.Email
+import com.circaso.integrations.api.EmailGateway
+import com.circaso.integrations.api.EmailReceipt
+import com.circaso.integrations.api.EmailTemplate
+import com.circaso.integrations.api.IntegrationError
 import com.circaso.ops.domain.models.Approval
 import com.circaso.ops.domain.models.ApprovalState
 import com.circaso.ops.domain.models.ApprovalStep
@@ -9,6 +14,7 @@ import com.circaso.shared.DomainError
 import com.circaso.shared.Resource
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** `ops.approvals` in memory, with the rules its conditional updates and its unique index keep. */
 class MemoryApprovals(private val staff: MemoryStaff) : ApprovalRepository {
@@ -92,4 +98,66 @@ class MemoryApprovals(private val staff: MemoryStaff) : ApprovalRepository {
             ?.takeIf { it.state == ApprovalState.CONFIRMED }
             ?.let { it.copy(state = if (isFinal) ApprovalState.FAILED else it.state, errorCode = errorCode) }
             ?.also { rows[id] = it }
+
+    /** When each request's next try to tell people is due. */
+    val due = mutableMapOf<UUID, Instant>()
+
+    override suspend fun untold(now: Instant, limit: Int) = rows.values.filter { isUntold(it, now) }.take(limit)
+
+    private fun isUntold(row: Approval, now: Instant) =
+        row.stateAt(now) == ApprovalState.OPEN &&
+            due[row.id]?.isAfter(now) != true &&
+            (row.notices.adminsToldAt == null || row.notices.ownerToldAt == null)
+
+    override suspend fun claimNotices(
+        id: UUID,
+        now: Instant,
+        announcedFrom: Instant,
+        nextAt: Instant,
+    ): Approval? {
+        val row = rows[id]?.takeIf { isUntold(it, now) } ?: return null
+        due[id] = nextAt
+        return row.copy(notices = row.notices.copy(announcedFrom = announcedFrom)).also { rows[id] = it }
+    }
+
+    override suspend fun adminsTold(told: Approval, at: Instant): Approval? {
+        val row = rows[told.id]?.takeIf { it.stateAt(at) == ApprovalState.OPEN } ?: return null
+        if (row.notices.adminsToldAt != null || row.notices.announcedFrom != told.notices.announcedFrom) return null
+        return row
+            .copy(
+                waitsUntil = told.waitsUntil,
+                expiresAt = told.expiresAt,
+                notices = row.notices.copy(adminsToldAt = at),
+            ).also { rows[row.id] = it }
+    }
+
+    override suspend fun ownerTold(id: UUID, at: Instant): Approval? =
+        rows[id]
+            ?.takeIf { it.notices.ownerToldAt == null }
+            ?.let { it.copy(notices = it.notices.copy(ownerToldAt = at)) }
+            ?.also { rows[id] = it }
+}
+
+/** Resend: what it took, by address, and what it refuses. */
+class FakeMail : EmailGateway {
+    data class Sent(val to: String, val email: Email, val key: String?)
+
+    val sent = CopyOnWriteArrayList<Sent>()
+
+    /** The templates with no id yet, and the addresses it has no answer for. */
+    val unset = mutableSetOf<EmailTemplate>()
+    val failing = mutableSetOf<String>()
+
+    override suspend fun send(
+        to: String,
+        email: Email,
+        idempotencyKey: String?,
+    ): Resource<EmailReceipt> {
+        if (email.template in unset || to in failing) return Resource.error(IntegrationError.Unavailable("Resend"))
+        sent += Sent(to, email, idempotencyKey)
+        return Resource.success(EmailReceipt("sent-${sent.size}", "fake"))
+    }
+
+    /** Who got the email [template], in order. */
+    fun to(template: EmailTemplate) = sent.filter { it.email.template == template }.map { it.to }
 }

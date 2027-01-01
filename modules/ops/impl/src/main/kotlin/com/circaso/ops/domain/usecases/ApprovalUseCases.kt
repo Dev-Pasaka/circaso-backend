@@ -13,6 +13,7 @@ import com.circaso.ops.domain.models.AuditAction
 import com.circaso.ops.domain.models.Staff
 import com.circaso.ops.domain.ports.ApprovalAlerts
 import com.circaso.ops.domain.repositories.ApprovalRepository
+import com.circaso.ops.domain.support.ApprovalNotifier
 import com.circaso.ops.domain.support.ApprovalRules
 import com.circaso.ops.domain.support.ApprovedActions
 import com.circaso.ops.domain.support.AuditTrail
@@ -53,6 +54,7 @@ class RequestApproval(
     private val actions: ApprovedActions,
     private val rules: ApprovalRules,
     private val trail: AuditTrail,
+    private val notifier: ApprovalNotifier,
     private val alerts: ApprovalAlerts,
     private val clock: Clock,
 ) {
@@ -78,7 +80,8 @@ class RequestApproval(
                         ?: Resource.error(OpsError.ApprovalExists)
                 }
             }
-        return opened.map { approval ->
+        return opened.map { written ->
+            val approval = notifier.tell(written)
             if (approval.waitsUntil != null) alerts.waitsForItsRequester(approval)
             rules.views(listOf(approval), actor).single()
         }
@@ -106,12 +109,7 @@ class RequestApproval(
             )
         }
 
-    private fun Approval.path(): String =
-        if (waitsUntil == null) {
-            ApprovalPath.SECOND_ADMIN.name
-        } else {
-            "${ApprovalPath.WAIT.name} until $waitsUntil"
-        }
+    private fun Approval.path() = if (waitsUntil == null) ApprovalPath.SECOND_ADMIN else ApprovalPath.WAIT
 }
 
 /**
@@ -246,6 +244,23 @@ class WithdrawApproval(
                         ?: Resource.error(OpsError.ApprovalClosed)
                 }
             }.flatMap { rules.seen(it, actor) }
+    }
+}
+
+/** Tries again to tell people of the requests somebody hasn't been told of. The answer is how many were tried. */
+class TellOfApprovals(
+    private val approvals: ApprovalRepository,
+    private val notifier: ApprovalNotifier,
+    private val clock: Clock,
+) {
+    suspend operator fun invoke(): Resource<Int> {
+        val waiting = approvals.untold(clock.instant(), BATCH)
+        waiting.forEach { notifier.tell(it) }
+        return Resource.success(waiting.size)
+    }
+
+    private companion object {
+        const val BATCH = 50
     }
 }
 

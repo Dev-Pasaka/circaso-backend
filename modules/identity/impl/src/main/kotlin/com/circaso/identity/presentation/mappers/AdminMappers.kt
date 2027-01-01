@@ -27,6 +27,9 @@ fun AccountRecord.toAdmin() =
 
 fun AccountRecordPage.toAdmin() = AccountPage(accounts.map { it.toAdmin() }, nextCursor)
 
+/** Where a notice goes: the sign-in's address, whole. Only for sending to; [toAdmin] masks it for staff. */
+fun AccountRecord.signInEmail(): String? = links.firstNotNullOfOrNull { it.email }
+
 fun DeviceRecord.toAdmin() =
     AdminDevice(
         deviceId = device.deviceId,
