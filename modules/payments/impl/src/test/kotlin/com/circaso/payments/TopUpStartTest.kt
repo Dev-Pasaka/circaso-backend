@@ -346,6 +346,31 @@ class TopUpStartTest {
             assertEquals(CallOutcome.ACCEPTED, h.callRows.find(h.only().orderId, CallKind.CREATE_TOP_UP)?.outcome)
         }
 
+    @Test
+    fun `a prompt of a lost order found late has its time before another is offered`() =
+        runBlocking<Unit> {
+            promptsAtOnce()
+            val sound = h.partner.creating
+            h.partner.creating = { asked ->
+                sound(asked)
+                h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now.minusSeconds(1))) }
+                PartnerReply.Unknown
+            }
+            h.start(h.startOf(h.quoted().quoteId))
+            h.later(Duration.ofSeconds(10))
+
+            val order = h.only()
+            val found = h.view(order).actions
+            assertEquals(h.clock.now.plusSeconds(60), found.confirmAt)
+            assertEquals(found.confirmAt, found.sendAgainAt)
+            assertFalse(found.sendAgain || found.confirm)
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(h.prompt(h.person, order.orderId.value)))
+
+            h.clock.pass(Duration.ofSeconds(60))
+            assertTrue(h.view(order).actions.let { it.sendAgain && it.confirm })
+            assertEquals(0, h.partner.posted("prompt"))
+        }
+
     /** A partner that has the M-Pesa request sent by itself, as it makes the order. */
     private fun promptsAtOnce() {
         h.partner.creating = { asked ->

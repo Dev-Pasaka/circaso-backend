@@ -100,6 +100,8 @@ class TopUpFlowTest {
 
             h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now)) }
             h.partner.prompting = { PartnerReply.Accepted(h.found()) }
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), "they may be about to pay it")
+            h.clock.pass(minute)
             assertNotNull(prompt(order).getOrNull())
             assertEquals(2, h.partner.posted("prompt"), "the next one is another request, with its own number")
         }
@@ -170,6 +172,94 @@ class TopUpFlowTest {
             h.clock.pass(Duration.ofMinutes(10))
             assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
             assertEquals(1, h.partner.posted("prompt"))
+        }
+
+    @Test
+    fun `another prompt is only offered beside I've paid, also when the partner would take one sooner`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.partner.prompting = {
+                h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now.plusSeconds(10))) }
+                PartnerReply.Accepted(h.found())
+            }
+            val asked = assertNotNull(prompt(order).getOrNull()).actions
+            assertEquals(h.clock.now.plusSeconds(60), asked.sendAgainAt)
+            assertEquals(asked.confirmAt, asked.sendAgainAt)
+
+            h.clock.pass(Duration.ofSeconds(59))
+            assertFalse(h.view(order).actions.sendAgain)
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            h.clock.pass(Duration.ofSeconds(1))
+            assertTrue(h.view(order).actions.let { it.sendAgain && it.confirm })
+            assertEquals(1, h.partner.posted("prompt"))
+        }
+
+    @Test
+    fun `a next time without a count means one may have gone, also once that time is past`() =
+        runBlocking<Unit> {
+            for (next in listOf(-30L, 90L)) {
+                h.reset()
+                h.partner.posts.clear()
+                val order = h.opened()
+                h.says {
+                    it.copy(prompt = promptOf(attempts = null, most = null, nextAt = h.clock.now.plusSeconds(next)))
+                }
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), "$next")
+                val actions = h.view(order).actions
+                assertEquals(h.clock.now.plusSeconds(60), actions.confirmAt, "$next")
+                assertFalse(actions.sendPrompt || actions.sendAgain, "$next")
+
+                repeat(3) { h.later(minute) }
+                assertTrue(h.view(order).actions.confirm, "$next")
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), "$next")
+                assertEquals(0, h.partner.posted("prompt"), "$next")
+            }
+            assertFalse(h.alerts.lines.any { "NO_PROMPT" in it }, "${h.alerts.lines}")
+        }
+
+    @Test
+    fun `an M-Pesa code says they paid, so nobody is asked again though I've paid was taken back`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            val sound = h.partner.confirming
+            h.partner.confirming = {
+                assertNotNull(h.giveCode(h.person, order.orderId.value, "QWE1234567").getOrNull())
+                PartnerReply.NotSent
+            }
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(confirm(order)))
+            assertEquals(TopUpState.AWAITING_PAYMENT, h.row(order).state)
+
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+            val actions = h.view(order).actions
+            assertFalse(actions.sendPrompt || actions.sendAgain)
+            assertNull(actions.sendAgainAt)
+            assertTrue(actions.confirm)
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            assertEquals(1, h.partner.posted("prompt"))
+
+            h.partner.confirming = sound
+            assertEquals("CHECKING", confirm(order).getOrNull()?.state)
+        }
+
+    @Test
+    fun `I've paid or a cancellation from another phone stops a prompt that is about to go`() =
+        runBlocking<Unit> {
+            val elsewhere =
+                mapOf<String, suspend (TopUp) -> Resource<*>>("confirm" to { confirm(it) }, "cancel" to { cancel(it) })
+            for ((what, act) in elsewhere) {
+                h.reset()
+                h.partner.posts.clear()
+                val order = h.prompted()
+                h.clock.pass(TopUpHarness.AGAIN_AFTER)
+                assertTrue(h.view(order).actions.sendAgain, what)
+                h.policy.meanwhile = { act(order) }
+
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), what)
+
+                h.policy.meanwhile = {}
+                assertEquals(1, h.partner.posted("prompt"), what)
+                assertEquals(1, h.partner.posted(what))
+            }
         }
 
     /** How many prompts we send for an order whose partner takes [most] and had [used] of them sent by itself. */
@@ -645,6 +735,28 @@ class TopUpFlowTest {
             val unsettled = h.orders.page(TopUpHarness.NETWORK, emptySet(), true, 10, null)
             assertEquals(listOf(order.orderId), unsettled.map { it.orderId })
         }
+
+    @Test
+    fun `an M-Pesa code for an order that ran out says they paid, also long after`() =
+        runBlocking<Unit> {
+            for (age in listOf(minute, Duration.ofDays(8))) {
+                val order = h.prompted()
+                h.says(PartnerOrderStatus.EXPIRED)
+                h.later(minute)
+                h.later(age)
+                assertFalse("top-up SAID_PAID_THEN_ENDED" in h.alerts.lines)
+                h.allow(3)
+                assertTrue(saidPaid().none { it == order.orderId })
+
+                assertNotNull(h.giveCode(h.person, order.orderId.value, "QWE1234567").getOrNull())
+                h.later(minute)
+                assertEquals(1, h.alerts.lines.count { it == "top-up SAID_PAID_THEN_ENDED" })
+                assertTrue(order.orderId in saidPaid())
+                h.alerts.lines.clear()
+            }
+        }
+
+    private suspend fun saidPaid() = h.orders.page(TopUpHarness.NETWORK, emptySet(), true, 10, null).map { it.orderId }
 
     @Test
     fun `anything about the money that differs later goes to a person`() =

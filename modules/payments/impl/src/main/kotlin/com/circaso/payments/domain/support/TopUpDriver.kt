@@ -272,22 +272,28 @@ class TopUpDriver(
         /** Nothing left this server, so the person may try again. */
         val isNotSent: Boolean,
         val isAccepted: Boolean = false,
+        /** It wasn't wanted any more by the time it would have gone. */
+        val isHeldBack: Boolean = false,
     )
 
     /**
      * Sends the one request of this [kind] and [attempt] about [order], if nobody has, and takes what it answers. An
-     * answer that is lost leaves the order as it is, for the next look to find out.
+     * answer that is lost leaves the order as it is, for the next look to find out. [isWanted] is asked in the
+     * transaction that claims it.
      */
     suspend fun ask(
         order: TopUp,
         kind: CallKind,
         attempt: Int = 0,
+        isWanted: suspend () -> Boolean = { true },
         send: suspend (String) -> PartnerReply<TopUpOrder>,
     ): Asked {
         val partnerOrderId = order.partnerOrderId ?: return Asked(order, isNotSent = true)
         val key = PartnerCallKey(order.orderId, kind, order.partner, order.network, partnerOrderId, attempt)
-        val reply = (calls.once(key) { send(partnerOrderId) } as? PartnerCallResult.Replied)?.reply
-        return when (reply) {
+        val result =
+            calls.onceIf(key, isWanted) { send(partnerOrderId) }
+                ?: return Asked(order, isNotSent = true, isHeldBack = true)
+        return when (val reply = (result as? PartnerCallResult.Replied)?.reply) {
             is PartnerReply.Accepted -> Asked(apply(order, reply.value), isNotSent = false, isAccepted = true)
             PartnerReply.NotSent -> Asked(order, isNotSent = true)
             else -> Asked(order, isNotSent = false)

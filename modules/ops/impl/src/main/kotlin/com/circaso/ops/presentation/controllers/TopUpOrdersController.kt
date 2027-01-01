@@ -75,9 +75,9 @@ private fun Route.topUpOrderList(orders: TopUpOrdersService, settings: OpsSettin
         notes =
             "${roles("FINANCE", "ADMIN")} `?network=MAINNET|TESTNET` is required. Newest first. $PAGED `?state=` " +
                 "narrows to one state; `REVIEW` waits for a person. `?saidPaid=true`: only those whose person says " +
-                "they paid and that the partner hasn't completed or refunded, whatever their age. `atRiskMinor` is " +
-                "the shillings the partner has without anything to show for them, on the whole network. The payer " +
-                "is always masked.",
+                "they paid (\"I've paid\", or an M-Pesa code they typed) and that the partner hasn't completed or " +
+                "refunded, whatever their age. `atRiskMinor` is the shillings the partner has without anything to " +
+                "show for them, on the whole network. The payer is always masked.",
     )
 }
 

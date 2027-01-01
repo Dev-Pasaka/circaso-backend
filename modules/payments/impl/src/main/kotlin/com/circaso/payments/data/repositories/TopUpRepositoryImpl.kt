@@ -352,7 +352,7 @@ class TopUpRepositoryImpl(private val database: Database) : TopUpRepository {
 
         /** Written as `orders_said_paid_idx` has it, or PostgreSQL wouldn't use it. */
         val isUnsettled: Op<Boolean> =
-            OrdersTable.saidPaidAt.isNotNull() and
+            (OrdersTable.saidPaidAt.isNotNull() or OrdersTable.mpesaCode.isNotNull()) and
                 (OrdersTable.state notInList listOf(TopUpState.COMPLETED.name, TopUpState.REFUNDED.name))
         val WITH_THE_PARTNER =
             listOf(TopUpState.PAID, TopUpState.DELAYED, TopUpState.REFUNDING, TopUpState.REVIEW).map { it.name }

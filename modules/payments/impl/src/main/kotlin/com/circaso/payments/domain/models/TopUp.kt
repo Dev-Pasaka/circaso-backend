@@ -110,9 +110,12 @@ data class PromptSeen(
     val nextAt: Instant?,
     val timeout: Duration?,
 ) {
-    /** Whether the partner's word shows that a prompt went to the phone, whoever asked for it. */
+    /**
+     * Whether the partner's word shows that a prompt went to the phone, or may have, whoever asked for it. A time for
+     * the next one without a count says that there may have been one, also once that time is past.
+     */
     fun wentOut(now: Instant): Boolean =
-        (attempts ?: 0) > 0 || isExecuted == true || (nextAt != null && nextAt.isAfter(now))
+        (attempts ?: 0) > 0 || isExecuted == true || (nextAt != null && (attempts == null || nextAt.isAfter(now)))
 
     companion object {
         fun of(prompt: TopUpPrompt) =
@@ -174,6 +177,9 @@ data class TopUp(
     /** Nothing is left to find out. A finished one isn't over before its USDC was seen in the person's wallet. */
     val isOver: Boolean
         get() = state == TopUpState.REFUNDED || (state == TopUpState.COMPLETED && deposit != null)
+
+    /** The person told us they paid: by "I've paid", or by typing the code of the payment. */
+    val isSaidPaid: Boolean get() = saidPaidAt != null || mpesaCode != null
 
     /** The partner may have an order of it, so it must still be looked at after it ended here. */
     val mayBeAtPartner: Boolean

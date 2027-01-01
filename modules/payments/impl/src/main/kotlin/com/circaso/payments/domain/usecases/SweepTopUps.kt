@@ -55,11 +55,10 @@ class SweepTopUps(
         val next = TopUpSchedule.next(after, clock.instant())
         orders.scheduleCheck(after.orderId, after.state, if (next == null) null else maxOf(next, look.retryAt ?: next))
         flow.sayReview(after)
+        flow.saySaidPaid(after)
         sayIf(after.state == TopUpState.CHECKING && isPast(after.stateSince, LONG), TopUpAlert.CHECKING_LONG, after)
         val isHeld = after.state in HELD && isPast(after.stateSince, QUIET_AFTER)
         sayIf(isHeld, TopUpAlert.PAYOUT_DELAYED, after)
-        val isEndedUnseen = after.state.isUnpaidEnd && after.saidPaidAt != null
-        sayIf(isEndedUnseen, TopUpAlert.SAID_PAID_THEN_ENDED, after)
         sayIf(after.missing?.hasLasted(MISSING_AFTER) == true, TopUpAlert.MISSING_AT_PARTNER, after)
         val isQuiet = after.state == TopUpState.AWAITING_PAYMENT && isPast(after.expiresAt, QUIET_AFTER)
         sayIf(isQuiet, TopUpAlert.QUIET, after)

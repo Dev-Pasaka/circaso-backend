@@ -56,22 +56,42 @@ class PartnerCalls(
      * hangs up must not cut a request short whose answer decides where money goes. Never call it inside a transaction,
      * which would hold back the claim's commit.
      */
-    suspend fun <T : Any> once(key: PartnerCallKey, send: suspend () -> PartnerReply<T>): PartnerCallResult<T> {
+    suspend fun <T : Any> once(key: PartnerCallKey, send: suspend () -> PartnerReply<T>): PartnerCallResult<T> =
+        checkNotNull(onceIf(key, { true }, send)) { "A call that is always wanted was held back" }
+
+    /**
+     * As [once], if [isWanted] still says so in the transaction of the claim: for a request that must not go once
+     * something else has happened to its order. Null when it doesn't, and then nothing was claimed or sent.
+     */
+    suspend fun <T : Any> onceIf(
+        key: PartnerCallKey,
+        isWanted: suspend () -> Boolean,
+        send: suspend () -> PartnerReply<T>,
+    ): PartnerCallResult<T>? {
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
             val call = PartnerCall.claim(key, clock.instant().truncatedTo(ChronoUnit.MICROS))
-            val made = transactor.run("partner-calls.claim") { claim(call) }
-            if (made != null) {
-                PartnerCallResult.AlreadyMade(made)
-            } else {
-                val reply = reply(call, send)
-                record(call, reply)
-                if (reply is PartnerReply.Refused && isRefusalChecked(call)) {
-                    PartnerCallResult.BeingChecked(reply.reason)
-                } else {
-                    PartnerCallResult.Replied(reply)
+            var isHeldBack = false
+            val made =
+                transactor.run("partner-calls.claim") {
+                    isHeldBack = !isWanted()
+                    if (isHeldBack) null else claim(call)
                 }
+            when {
+                isHeldBack -> null
+                made != null -> PartnerCallResult.AlreadyMade(made)
+                else -> sent(call, send)
             }
+        }
+    }
+
+    private suspend fun <T : Any> sent(call: PartnerCall, send: suspend () -> PartnerReply<T>): PartnerCallResult<T> {
+        val reply = reply(call, send)
+        record(call, reply)
+        return if (reply is PartnerReply.Refused && isRefusalChecked(call)) {
+            PartnerCallResult.BeingChecked(reply.reason)
+        } else {
+            PartnerCallResult.Replied(reply)
         }
     }
 

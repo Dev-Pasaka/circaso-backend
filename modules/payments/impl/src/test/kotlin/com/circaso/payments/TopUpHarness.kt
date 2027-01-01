@@ -173,7 +173,7 @@ class TopUpHarness {
             clock = clock,
         )
     val get = GetTopUp(orders, views)
-    val prompt = PromptTopUp(atPartner, gate, driver, flow, views, clock)
+    val prompt = PromptTopUp(atPartner, orders, calls, gate, driver, flow, views, clock)
     val confirm = ConfirmTopUp(atPartner, orders, driver, flow, views, clock)
     val cancel = CancelTopUp(atPartner, driver, views)
     val giveCode = GiveMpesaCode(orders, calls, flow, views)

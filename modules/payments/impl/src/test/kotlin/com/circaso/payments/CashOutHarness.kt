@@ -360,7 +360,14 @@ class MemoryPolicy : CashOutPolicy {
     @Volatile
     var hasOther = false
 
-    override suspend fun standing(userId: UserId, network: Network): CashOutStanding = standing
+    /** What happens elsewhere while this is asked. */
+    @Volatile
+    var meanwhile: suspend () -> Unit = {}
+
+    override suspend fun standing(userId: UserId, network: Network): CashOutStanding {
+        meanwhile()
+        return standing
+    }
 
     override suspend fun hasOpenOrder(userId: UserId): Boolean = hasOther
 }

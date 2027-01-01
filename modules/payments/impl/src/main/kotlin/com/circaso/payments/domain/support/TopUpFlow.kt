@@ -122,6 +122,15 @@ class TopUpFlow(
         }
     }
 
+    /** As [sayReview], for an order that ended unpaid though its person says they paid. */
+    fun saySaidPaid(order: TopUp) {
+        if (order.state.isUnpaidEnd && order.isSaidPaid) {
+            said.once(TopUpAlert.SAID_PAID_THEN_ENDED, order)
+        } else {
+            said.over(TopUpAlert.SAID_PAID_THEN_ENDED, order.orderId)
+        }
+    }
+
     /** "Did you pay?", once an order: the row decides which server asks. */
     suspend fun remind(orderId: PaymentOrderId) {
         var isMine = false

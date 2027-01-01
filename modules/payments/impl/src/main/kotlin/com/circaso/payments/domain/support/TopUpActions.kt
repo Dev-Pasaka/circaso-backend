@@ -15,6 +15,7 @@ import java.time.Instant
  * What the person may do about a top-up now. Another prompt is another request for the same money, so one is offered
  * only when the partner's own word and our record of what was sent both allow it. A request past the partner's cap ends
  * the order, so the last one is never a repeat of ours. Our first may be it: otherwise nobody could pay such an order.
+ * A repeat is never offered without "I've paid" beside it, nor to somebody who typed the code of their payment.
  */
 class TopUpActions private constructor(
     val sendPrompt: Boolean,
@@ -48,16 +49,18 @@ class TopUpActions private constructor(
             val seen = order.prompt
             val attempt = (seen?.attempts ?: 0) + 1
             val hasGone = order.promptedAt != null || seen?.wentOut(now) == true
-            val isPayable = isWaiting && !isCancelled && now.isBefore(order.expiresAt)
+            val isPayable = isWaiting && order.mpesaCode == null && !isCancelled && now.isBefore(order.expiresAt)
             val isFree = isPayable && seen != null && prompts.all { it.outcome.isSettled && it.key.attempt < attempt }
             val isFirst = isFree && !hasGone && prompts.isEmpty() && mayBeFirst(seen)
             // While none of ours may have gone, one is enough; after it, the last one is kept back.
             val needed = if (prompts.isEmpty()) 1 else 2
-            val againAt = seen?.nextAt?.takeIf { isFree && hasGone && hasLeft(seen, needed) }
             val confirmAt = confirmAt(order, prompts).takeIf { isWaiting && !isConfirmed }
+            val nextAt = seen?.nextAt?.takeIf { isFree && hasGone && hasLeft(seen, needed) }
+            // Until the last one had its time the person may be paying it, whatever the partner would take.
+            val againAt = if (nextAt != null && confirmAt != null) maxOf(nextAt, confirmAt) else null
             return TopUpActions(
                 sendPrompt = isFirst && seen.isOpen,
-                sendAgain = againAt != null && !now.isBefore(againAt) && seen.isOpen,
+                sendAgain = againAt != null && !now.isBefore(againAt) && seen?.isOpen == true,
                 sendAgainAt = againAt,
                 confirm = confirmAt != null && !now.isBefore(confirmAt),
                 confirmAt = confirmAt,
@@ -112,7 +115,7 @@ class TopUpActions private constructor(
             calls: List<PartnerCall>,
             now: Instant,
         ): Boolean =
-            order.promptedAt != null || order.saidPaidAt != null || order.moneySeenAt != null ||
+            order.promptedAt != null || order.isSaidPaid || order.moneySeenAt != null ||
                 order.prompt?.wentOut(now) != false ||
                 calls.any { it.key.kind == CallKind.PROMPT_TOP_UP && it.outcome != CallOutcome.NOT_SENT }
 

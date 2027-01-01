@@ -128,6 +128,8 @@ class ListTopUps(private val orders: TopUpRepository, private val views: TopUpVi
  */
 class PromptTopUp(
     private val atPartner: TopUpAtPartner,
+    private val orders: TopUpRepository,
+    private val calls: PartnerCalls,
     private val gate: TopUpGate,
     private val driver: TopUpDriver,
     private val flow: TopUpFlow,
@@ -145,12 +147,23 @@ class PromptTopUp(
         if (!gate.isKnownClear(userId, now.order.network)) return Resource.error(PaymentsError.Blocked)
         return withContext(NonCancellable) {
             val asked =
-                driver.ask(now.order, CallKind.PROMPT_TOP_UP, now.actions.attempt) {
-                    now.partner.prompt(now.order.network, it)
-                }
+                driver.ask(
+                    order = now.order,
+                    kind = CallKind.PROMPT_TOP_UP,
+                    attempt = now.actions.attempt,
+                    isWanted = { isStillWanted(now) },
+                ) { now.partner.prompt(now.order.network, it) }
+            if (asked.isHeldBack) return@withContext Resource.error(PaymentsError.PromptNotAvailable)
             if (asked.isNotSent) return@withContext Resource.error(PaymentsError.PartnerUnavailable)
             Resource.success(views.of(if (asked.isAccepted) prompted(asked.order) else asked.order))
         }
+    }
+
+    /** "I've paid", a code or a cancellation from another phone may have come since the partner was asked. */
+    private suspend fun isStillWanted(seen: TopUpAtPartner.Now): Boolean {
+        val order = orders.lock(seen.order.orderId) ?: return false
+        val actions = TopUpActions.of(order, calls.of(order.orderId), clock.instant())
+        return (actions.sendPrompt || actions.sendAgain) && actions.attempt == seen.actions.attempt
     }
 
     private suspend fun prompted(order: TopUp): TopUp =
@@ -256,6 +269,8 @@ class GiveMpesaCode(
             flow.move(order.orderId, MoveSource.PERSON) { current ->
                 current.takeIf { TopUpActions.takesCode(it, made) }?.copy(mpesaCode = given)
             }
+        // Said here too: the job no longer looks at an order that ended more than a week ago.
+        after?.let(flow::saySaidPaid)
         return if (after?.mpesaCode == given) {
             Resource.success(views.of(after))
         } else {

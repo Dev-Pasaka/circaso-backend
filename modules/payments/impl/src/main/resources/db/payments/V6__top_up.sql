@@ -58,4 +58,4 @@ ALTER TABLE payments.partner_calls ADD CONSTRAINT partner_calls_kind_check CHECK
 
 -- Staff's list of top-ups somebody says they paid and the partner hasn't settled, however old.
 CREATE INDEX orders_said_paid_idx ON payments.orders (network, created_at DESC, order_id DESC)
-    WHERE direction = 'TOP_UP' AND said_paid_at IS NOT NULL AND state NOT IN ('COMPLETED', 'REFUNDED');
+    WHERE direction = 'TOP_UP' AND (said_paid_at IS NOT NULL OR mpesa_code IS NOT NULL) AND state NOT IN ('COMPLETED', 'REFUNDED');

@@ -402,7 +402,7 @@ private fun Module.topUp(clock: Clock) {
     single { ListTopUps(get(), get()) }
     single { FindUnsettledTopUp(get(), get(), get(), clock) }
     single { TopUpAtPartner(get(), get(), get(), get(), clock) }
-    single { PromptTopUp(get(), get(), get(), get(), get(), clock) }
+    single { PromptTopUp(get(), get(), get(), get(), get(), get(), get(), clock) }
     single { ConfirmTopUp(get(), get(), get(), get(), get(), clock) }
     single { CancelTopUp(get(), get(), get()) }
     single { GiveMpesaCode(get(), get(), get(), get()) }
