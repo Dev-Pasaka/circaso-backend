@@ -176,6 +176,12 @@ interface BlockRepository {
      */
     suspend fun add(block: Block): Boolean
 
+    /**
+     * [add], for a document the barred account itself was verified with: where it was barred through another account
+     * of the same person (`RekeyIdentities`), it becomes this account's own, so lifting the other's block leaves it.
+     */
+    suspend fun addOwn(block: Block): Boolean
+
     /** Lifts the user's block and every identity block that came from it; how many rows went. */
     suspend fun removeUser(userId: UserId): Int
 

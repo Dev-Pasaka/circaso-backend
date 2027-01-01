@@ -74,6 +74,60 @@ data class RampVerificationKeepOwnerRequest(
     val reason: String = "",
 )
 
+/**
+ * An account of ours a held person was matched with. `type`: USER | MERCHANT. `recovery`: in a check to recover that
+ * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't.
+ */
+@Serializable
+data class RampOtherAccountDto(
+    val type: String,
+    val id: String,
+    val recovery: Boolean,
+    val verifiedAt: String? = null,
+    val blocked: Boolean,
+)
+
+/**
+ * One thing that holds a person back. `kind`: DUPLICATE | OTHER_IDENTITY | BLOCKLIST | ATTACK | ATTACK_SIGN | AGE |
+ * SCREENING | SUSPICIOUS | UNKNOWN. `check`, where it was seen: DOCUMENT | SELFIE | FACE_MATCH | DEVICE | SCREENING.
+ * `hidden`: Didit may mean somebody it doesn't name. `other`: null when no account of ours is behind it.
+ */
+@Serializable
+data class RampHoldCauseDto(
+    val kind: String,
+    val check: String,
+    val clearable: Boolean,
+    val hidden: Boolean,
+    val other: RampOtherAccountDto? = null,
+)
+
+@Serializable
+data class RampPersonClearanceDto(val by: String, val at: String)
+
+/**
+ * Why a verified person is held back from a payment partner, as Didit says now. `problem`: `seen_elsewhere` |
+ * `suspect`, null when nothing is found. `held` is false once it was cleared. `version` names these causes of this
+ * approval. `objection`: the code `clear` would answer this staff member with now, null when they can clear it.
+ * `ownAccount`: it is about the staff member themselves. `clearance`: the last one for this approval.
+ */
+@Serializable
+data class RampPersonHoldResponse(
+    val userId: String,
+    val held: Boolean,
+    val problem: String? = null,
+    val version: String,
+    val approvedAt: String? = null,
+    val readAt: String,
+    val causes: List<RampHoldCauseDto>,
+    val ownAccount: Boolean,
+    val objection: String? = null,
+    val clearance: RampPersonClearanceDto? = null,
+)
+
+/** Clearing a held person: the `version` exactly as it was read, and why (3 to 500 characters; audited). */
+@Serializable
+data class RampPersonHoldClearRequest(val version: String = "", val reason: String = "")
+
 @Serializable
 data class RampVerificationResetResponse(val removed: Boolean)
 

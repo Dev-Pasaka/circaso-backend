@@ -19,6 +19,7 @@ import com.circaso.integrations.api.EmailGateway
 import com.circaso.integrations.api.EmailReceipt
 import com.circaso.integrations.api.FeeSource
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.KycCause
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycDocument
@@ -370,8 +371,10 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
         proofs: KycProofs? = null,
         sharing: KycSharing? = KycSharing.CLEAR.takeIf { status == KycStatus.APPROVED },
+        causes: List<KycCause> = emptyList(),
     ) {
-        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted, proofs, sharing)
+        kept(sessionId).decision =
+            KycDecision(status, subject, document, reason, isSubmitted, proofs, sharing, causes)
     }
 
     /** The provider no longer knows the session (deleted on its side). */

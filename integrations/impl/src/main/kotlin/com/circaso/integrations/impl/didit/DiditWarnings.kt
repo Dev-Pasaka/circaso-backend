@@ -86,6 +86,9 @@ internal object DiditWarnings {
     /** Whether the `matches` beside [warning] say whose the other sessions are. */
     fun isExplained(warning: Warning): Boolean = warning.risk in EXPLAINED
 
+    /** Seen under another identity, in a session that is in the `matches` beside it: not one of the other camera's. */
+    fun isNamedIdentity(warning: Warning): Boolean = warning.risk in NAMED_IDENTITIES
+
     /** The codes of [warnings] we don't know, for the log. */
     fun unknownIn(warnings: List<Warning>): UnknownRisks {
         val (codes, others) =
@@ -128,13 +131,14 @@ internal object DiditWarnings {
             "AUTOMATION_FRAMEWORK_DETECTED",
         )
 
+    private val NAMED_IDENTITIES = setOf("DUPLICATED_FACE_NAME_MISMATCH", "DUPLICATED_FACE_DOCUMENT_MISMATCH")
+
     private val OTHER_IDENTITIES =
-        setOf(
-            "DUPLICATED_FACE_NAME_MISMATCH",
-            "DUPLICATED_FACE_DOCUMENT_MISMATCH",
-            "FRONT_CAMERA_DUPLICATED_FACE_NAME_MISMATCH",
-            "FRONT_CAMERA_DUPLICATED_FACE_DOCUMENT_MISMATCH",
-        )
+        NAMED_IDENTITIES +
+            setOf(
+                "FRONT_CAMERA_DUPLICATED_FACE_NAME_MISMATCH",
+                "FRONT_CAMERA_DUPLICATED_FACE_DOCUMENT_MISMATCH",
+            )
 
     /** Duplicates that `matches` explains: whose the other sessions are. */
     private val EXPLAINED = setOf("POSSIBLE_DUPLICATED_USER", "DUPLICATED_FACE", "POSSIBLE_DUPLICATED_FACE")

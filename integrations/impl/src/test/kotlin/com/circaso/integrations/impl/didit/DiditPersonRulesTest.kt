@@ -1,6 +1,8 @@
 package com.circaso.integrations.impl.didit
 
 import com.circaso.integrations.api.ApprovedPerson
+import com.circaso.integrations.api.KycCauseKind
+import com.circaso.integrations.api.KycCheck
 import com.circaso.integrations.api.KycDocumentKind
 import com.circaso.integrations.api.KycPerson
 import com.circaso.integrations.api.KycSharing
@@ -289,6 +291,59 @@ class DiditPersonRulesTest {
         assertEquals(KycSharing.KNOWN_ELSEWHERE, sharing("FACE_IN_BLOCKLIST", own))
         assertEquals(KycSharing.KNOWN_ELSEWHERE, sharing(null, PersonMatch("user:2", isBlocklisted = false)))
         assertEquals(KycSharing.SUSPECT, sharing("SOMETHING_NEW"))
+    }
+
+    @Test
+    fun `what keeps a person from being shared is told by kind, place and whose session it was`() {
+        fun causes(risks: List<String>, vararg matches: PersonMatch) =
+            DiditPersonRules.causesIn(
+                DecisionReply(
+                    status = "Approved",
+                    vendorData = "user:1",
+                    livenessChecks = listOf(PersonLiveness(risks.map { Warning(it) }, matches.toList())),
+                ),
+            )
+        val own = PersonMatch("user:1", isBlocklisted = false)
+        val shop = PersonMatch("merchant:2", isBlocklisted = false, sessionId = "theirs")
+        assertTrue(causes(listOf("DUPLICATED_FACE", "LOW_FACE_QUALITY"), own).isEmpty())
+
+        val match = causes(listOf("DUPLICATED_FACE"), own, shop).single()
+        assertEquals(KycCauseKind.DUPLICATE to KycCheck.SELFIE, match.kind to match.check)
+        assertEquals("merchant:2" to "theirs", match.match?.subject to match.match?.sessionId)
+        assertTrue(match.isWhole)
+
+        // Somebody Didit means and doesn't name, or may not have listed.
+        val renamed = "DUPLICATED_FACE_NAME_MISMATCH"
+        for (hidden in listOf(
+            causes(listOf("DUPLICATED_FACE")),
+            causes(listOf("FRONT_CAMERA_DUPLICATED_FACE"), own),
+            causes(listOf(renamed)),
+            causes(listOf("FRONT_CAMERA_$renamed"), own),
+            causes(emptyList(), own, own, own, own, own),
+        )) {
+            assertFalse(hidden.single().isWhole)
+        }
+        assertTrue(causes(listOf(renamed), shop).all { it.isWhole })
+        assertEquals(listOf(null, "user:1"), causes(listOf(renamed), own).map { it.match?.subject })
+
+        val kinds =
+            mapOf(
+                "FACE_IN_BLOCKLIST" to KycCauseKind.BLOCKLIST,
+                "LIVENESS_FACE_ATTACK" to KycCauseKind.ATTACK,
+                "DEVICE_EMULATOR_DETECTED" to KycCauseKind.ATTACK_SIGN,
+                "AGE_BELOW_MINIMUM" to KycCauseKind.AGE,
+                "SCREEN_CAPTURE_DETECTED" to KycCauseKind.SUSPICIOUS,
+                "POSSIBLE_MATCH_FOUND" to KycCauseKind.SCREENING,
+            )
+        for ((code, kind) in kinds) {
+            val cause = causes(listOf(code)).single()
+            assertEquals(kind to code, cause.kind to cause.code)
+        }
+        val unknown = causes(listOf("SOMETHING_NEW")).single()
+        assertEquals(KycCauseKind.UNKNOWN to null, unknown.kind to unknown.code)
+        assertEquals(KycCauseKind.BLOCKLIST, causes(emptyList(), own.copy(isBlocklisted = true)).single().kind)
+        val open = DecisionReply(status = "Approved", amlScreenings = listOf(FeatureResult("In Review")))
+        assertEquals(KycCauseKind.SCREENING, DiditPersonRules.causesIn(open).single().kind)
     }
 
     @Test

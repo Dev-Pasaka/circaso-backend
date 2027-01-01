@@ -10,6 +10,7 @@ import com.circaso.ramp.domain.models.MerchantSummary
 import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.RampOverview
 import com.circaso.ramp.domain.models.RampSettings
@@ -24,10 +25,12 @@ import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ClearPersonHold
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
+import com.circaso.ramp.domain.usecases.GetPersonHold
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetUserVerifications
@@ -77,6 +80,8 @@ class RampAdminService(
     private val keepVerifiedOwner: KeepVerifiedOwner,
     private val resetVerifiedAccount: ResetVerifiedAccount,
     private val checkVerifiedReset: CheckVerifiedReset,
+    private val getPersonHold: GetPersonHold,
+    private val clearPersonHold: ClearPersonHold,
     private val resolveOrder: ResolveOrder,
     private val listStaffWithdrawals: ListStaffWithdrawals,
 ) {
@@ -128,6 +133,14 @@ class RampAdminService(
         environment: KycEnvironment,
         readAt: Instant,
     ): Resource<Unit> = checkVerifiedReset(subject, environment, readAt)
+
+    suspend fun personHold(userId: UserId): Resource<PersonHold> = getPersonHold(userId)
+
+    suspend fun clearPerson(
+        userId: UserId,
+        version: String,
+        by: String,
+    ): Resource<PersonHold> = clearPersonHold(userId, version, by)
 
     suspend fun overview(network: Network, period: Period?): Resource<RampOverview> = getRampOverview(network, period)
 

@@ -584,6 +584,17 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
             isNew
         }
 
+    override suspend fun addOwn(block: Block): Boolean =
+        database.tx("blocks.add-own") {
+            val isNew = add(block)
+            val identity = block.identityKey
+            val source = block.sourceUserId?.value
+            if (!isNew && identity != null && source != null) {
+                BlocksTable.update({ BlocksTable.identityKey eq identity }) { it[sourceUserId] = source }
+            }
+            isNew
+        }
+
     /** The identity was barred before its person was known. */
     private suspend fun namePerson(block: Block) {
         val identity = block.identityKey ?: return

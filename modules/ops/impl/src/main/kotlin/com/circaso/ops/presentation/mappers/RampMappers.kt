@@ -1,12 +1,14 @@
 package com.circaso.ops.presentation.mappers
 
 import com.circaso.ops.domain.models.HeldVerificationDecision
+import com.circaso.ops.domain.models.PersonHoldView
 import com.circaso.ops.presentation.dto.RampAmountDto
 import com.circaso.ops.presentation.dto.RampBlockDto
 import com.circaso.ops.presentation.dto.RampBlocksResponse
 import com.circaso.ops.presentation.dto.RampDayDto
 import com.circaso.ops.presentation.dto.RampFeeBandDto
 import com.circaso.ops.presentation.dto.RampFloatDto
+import com.circaso.ops.presentation.dto.RampHoldCauseDto
 import com.circaso.ops.presentation.dto.RampKesBalancesDto
 import com.circaso.ops.presentation.dto.RampMerchantDto
 import com.circaso.ops.presentation.dto.RampMerchantOrderDto
@@ -18,11 +20,14 @@ import com.circaso.ops.presentation.dto.RampMerchantsResponse
 import com.circaso.ops.presentation.dto.RampOrderCountsDto
 import com.circaso.ops.presentation.dto.RampOrderDto
 import com.circaso.ops.presentation.dto.RampOrdersResponse
+import com.circaso.ops.presentation.dto.RampOtherAccountDto
 import com.circaso.ops.presentation.dto.RampOverviewMerchantDto
 import com.circaso.ops.presentation.dto.RampOverviewResponse
 import com.circaso.ops.presentation.dto.RampOverviewTotalsDto
 import com.circaso.ops.presentation.dto.RampPaymentsIssueDto
 import com.circaso.ops.presentation.dto.RampPayoutFeeBandDto
+import com.circaso.ops.presentation.dto.RampPersonClearanceDto
+import com.circaso.ops.presentation.dto.RampPersonHoldResponse
 import com.circaso.ops.presentation.dto.RampPreviewAccessDto
 import com.circaso.ops.presentation.dto.RampPreviewAccessResponse
 import com.circaso.ops.presentation.dto.RampProviderFeeBandDto
@@ -41,6 +46,7 @@ import com.circaso.ops.presentation.dto.RampWithdrawalDestinationDto
 import com.circaso.ops.presentation.dto.RampWithdrawalDto
 import com.circaso.ops.presentation.dto.UpdateRampSettingsRequest
 import com.circaso.ramp.api.MerchantId
+import com.circaso.ramp.api.OpsHoldCause
 import com.circaso.ramp.api.OpsMerchant
 import com.circaso.ramp.api.OpsPayoutFeeBand
 import com.circaso.ramp.api.OpsProviderFeeTable
@@ -144,6 +150,32 @@ fun OpsRampUserVerification.toResponse() =
         verifications = verifications.map { it.toDto() },
         blocked = block != null,
         block = block?.toDto(),
+    )
+
+fun PersonHoldView.toResponse() =
+    RampPersonHoldResponse(
+        userId = hold.userId.toString(),
+        held = hold.isHeld,
+        problem = hold.problem,
+        version = hold.version,
+        approvedAt = hold.approvedAt?.toString(),
+        readAt = hold.readAt.toString(),
+        causes = hold.causes.map { it.toDto() },
+        ownAccount = isOwn,
+        objection = objection,
+        clearance = hold.clearance?.let { RampPersonClearanceDto(it.by, it.at.toString()) },
+    )
+
+private fun OpsHoldCause.toDto() =
+    RampHoldCauseDto(
+        kind = kind,
+        check = check,
+        clearable = isClearable,
+        hidden = isHidden,
+        other =
+            other?.let {
+                RampOtherAccountDto(it.type, it.id.toString(), it.isRecovery, it.verifiedAt?.toString(), it.isBlocked)
+            },
     )
 
 /** A page of blocks; `nextCursor` continues after its last block, null on the last page. */

@@ -51,6 +51,7 @@ import com.circaso.ramp.data.repositories.OrderRepositoryImpl
 import com.circaso.ramp.data.repositories.PasskeyRepositoryImpl
 import com.circaso.ramp.data.repositories.PayoutHoldRepositoryImpl
 import com.circaso.ramp.data.repositories.PayoutNumberRepositoryImpl
+import com.circaso.ramp.data.repositories.PersonClearanceRepositoryImpl
 import com.circaso.ramp.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.ramp.data.repositories.PricingRepositoryImpl
 import com.circaso.ramp.data.repositories.QuoteRepositoryImpl
@@ -152,6 +153,7 @@ import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.PasskeyRepository
 import com.circaso.ramp.domain.repositories.PayoutHoldRepository
 import com.circaso.ramp.domain.repositories.PayoutNumberRepository
+import com.circaso.ramp.domain.repositories.PersonClearanceRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
@@ -191,6 +193,7 @@ import com.circaso.ramp.domain.support.OrderFlow
 import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
+import com.circaso.ramp.domain.support.PersonHolds
 import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
@@ -226,6 +229,7 @@ import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
 import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ClearPersonHold
 import com.circaso.ramp.domain.usecases.ConfirmPartnerKycStanding
 import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
@@ -251,6 +255,7 @@ import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
 import com.circaso.ramp.domain.usecases.GetPartnerKyc
 import com.circaso.ramp.domain.usecases.GetPartnerSale
+import com.circaso.ramp.domain.usecases.GetPersonHold
 import com.circaso.ramp.domain.usecases.GetPricingSettings
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
@@ -793,7 +798,7 @@ fun rampModule(config: Config): Module =
         single { GetMerchantVerification(get(), get()) }
         single { ListBlocks(get()) }
         single { BlockUser(get(), get(), get(), get(), get(), get(), clock) }
-        single { UnblockUser(get()) }
+        single { UnblockUser(get(), get(), get()) }
         single { ResetVerification(get()) }
         single { AnnounceVerifications(get(), get(), get(), get(), clock) }
         single { ResetMerchantVerification(get(), get()) }
@@ -1017,6 +1022,8 @@ fun rampModule(config: Config): Module =
                 keepVerifiedOwner = get(),
                 resetVerifiedAccount = get(),
                 checkVerifiedReset = get(),
+                getPersonHold = get(),
+                clearPersonHold = get(),
                 resolveOrder = get(),
                 listStaffWithdrawals = get(),
             )
@@ -1144,7 +1151,11 @@ private fun Scope.treasury(): TreasuryCustody? =
 /** A payment partner's own identity check (2027-01-01): R11, and the two contracts payments looks up. */
 private fun Module.partnerKyc(clock: Clock) {
     single { PersonKeys(get(), get(), get(), get(), get()) }
-    single { PartnerKycStandings(get(), get(), get(), get(), get(), get(), clock) }
+    single<PersonClearanceRepository> { PersonClearanceRepositoryImpl(get(named("ramp.database"))) }
+    single { PersonHolds(get(), get(), get(), get(), get(), get(), clock) }
+    single { GetPersonHold(get()) }
+    single { ClearPersonHold(get()) }
+    single { PartnerKycStandings(get(), get(), get(), get(), get(), get(), get(), clock) }
     single {
         val koin = this
         GetPartnerKyc { koin.getOrNull<PartnerKycScreen>() }

@@ -98,7 +98,8 @@ class FakeAccounts : AccountAdmin {
 
     override suspend fun signInEmail(userId: UserId): String? = emails[userId]
 
-    override suspend fun findByEmail(email: String): List<UserId> = emptyList()
+    override suspend fun findByEmail(email: String): List<UserId> =
+        emails.filterValues { it.equals(email, ignoreCase = true) }.keys.toList()
 
     override suspend fun newest(
         cursor: String?,

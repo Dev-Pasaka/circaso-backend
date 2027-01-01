@@ -45,6 +45,52 @@ data class OpsRampVerification(
     val finishedChecks: Int = 0,
 )
 
+/**
+ * An account of ours a held person was matched with. [type] is `USER` or `MERCHANT`, [id] its id; [isRecovery] says it
+ * was in a check to recover that account. [verifiedAt] is when it was verified, null when it isn't.
+ */
+data class OpsOtherAccount(
+    val type: String,
+    val id: UUID,
+    val isRecovery: Boolean,
+    val verifiedAt: Instant?,
+    val isBlocked: Boolean,
+)
+
+/**
+ * One thing that holds a verified person back from a payment partner. [kind]: `DUPLICATE`, `OTHER_IDENTITY`,
+ * `BLOCKLIST`, `ATTACK`, `ATTACK_SIGN`, `AGE`, `SCREENING`, `SUSPICIOUS` or `UNKNOWN`. [check], where it was seen:
+ * `DOCUMENT`, `SELFIE`, `FACE_MATCH`, `DEVICE` or `SCREENING`. [other] is null where nobody of ours is behind it.
+ * [isHidden]: the provider may mean somebody it doesn't name.
+ */
+data class OpsHoldCause(
+    val kind: String,
+    val check: String,
+    val isClearable: Boolean,
+    val isHidden: Boolean,
+    val other: OpsOtherAccount?,
+)
+
+/** Who last cleared this approval, and when. It may not cover what holds the person now. */
+data class OpsPersonClearance(val by: String, val at: Instant)
+
+/**
+ * Why a verified person can't be named to a payment partner, as their identity provider says now. [problem] is
+ * `seen_elsewhere`, `suspect` or null. [version] names these very causes of this very approval, for
+ * [RampAdmin.clearPersonHold]; [obstacle] is the error that would answer now, null when it can be cleared.
+ */
+data class OpsPersonHold(
+    val userId: UserId,
+    val isHeld: Boolean,
+    val problem: String?,
+    val version: String,
+    val approvedAt: Instant?,
+    val readAt: Instant,
+    val causes: List<OpsHoldCause>,
+    val obstacle: String?,
+    val clearance: OpsPersonClearance?,
+)
+
 /** A user barred from the ramp. [reason]: `OPS`, `REVERSAL`, or `IDENTITY` (they verified as a barred identity). */
 data class OpsRampBlock(
     val blockId: UUID,
@@ -443,6 +489,23 @@ interface RampAdmin {
         environment: String,
         updatedAt: Instant,
     ): Resource<OpsRampVerification>
+
+    /**
+     * Why a verified user is held back from a payment partner, asked of the provider now; nothing is changed.
+     * `ramp.person_not_verified`, or `ramp.kyc_unavailable` while it can't be asked.
+     */
+    suspend fun personHold(userId: UserId): Resource<OpsPersonHold>
+
+    /**
+     * Clears what holds the user back, for the approval and the causes [version] names and no others. It lets the
+     * partner be asked: no verification, badge or block changes. `ramp.person_hold_changed` when it isn't what was
+     * read any more, or [OpsPersonHold.obstacle].
+     */
+    suspend fun clearPersonHold(
+        userId: UserId,
+        version: String,
+        by: UUID,
+    ): Resource<OpsPersonHold>
 
     /**
      * The reset two ADMINs agreed on ([OpsRampVerification.resetNeedsApproval]); the caller holds their agreement. Only

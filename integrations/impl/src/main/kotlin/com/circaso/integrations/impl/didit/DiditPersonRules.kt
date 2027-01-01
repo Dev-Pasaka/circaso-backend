@@ -1,6 +1,9 @@
 package com.circaso.integrations.impl.didit
 
 import com.circaso.integrations.api.ApprovedPerson
+import com.circaso.integrations.api.KycCause
+import com.circaso.integrations.api.KycCauseKind
+import com.circaso.integrations.api.KycCheck
 import com.circaso.integrations.api.KycDocumentKind
 import com.circaso.integrations.api.KycMatch
 import com.circaso.integrations.api.KycPerson
@@ -167,68 +170,108 @@ internal object DiditPersonRules {
 
     private fun unclear(reason: UnclearPerson) = ApprovedPerson.Unclear(reason)
 
-    /**
-     * On a blocklist, seen under another identity, or a duplicate or a match, unless all the matches are this person's
-     * own sessions and none may be missing.
-     */
-    private fun isKnownElsewhere(seen: Seen): Boolean {
-        if (seen.warnings.any { isSomebodyElse(it) }) return true
-        return seen.checks.any { (warnings, found) ->
-            val isOwn = found.orEmpty().all { it.vendorData == seen.subject && it.isBlocklisted != true }
-            !isOwn || mayHideOne(warnings, found, DiditWarnings::isExplained)
-        }
-    }
+    /** What was seen in a session beside what its document shows. */
+    private class Seen(val subject: String?, val parts: List<Part>)
 
-    /** Whatever the matches say: a blocklist, another identity, or a duplicate whose matches aren't there to read. */
-    private fun isSomebodyElse(warning: Warning): Boolean =
-        when (DiditWarnings.riskOf(warning.risk)) {
-            DiditRisk.BLOCKLIST, DiditRisk.OTHER_IDENTITY -> true
-            DiditRisk.DUPLICATE -> !DiditWarnings.isExplained(warning)
-            else -> false
-        }
-
-    /** What was seen in a session beside what its document shows. [checks]: each document's and selfie's matches. */
-    private class Seen(
-        val subject: String?,
-        val checks: List<Pair<List<Warning>?, List<PersonMatch>?>>,
-        others: List<FeatureResult>,
-        screenings: List<FeatureResult>,
+    /** One check's result. [status] is read of a screening alone. */
+    private class Part(
+        val check: KycCheck,
+        warnings: List<Warning>?,
+        matches: List<PersonMatch>? = null,
+        val status: String = APPROVED,
     ) {
-        /** A screening that didn't simply pass, whatever it warns of: an approved session can carry a possible hit. */
-        val isScreeningOpen: Boolean = screenings.any { it.status != APPROVED }
-
-        val warnings: List<Warning> =
-            (checks.map { it.first } + (others + screenings).map { it.warnings }).flatMap { it.orEmpty() }
+        val warnings: List<Warning> = warnings.orEmpty()
+        val matches: List<PersonMatch> = matches.orEmpty()
     }
 
     private fun seenIn(reply: PersonReply) =
         Seen(
             reply.vendorData,
-            reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
-                reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
-            reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
-            reply.amlScreenings.orEmpty(),
+            reply.idVerifications.orEmpty().map { Part(KycCheck.DOCUMENT, it.warnings, it.matches) } +
+                partsOf(reply.livenessChecks, reply.faceMatches, reply.ipAnalyses, reply.amlScreenings),
         )
+
+    private fun seenIn(reply: DecisionReply) =
+        Seen(
+            reply.vendorData,
+            reply.idVerifications.orEmpty().map { Part(KycCheck.DOCUMENT, it.warnings, it.matches) } +
+                partsOf(reply.livenessChecks, reply.faceMatches, reply.ipAnalyses, reply.amlScreenings),
+        )
+
+    private fun partsOf(
+        selfies: List<PersonLiveness>?,
+        faces: List<FeatureResult>?,
+        devices: List<FeatureResult>?,
+        screenings: List<FeatureResult>?,
+    ): List<Part> =
+        selfies.orEmpty().map { Part(KycCheck.SELFIE, it.warnings, it.matches) } +
+            faces.orEmpty().map { Part(KycCheck.FACE_MATCH, it.warnings) } +
+            devices.orEmpty().map { Part(KycCheck.DEVICE, it.warnings) } +
+            screenings.orEmpty().map { Part(KycCheck.SCREENING, it.warnings, status = it.status) }
 
     /** The same judgement as [personOf] makes first, from the everyday read, which decodes no name and no date. */
-    fun sharingOf(reply: DecisionReply): KycSharing =
-        sharing(
-            Seen(
-                reply.vendorData,
-                reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
-                    reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
-                reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
-                reply.amlScreenings.orEmpty(),
-            ),
-        )
+    fun sharingOf(reply: DecisionReply): KycSharing = sharing(seenIn(reply))
 
-    private fun sharing(seen: Seen): KycSharing =
-        when {
-            isKnownElsewhere(seen) -> KycSharing.KNOWN_ELSEWHERE
-            seen.isScreeningOpen -> KycSharing.SUSPECT
-            seen.warnings.any { DiditWarnings.riskOf(it.risk) in SUSPECT } -> KycSharing.SUSPECT
+    /** Everything behind [sharingOf]; empty when it is clear. */
+    fun causesIn(reply: DecisionReply): List<KycCause> = causes(seenIn(reply))
+
+    private fun sharing(seen: Seen): KycSharing {
+        val kinds = causes(seen).map { it.kind }
+        return when {
+            kinds.any { it in ELSEWHERE } -> KycSharing.KNOWN_ELSEWHERE
+            kinds.isNotEmpty() -> KycSharing.SUSPECT
             else -> KycSharing.CLEAR
         }
+    }
+
+    private fun causes(seen: Seen): List<KycCause> =
+        seen.parts.flatMap { part ->
+            part.warnings.mapNotNull { causeOf(it, part) } + othersIn(part, seen.subject) + openScreening(part)
+        }
+
+    /**
+     * A duplicate that `matches` explains is judged by the matches themselves ([othersIn]); one they don't explain
+     * means somebody nobody can name.
+     */
+    private fun causeOf(warning: Warning, part: Part): KycCause? {
+        val isNamed = part.matches.isNotEmpty() && DiditWarnings.isNamedIdentity(warning)
+        return when (DiditWarnings.riskOf(warning.risk)) {
+            DiditRisk.ORDINARY -> null
+            DiditRisk.DUPLICATE -> if (DiditWarnings.isExplained(warning)) null else part.hidden(warning.risk)
+            DiditRisk.OTHER_IDENTITY -> KycCause(KycCauseKind.OTHER_IDENTITY, part.check, warning.risk, null, isNamed)
+            DiditRisk.BLOCKLIST -> KycCause(KycCauseKind.BLOCKLIST, part.check, warning.risk)
+            DiditRisk.ATTACK -> KycCause(KycCauseKind.ATTACK, part.check, warning.risk)
+            DiditRisk.ATTACK_SIGN -> KycCause(KycCauseKind.ATTACK_SIGN, part.check, warning.risk)
+            DiditRisk.AGE -> KycCause(KycCauseKind.AGE, part.check, warning.risk)
+            DiditRisk.SCREENING -> KycCause(KycCauseKind.SCREENING, part.check, warning.risk)
+            DiditRisk.SUSPICIOUS -> KycCause(KycCauseKind.SUSPICIOUS, part.check, warning.risk)
+            DiditRisk.UNKNOWN -> KycCause(KycCauseKind.UNKNOWN, part.check)
+        }
+    }
+
+    /**
+     * The matches that aren't simply [subject]'s own sessions, and whether any may be missing. Their own count too
+     * beside a warning of another identity, as one of them was under another name.
+     */
+    private fun othersIn(part: Part, subject: String?): List<KycCause> {
+        val isRenamed = part.warnings.any { DiditWarnings.isNamedIdentity(it) }
+        val others =
+            part.matches.filter { isRenamed || it.vendorData != subject || it.isBlocklisted == true }.map {
+                val kind = if (it.isBlocklisted == true) KycCauseKind.BLOCKLIST else KycCauseKind.DUPLICATE
+                KycCause(kind, part.check, match = matchOf(it))
+            }
+        val mayHide =
+            part.check in WITH_MATCHES && mayHideOne(part.warnings, part.matches, DiditWarnings::isExplained)
+        return others + listOfNotNull(part.hidden(null).takeIf { mayHide })
+    }
+
+    private fun Part.hidden(code: String?) = KycCause(KycCauseKind.DUPLICATE, check, code, null, isWhole = false)
+
+    /** A screening that didn't simply pass, whatever it warns of: an approved session can carry a possible hit. */
+    private fun openScreening(part: Part): List<KycCause> {
+        val isOpen = part.check == KycCheck.SCREENING && part.status != APPROVED
+        return listOfNotNull(KycCause(KycCauseKind.SCREENING, part.check).takeIf { isOpen })
+    }
 
     private fun kindOf(document: PersonDocument): KycDocumentKind? =
         when {
@@ -246,9 +289,11 @@ internal object DiditPersonRules {
 
     private val NOT_NATIONAL_IDS = setOf("REFUGEE_ID_CARD", "DIPLOMATIC_ID_CARD")
 
-    /** What [personOf] leaves to staff before it reads anything. */
-    private val SUSPECT =
-        DiditRisk.entries.toSet() - DiditRisk.ORDINARY - DiditRisk.DUPLICATE
+    /** Causes that say the person may be known on another account, or barred there. */
+    private val ELSEWHERE = setOf(KycCauseKind.BLOCKLIST, KycCauseKind.OTHER_IDENTITY, KycCauseKind.DUPLICATE)
+
+    /** The checks whose result lists the sessions it matched. */
+    private val WITH_MATCHES = setOf(KycCheck.DOCUMENT, KycCheck.SELFIE)
 
     /** For [proofsOf], the duplicates its caller judges by their matches; any other warning is a doubt. */
     private val DUPLICATES = setOf("POSSIBLE_DUPLICATED_USER", "DUPLICATED_FACE")
