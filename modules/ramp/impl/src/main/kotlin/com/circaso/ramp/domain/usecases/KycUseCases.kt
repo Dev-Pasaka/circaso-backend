@@ -11,6 +11,7 @@ import com.circaso.ramp.domain.models.BlockReason
 import com.circaso.ramp.domain.models.KycView
 import com.circaso.ramp.domain.models.MerchantState
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.UserVerifications
@@ -27,6 +28,7 @@ import com.circaso.ramp.domain.repositories.VerificationRepository
 import com.circaso.ramp.domain.support.ApprovedDocuments
 import com.circaso.ramp.domain.support.Gates
 import com.circaso.ramp.domain.support.HeldIdentities
+import com.circaso.ramp.domain.support.PersonHolds
 import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
@@ -246,7 +248,7 @@ class BlockUser(
                 val verifications = rows.lock(Subject.user(userId))
                 blocks.add(block)
                 verifications.forEach { row ->
-                    row.identityKeys.forEach { blocks.add(block.onKey(it, now, row.personKey)) }
+                    barKeys(block, row.identityKey, row.personKey, now)
                 }
                 verifications
             }
@@ -268,9 +270,20 @@ class BlockUser(
                 rows.lock(row.subject).any { it.environment == row.environment && it.identityKey == row.identityKey }
             val block = blocks.ofUser(userId)
             if (isSame && block != null) {
-                listOfNotNull(row.identityKey, personKey).forEach { blocks.add(block.onKey(it, now, personKey)) }
+                barKeys(block, row.identityKey, personKey, now)
             }
         }
+    }
+
+    /** The document is the account's own; the person may be barred through another account too, which then stays. */
+    private suspend fun barKeys(
+        block: Block,
+        identityKey: String?,
+        personKey: String?,
+        now: Instant,
+    ) {
+        identityKey?.let { blocks.addOwn(block.onKey(it, now, personKey)) }
+        personKey?.let { blocks.add(block.onKey(it, now, personKey)) }
     }
 
     private companion object {
@@ -279,8 +292,20 @@ class BlockUser(
 }
 
 /** RO3: lifts a user's block, and the identity blocks that came from it; whether anything was lifted. */
-class UnblockUser(private val blocks: BlockRepository) {
-    suspend operator fun invoke(userId: UserId): Resource<Boolean> = Resource.success(blocks.removeUser(userId) > 0)
+class UnblockUser(
+    private val rows: VerificationRepository,
+    private val blocks: BlockRepository,
+    private val transactor: Transactor,
+) {
+    suspend operator fun invoke(userId: UserId): Resource<Boolean> {
+        val removed =
+            transactor.run("blocks.unblock-user") {
+                // The lock [BlockUser] bars their identities under: none is written once their block is gone.
+                rows.lock(Subject.user(userId))
+                blocks.removeUser(userId)
+            }
+        return Resource.success(removed > 0)
+    }
 }
 
 /**
@@ -307,6 +332,20 @@ class KeepVerifiedOwner(private val merchants: MerchantRepository, private val h
         if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
         return held.keepOwner(subject, environment, readAt)
     }
+}
+
+/** Why a verified user is held back from a payment partner, as their provider says now, and what staff cleared. */
+class GetPersonHold(private val holds: PersonHolds) {
+    suspend operator fun invoke(userId: UserId): Resource<PersonHold> = holds.read(userId)
+}
+
+/** An admin looked at [version] of it, the causes of one approval, and found nothing wrong. */
+class ClearPersonHold(private val holds: PersonHolds) {
+    suspend operator fun invoke(
+        userId: UserId,
+        version: String,
+        by: String,
+    ): Resource<PersonHold> = holds.clear(userId, version, by)
 }
 
 /**

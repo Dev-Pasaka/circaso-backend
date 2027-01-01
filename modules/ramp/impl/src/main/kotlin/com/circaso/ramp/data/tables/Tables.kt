@@ -423,6 +423,17 @@ object BlocksTable : Table("ramp.blocks") {
     override val primaryKey = PrimaryKey(blockId)
 }
 
+/** What staff cleared for a verified person held back from a payment partner (V25). Never changed once written. */
+object PersonClearancesTable : Table("ramp.person_clearances") {
+    val clearanceId = javaUUID("clearance_id")
+    val userId = javaUUID("user_id")
+    val sessionId = text("session_id")
+    val causes = text("causes")
+    val clearedBy = text("cleared_by")
+    val clearedAt = timestamp("cleared_at")
+    override val primaryKey = PrimaryKey(clearanceId)
+}
+
 /** Every move an order makes, written in the transaction that makes it: the only record of when each step happened. */
 object OrderEventsTable : Table("ramp.order_events") {
     val eventId = javaUUID("event_id")

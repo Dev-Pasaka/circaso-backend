@@ -311,7 +311,7 @@ A partner checks a person's identity itself before it takes shillings from them.
 
 ### Releasing it
 
-This release brings the top-up code together with ramp V21 to V24, ops V3 and payments V5. On that day **nobody at all has a person key**: it is V21's.
+This release brings the top-up code together with ramp V21 to V25, ops V3 and payments V5. On that day **nobody at all has a person key**: it is V21's.
 
 1. Everything stays `OFF`: `on_ramp_state` is `OFF` after the migration. Migrate, then deploy.
 2. Wait until no older server runs, app or ops. An older one still approves people without the key.
@@ -321,7 +321,7 @@ This release brings the top-up code together with ramp V21 to V24, ops V3 and pa
 4. In Fonbnk's dashboard, Integration page: an **active URL signature secret** exists. It isn't copied to our server. Without it nobody gets a link, and an ERROR line says so.
 5. `PREVIEW` with the partner, and one person on the list. `ON` opens it to nobody until the wording is approved.
 
-**Known limit, for the release list:** when one of a person's accounts is barred, another of theirs from before the key goes on with everything but the partner, where it is held. Only `RekeyIdentities` closes that, so its run stays on the list.
+**Known limit, for the release list:** when one of a person's accounts is barred, another of theirs from before the key goes on with everything but the partner, where it is held. Only `RekeyIdentities` closes that, so its run stays on the list. Once it has run, an account it barred through the person's other one is barred in its own right only when staff bar it too; until then, lifting the other's block frees it.
 
 ## What a deletion leaves
 

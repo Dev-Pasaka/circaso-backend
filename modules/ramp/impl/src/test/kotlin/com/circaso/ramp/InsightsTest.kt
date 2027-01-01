@@ -14,8 +14,10 @@ import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.Period
 import com.circaso.ramp.domain.models.StaffOrderFilter
 import com.circaso.ramp.domain.support.Periods
+import com.circaso.ramp.domain.usecases.ClearPersonHold
 import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
+import com.circaso.ramp.domain.usecases.GetPersonHold
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKycProviders
 import com.circaso.ramp.domain.usecases.ListPreviewAccess
@@ -70,6 +72,8 @@ class InsightsTest {
                 checkVerifiedReset = ramp.checkVerifiedReset,
                 resetMerchantVerificationUseCase = ResetMerchantVerification(ramp.merchants, ramp.verifications),
                 keepVerifiedOwner = ramp.keepOwner,
+                getPersonHold = GetPersonHold(ramp.personHolds),
+                clearPersonHold = ClearPersonHold(ramp.personHolds),
                 resolveOrder = ramp.resolveOrder,
                 listStaffWithdrawals = ramp.staffWithdrawals,
             ),

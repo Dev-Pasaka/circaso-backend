@@ -38,6 +38,7 @@ import com.circaso.ramp.domain.models.PayoutIssue
 import com.circaso.ramp.domain.models.PayoutNumber
 import com.circaso.ramp.domain.models.Period
 import com.circaso.ramp.domain.models.PersonClaim
+import com.circaso.ramp.domain.models.PersonClearance
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.PricingSettings
 import com.circaso.ramp.domain.models.Quote
@@ -90,6 +91,7 @@ import com.circaso.ramp.domain.repositories.OrderRepository
 import com.circaso.ramp.domain.repositories.PasskeyRepository
 import com.circaso.ramp.domain.repositories.PayoutHoldRepository
 import com.circaso.ramp.domain.repositories.PayoutNumberRepository
+import com.circaso.ramp.domain.repositories.PersonClearanceRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
@@ -1602,6 +1604,14 @@ class MemoryBlocks(private val verifications: MemoryVerifications) : BlockReposi
         return !taken
     }
 
+    override suspend fun addOwn(block: Block): Boolean {
+        val isNew = add(block)
+        rows.replaceAll {
+            if (it.identityKey == block.identityKey) it.copy(sourceUserId = block.sourceUserId) else it
+        }
+        return isNew
+    }
+
     override suspend fun removeUser(userId: UserId): Int {
         val before = rows.size
         rows.removeAll { it.userId == userId || it.sourceUserId == userId }
@@ -1919,6 +1929,17 @@ class MemorySecuritySettings : SecuritySettingsRepository {
         if (version != row.version) return false
         row = settings.copy(version = version + 1, updatedAt = at)
         return true
+    }
+}
+
+class MemoryPersonClearances : PersonClearanceRepository {
+    val rows = mutableListOf<PersonClearance>()
+
+    override suspend fun latest(userId: UserId, sessionId: String) =
+        rows.lastOrNull { it.userId == userId && it.sessionId == sessionId }
+
+    override suspend fun add(clearance: PersonClearance) {
+        rows += clearance
     }
 }
 

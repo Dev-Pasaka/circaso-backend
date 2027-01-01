@@ -48,6 +48,20 @@ sealed class OpsError(override val code: String, override val message: String, o
         ErrorKind.CONFLICT,
     )
 
+    /** The ramp's own code: what holds the person isn't what staff read. */
+    data object PersonHoldChanged : OpsError(
+        "ramp.person_hold_changed",
+        "What holds this person changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** What holds somebody back is about the staff member's own account, and another ADMIN could decide. */
+    data object OwnAccount : OpsError(
+        "ops.own_account",
+        "This is about your own account. Ask another admin to decide.",
+        ErrorKind.CONFLICT,
+    )
+
     /** A bootstrap admin comes from `OPS_BOOTSTRAP_ADMINS` and is changed there, not in the portal. */
     data object StaffFromConfig : OpsError(
         "ops.staff_from_config",

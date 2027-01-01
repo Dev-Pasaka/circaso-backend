@@ -66,6 +66,41 @@ sealed class RampError(
         ErrorKind.CONFLICT,
     )
 
+    /** Only an approval that stands can be held back from a payment partner. */
+    data object PersonNotVerified : RampError(
+        "ramp.person_not_verified",
+        "This person isn't verified, so there is nothing to clear.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Nothing holds them, or it was cleared already. */
+    data object PersonNotHeld : RampError(
+        "ramp.person_not_held",
+        "Nothing holds this person back. Reload them.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Another check, or another cause, than staff read: what they decided on isn't what there is now. */
+    data object PersonHoldChanged : RampError(
+        "ramp.person_hold_changed",
+        "What holds this person changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The person, or an account they were matched with, is barred; only lifting that block changes it. */
+    data object PersonBarred : RampError(
+        "ramp.person_barred",
+        "This person, or an account they were matched with, is blocked. Clearing never goes around a block.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** A blocklist, a sign of an attack, a screening hit, an age, or a match whose session or account isn't known. */
+    data object PersonNotClearable : RampError(
+        "ramp.person_not_clearable",
+        "One of the causes can't be cleared by staff.",
+        ErrorKind.CONFLICT,
+    )
+
     /** The same code as [KycUnavailable], worded for staff: nothing was changed. */
     data object VerificationUnreadable : RampError(
         "ramp.kyc_unavailable",

@@ -2,6 +2,7 @@ package com.circaso.ops.domain.models
 
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.OpsEngineSettings
+import com.circaso.ramp.api.OpsPersonHold
 import com.circaso.ramp.api.OpsPricingSettings
 import com.circaso.ramp.api.OpsRampOrderCursor
 import com.circaso.ramp.api.OpsRampPeriod
@@ -22,6 +23,12 @@ data class RampMerchantOrdersQuery(
  * on that check, not on one that came after), and why.
  */
 data class HeldVerificationDecision(val environment: String, val updatedAt: Instant, val reason: String)
+
+/**
+ * What holds a verified person back from a payment partner, as [Actor] sees it. [isOwn]: the person, or an account
+ * they were matched with, is the staff member's own. [objection] is the code they would be refused with, or null.
+ */
+data class PersonHoldView(val hold: OpsPersonHold, val isOwn: Boolean, val objection: String?)
 
 /** A change of a network and direction's engine settings: the document, the version it was read at, and why. */
 data class RampEngineSettingsUpdate(

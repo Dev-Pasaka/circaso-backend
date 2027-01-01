@@ -198,9 +198,56 @@ class KycDecision(
     val proofs: KycProofs? = null,
     /** Of an approved session, whether the person may be named to a payment partner; null: nobody can say, so no. */
     val sharing: KycSharing? = null,
+    /** Everything behind a [sharing] that isn't [KycSharing.CLEAR], for staff to look at. */
+    val causes: List<KycCause> = emptyList(),
 ) {
     override fun toString(): String = "KycDecision($status, ***)"
 }
+
+/**
+ * One thing that keeps an approved session's person from being named to a payment partner. It says nothing about them:
+ * a kind of ours, where it was seen, and for another session of theirs whose it was.
+ */
+class KycCause(
+    val kind: KycCauseKind,
+    val check: KycCheck,
+    /** The provider's code for it, which tells two causes of a kind apart. Null for a match, and for one we don't know. */
+    val code: String? = null,
+    val match: KycMatch? = null,
+    /** False when the provider may hold back whom it means: a list that is full, missing or one we can't read. */
+    val isWhole: Boolean = true,
+)
+
+/** What a [KycCause] is about. */
+enum class KycCauseKind {
+    /** Seen before on another account, which may be the person's own. */
+    DUPLICATE,
+
+    /** Approved before under another name, birthday or document. */
+    OTHER_IDENTITY,
+
+    /** On a list of barred documents, faces, devices or addresses, for certain or perhaps. */
+    BLOCKLIST,
+
+    /** An attack on the camera or the selfie the provider calls proven. */
+    ATTACK,
+
+    /** A forged document or a tampered device: strong, but not proof. */
+    ATTACK_SIGN,
+    AGE,
+
+    /** A possible sanctions or politically exposed person hit, or a screening that didn't simply pass. */
+    SCREENING,
+
+    /** Odd, and as often an honest mistake. */
+    SUSPICIOUS,
+
+    /** A risk nobody here has looked up yet. */
+    UNKNOWN,
+}
+
+/** Where in a session something was seen. */
+enum class KycCheck { DOCUMENT, SELFIE, FACE_MATCH, DEVICE, SCREENING }
 
 /** What an approved session says about telling a payment partner of its person. No name or date is read for it. */
 enum class KycSharing {

@@ -27,8 +27,11 @@ import java.util.concurrent.ConcurrentHashMap
  * not enough: the person has to be the only one we know behind their document and face, and their provider has to say
  * so now. Anything that can't be told is [PartnerKycStanding.CANT_SAY]. Nothing about the person leaves here.
  *
+ * Somebody seen elsewhere, or doubted, is held for staff, who can clear it ([PersonHolds]).
+ *
  * A no that isn't final ([PartnerKycStanding.UNDER_REVIEW], [PartnerKycStanding.CANT_SAY]) is remembered for a few
- * seconds on this server, and staff hear of each cause, and each other account behind it, once an hour for one person. A yes is never remembered.
+ * seconds on this server, and staff hear of each cause, and each other account behind it, once an hour for one person.
+ * A yes is never remembered.
  *
  * On the testnet our rows are enough: its checks are simulated, and no real partner works there.
  */
@@ -38,6 +41,7 @@ class PartnerKycStandings(
     private val providers: KycProviders,
     private val verifications: Verifications,
     private val personKeys: PersonKeys,
+    private val holds: PersonHolds,
     private val alerts: RampAlerts,
     private val clock: Clock,
 ) {
@@ -104,12 +108,30 @@ class PartnerKycStandings(
         if (decision.subject != row.subject.reference) return cantSay("about_somebody_else")
         if (decision.status != KycStatus.APPROVED) return takenBack(row, decision)
         return when (decision.sharing) {
-            KycSharing.CLEAR -> if (row.personKey == null) keyed(row, decision) else CLEAR
-            KycSharing.KNOWN_ELSEWHERE -> held("seen_elsewhere")
-            KycSharing.SUSPECT -> held("suspect")
+            KycSharing.CLEAR -> named(row, decision)
+            KycSharing.KNOWN_ELSEWHERE, KycSharing.SUSPECT -> unlessCleared(row, sessionId, decision)
             null -> cantSay("not_readable")
         }
     }
+
+    /** Held, unless an admin cleared these very causes and nobody behind them is barred. Then it is as if clear. */
+    private suspend fun unlessCleared(
+        row: Verification,
+        sessionId: String,
+        decision: KycDecision,
+    ): Said {
+        val hold = holds.of(row, sessionId, decision)
+        val problem = hold.problem
+        val bar = hold.bar
+        return when {
+            problem == null || !hold.isHeld -> named(row, decision)
+            hold.isCleared && bar != null -> held("person_barred", bar.account)
+            else -> held(problem.code)
+        }
+    }
+
+    private suspend fun named(row: Verification, decision: KycDecision): Said =
+        if (row.personKey == null) keyed(row, decision) else CLEAR
 
     /** Somebody verified before people had a key of their own: without it nobody can tell who else they are. */
     private suspend fun keyed(row: Verification, decision: KycDecision): Said =

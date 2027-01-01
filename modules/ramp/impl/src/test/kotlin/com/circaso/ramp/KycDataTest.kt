@@ -4,15 +4,22 @@ import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.infrastructure.testing.TestPostgres
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.KycCause
+import com.circaso.integrations.api.KycCauseKind
+import com.circaso.integrations.api.KycCheck
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycMatch
 import com.circaso.integrations.api.KycProofs
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.data.repositories.BlockRepositoryImpl
 import com.circaso.ramp.data.repositories.DatabaseTransactor
+import com.circaso.ramp.data.repositories.MerchantRepositoryImpl
+import com.circaso.ramp.data.repositories.PersonClearanceRepositoryImpl
+import com.circaso.ramp.data.repositories.RecoveryCheckRepositoryImpl
 import com.circaso.ramp.data.repositories.SettingsRepositoryImpl
 import com.circaso.ramp.data.repositories.VerificationRepositoryImpl
 import com.circaso.ramp.data.support.EnvelopeVault
@@ -25,6 +32,7 @@ import com.circaso.ramp.domain.models.IdentityClaimLost
 import com.circaso.ramp.domain.models.KycState
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.PersonClaim
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.SubjectKind
@@ -33,21 +41,27 @@ import com.circaso.ramp.domain.models.VerificationChange
 import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.models.VerifiedOutcome
+import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.support.HeldIdentities
+import com.circaso.ramp.domain.support.PersonHolds
 import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.RekeyIdentities
+import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.Uuid7
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.sql.SQLException
 import java.time.Instant
 import java.time.LocalDate
@@ -95,6 +109,7 @@ class KycDataTest {
             MemoryBus(),
             clock,
         )
+    private val unblocking = UnblockUser(rows, blocks, transactor)
     private val barring = BlockUser(rows, blocks, kycProviders, identities, transactor, alerts, clock)
     private val personKeys = PersonKeys(rows, blocks, identities, transactor, kycProviders)
 
@@ -1480,6 +1495,65 @@ class KycDataTest {
         }
 
     @Test
+    fun `an account the re-key barred is barred in its own right once staff bar it`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            val (first, second) = listOf(card, passport).map { verifiedBefore(it, settings) }
+            val person = listOfNotNull(identities.ofPerson(card))
+            barring(first, BlockReason.OPS, "why", "staff-1")
+            val offered = FakeKycProviders(mapOf("didit" to didit))
+            RekeyIdentities(rows, blocks, offered, identities, transactor, clock)(apply = true)
+            assertEquals(first, blocks.ofIdentity(listOfNotNull(identities.of(passport)))?.sourceUserId)
+
+            // Also while nobody can read who they are: the row knows it already.
+            didit.decisionFailure = IntegrationError.Unavailable("didit")
+            barring(second, BlockReason.OPS, "the same person", "staff-1")
+            didit.decisionFailure = null
+            unblocking(first)
+
+            assertFalse(blocks.hasUnknownPersons())
+            assertTrue(blocks.isBlocked(UserId.new(), person), "the person stays barred")
+            assertTrue(blocks.isBlocked(UserId.new(), listOfNotNull(identities.of(passport))))
+            unblocking(second)
+            val keys = person + listOfNotNull(identities.of(passport), identities.of(card))
+            assertFalse(blocks.isBlocked(UserId.new(), keys))
+        }
+
+    @Test
+    fun `a block lifted while the person is being read leaves no identity barred behind it`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val barred = verifiedBefore(card, settings)
+            val elsewhere = CoroutineScope(Dispatchers.IO)
+            var lifting: Deferred<*>? = null
+            // Lifted just after the person's transaction read the block, and before it writes.
+            val watched =
+                object : BlockRepository by blocks {
+                    override suspend fun ofUser(userId: UserId): Block? =
+                        blocks.ofUser(userId).also {
+                            if (lifting == null) {
+                                lifting = elsewhere.async { unblocking(userId) }
+                                withTimeoutOrNull(1_000) { lifting?.join() }
+                            }
+                        }
+                }
+
+            BlockUser(rows, watched, kycProviders, identities, transactor, alerts, clock)(
+                barred,
+                BlockReason.OPS,
+                "why",
+                "staff-1",
+            )
+            lifting?.await()
+
+            assertNull(blocks.ofUser(barred))
+            assertEquals(0, count("SELECT count(*) FROM ramp.blocks"))
+        }
+
+    @Test
     fun `while the provider can't name them a block knows a document only, and barring again settles it`() =
         runBlocking<Unit> {
             val settings = liveSettings()
@@ -1562,6 +1636,53 @@ class KycDataTest {
             assertEquals(VerificationReason.BLOCKED, refused.reason)
             assertFalse(blocks.hasUnknownPersons())
             assertEquals(barred, blocks.ofIdentity(listOfNotNull(identities.of(card)))?.sourceUserId)
+        }
+
+    @Test
+    fun `a clearing is kept for its approval, the newest counting, and refused to somebody just barred`() =
+        runBlocking<Unit> {
+            liveSettings()
+            val userId = UserId.new()
+            approvedAgain(Subject.user(userId), null, card)
+            val session = didit.sessionOf(Subject.user(userId))
+            val clearances = PersonClearanceRepositoryImpl(database)
+            val recoveries = RecoveryCheckRepositoryImpl(database)
+            val holds =
+                PersonHolds(
+                    rows,
+                    blocks,
+                    recoveries,
+                    MerchantRepositoryImpl(database),
+                    clearances,
+                    kycProviders,
+                    transactor,
+                    clock,
+                )
+            val match = KycMatch("user:${Uuid7.generate()}", "theirs", false)
+
+            fun say(vararg kinds: KycCauseKind) {
+                val causes = kinds.map { KycCause(it, KycCheck.SELFIE, match = match) }
+                val sharing = KycSharing.KNOWN_ELSEWHERE
+                didit.set(session, KycStatus.APPROVED, card, sharing = sharing, causes = causes)
+            }
+
+            suspend fun hold() = assertIs<Resource.Success<PersonHold>>(holds.read(userId)).data
+            say(KycCauseKind.DUPLICATE)
+            assertIs<Resource.Success<PersonHold>>(holds.clear(userId, hold().version, "staff-1"))
+            assertFalse(hold().isHeld)
+            say(KycCauseKind.DUPLICATE, KycCauseKind.OTHER_IDENTITY)
+            assertTrue(hold().isHeld)
+            clock.advance(5)
+            assertIs<Resource.Success<PersonHold>>(holds.clear(userId, hold().version, "staff-2"))
+            assertEquals("staff-2", hold().clearance?.clearedBy)
+            assertEquals(2, count("SELECT count(*) FROM ramp.person_clearances"))
+            assertNull(clearances.latest(userId, "another session"))
+
+            say(KycCauseKind.DUPLICATE, KycCauseKind.DUPLICATE)
+            val version = hold().version
+            didit.afterDecision = { runBlocking { barring(userId, BlockReason.OPS, "why", "staff-1") } }
+            assertIs<Resource.Error>(holds.clear(userId, version, "staff-1"))
+            assertEquals(2, count("SELECT count(*) FROM ramp.person_clearances"))
         }
 
     @Test

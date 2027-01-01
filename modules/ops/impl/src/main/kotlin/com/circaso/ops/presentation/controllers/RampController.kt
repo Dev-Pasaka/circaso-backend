@@ -13,6 +13,8 @@ import com.circaso.ops.presentation.dto.RampMerchantWithdrawalsResponse
 import com.circaso.ops.presentation.dto.RampMerchantsResponse
 import com.circaso.ops.presentation.dto.RampOrdersResponse
 import com.circaso.ops.presentation.dto.RampOverviewResponse
+import com.circaso.ops.presentation.dto.RampPersonHoldClearRequest
+import com.circaso.ops.presentation.dto.RampPersonHoldResponse
 import com.circaso.ops.presentation.dto.RampPreviewAccessRequest
 import com.circaso.ops.presentation.dto.RampPreviewAccessResponse
 import com.circaso.ops.presentation.dto.RampProviderFeesResponse
@@ -79,6 +81,8 @@ private const val VERIFICATION_HELD = "ramp.verification_held"
 private const val RESET_NEEDS_APPROVAL = "ramp.verification_reset_needs_approval"
 private const val VERIFICATION_NOT_HELD = "ramp.verification_not_held"
 private const val VERIFICATION_CHANGED = "ramp.verification_changed"
+private const val USER_NOT_FOUND = "ops.user_not_found"
+private const val PERSON_NOT_VERIFIED = "ramp.person_not_verified"
 private const val KYC_UNAVAILABLE = "ramp.kyc_unavailable"
 private const val RESET_LIMITS =
     "Refused while `canKeepOwner` is true (`ramp.verification_held`: keep the owner first) and while " +
@@ -329,8 +333,6 @@ private suspend fun ApplicationCall.merchantOrdersQuery(): Resource<RampMerchant
         }
     }
 
-private const val USER_NOT_FOUND = "ops.user_not_found"
-
 private const val IDENTITY =
     "A verification belongs to a provider environment (SANDBOX: simulated checks; LIVE: real people), and each " +
         "network's settings name the one it trusts. No document, name, picture or identity key is ever shown: " +
@@ -439,6 +441,62 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
                 "requires KYC until they are verified again. $RESET_LIMITS",
     )
     rampHeldIdentityWrites(ramp)
+    rampPersonHolds(ramp)
+}
+
+/**
+ * A verified person held back from a payment partner: why, and an admin's word that it is all right. Both are for who
+ * manages verifications, as the answer says which accounts may be one person's.
+ */
+private fun Route.rampPersonHolds(ramp: RampService) {
+    route("users/{userId}/person-hold") {
+        get {
+            val result = parseUserId(call.parameters["userId"]).flatMap { ramp.personHold(call.actor(), it) }
+            call.respondDefault(result.toDefaultResponse { it.toResponse() })
+        }.docs<NoBody, RampPersonHoldResponse>(
+            "OPS · Why a verified user is held back from a payment partner",
+            TAG_RAMP,
+            listOf(USER_NOT_FOUND, PERSON_NOT_VERIFIED, KYC_UNAVAILABLE, MALFORMED, FORBIDDEN),
+            notes =
+                "${roles("ADMIN")} Asks Didit now and changes nothing; audited. Kinds, times and our own account ids " +
+                    "only: never a name, a number, a photo or Didit's words. Compare the two checks in Didit's console.",
+        )
+
+        post("clear") {
+            val request = call.receive<RampPersonHoldClearRequest>()
+            val result =
+                parseUserId(call.parameters["userId"]).flatMap {
+                    ramp.clearPersonHold(call.actor(), it, request.version, request.reason)
+                }
+            call.respondDefault(result.toDefaultResponse { it.toResponse() })
+        }.docs<RampPersonHoldClearRequest, RampPersonHoldResponse>(
+            "OPS · Clear what holds a verified user back from a payment partner",
+            TAG_RAMP,
+            listOf(
+                REASON,
+                USER_NOT_FOUND,
+                PERSON_NOT_VERIFIED,
+                "ramp.person_not_held",
+                "ramp.person_hold_changed",
+                "ramp.person_barred",
+                "ramp.person_not_clearable",
+                "ops.own_account",
+                "ops.admins_changed_recently",
+                KYC_UNAVAILABLE,
+                MALFORMED,
+                FORBIDDEN,
+            ),
+            notes =
+                "${roles(
+                    "ADMIN",
+                )} Audited with the reason. For this approval and the causes in `version` only: a new " +
+                    "check, another cause or another match holds them again. It lets the partner be asked, and " +
+                    "changes no verification, badge or block. Never for a blocklist, a sign of an attack, a " +
+                    "screening hit, an age, an unknown risk or a match whose session or account isn't known. " +
+                    "One admin is enough; not on your " +
+                    "own account unless you are the only admin. The app follows within 30 seconds.",
+        )
+    }
 }
 
 /** Settling a verification held from its owner: who was approved on it may be somebody else. */

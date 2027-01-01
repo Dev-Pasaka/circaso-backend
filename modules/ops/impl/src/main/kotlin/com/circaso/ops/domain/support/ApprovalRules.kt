@@ -44,6 +44,20 @@ class ApprovalRules(private val roster: StaffRoster, private val settings: OpsSe
         }
     }
 
+    /**
+     * Why [actor] may not decide alone on what is their own, or null while there is no other active ADMIN, however
+     * new: one ADMIN is enough for it, so any colleague can. Nor right after a colleague was removed or demoted.
+     */
+    suspend fun objectionToOwnCase(actor: Actor): DomainError? {
+        val everyone = roster.all(MAX_STAFF)
+        val rest = everyone.filter { it.id != actor.staffId && it.email != actor.email }
+        return when {
+            rest.any { it.active && it.role == StaffRole.ADMIN } -> OpsError.OwnAccount
+            others(everyone, actor, clock.instant()) == Others.NOBODY -> null
+            else -> OpsError.AdminsChangedRecently
+        }
+    }
+
     /** Until when a request made at [now] can be confirmed. */
     fun expiry(
         approvalFor: Duration,

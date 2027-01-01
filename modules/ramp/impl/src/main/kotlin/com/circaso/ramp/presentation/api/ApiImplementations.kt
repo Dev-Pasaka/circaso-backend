@@ -7,9 +7,13 @@ import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycNotifications
 import com.circaso.integrations.api.ProviderFees
 import com.circaso.ramp.api.MerchantId
+import com.circaso.ramp.api.OpsHoldCause
 import com.circaso.ramp.api.OpsMerchant
 import com.circaso.ramp.api.OpsMerchantWallet
+import com.circaso.ramp.api.OpsOtherAccount
 import com.circaso.ramp.api.OpsPayoutFeeBand
+import com.circaso.ramp.api.OpsPersonClearance
+import com.circaso.ramp.api.OpsPersonHold
 import com.circaso.ramp.api.OpsProviderFeeTable
 import com.circaso.ramp.api.OpsProviderFeeTableBand
 import com.circaso.ramp.api.OpsProviderFeeTables
@@ -51,6 +55,7 @@ import com.circaso.ramp.api.RampResolutions
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.Direction
+import com.circaso.ramp.domain.models.HeldCause
 import com.circaso.ramp.domain.models.MerchantFigures
 import com.circaso.ramp.domain.models.MerchantRecord
 import com.circaso.ramp.domain.models.MerchantSummary
@@ -59,6 +64,7 @@ import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.PayoutFee
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.ProviderWalletView
 import com.circaso.ramp.domain.models.RampFeeBand
 import com.circaso.ramp.domain.models.RampOverview
@@ -356,6 +362,15 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
         updatedAt: Instant,
     ): Resource<OpsRampVerification> = keepOwner(Subject.merchant(merchantId), environment, updatedAt)
 
+    override suspend fun personHold(userId: UserId): Resource<OpsPersonHold> =
+        admin.personHold(userId).map { it.toOps() }
+
+    override suspend fun clearPersonHold(
+        userId: UserId,
+        version: String,
+        by: UUID,
+    ): Resource<OpsPersonHold> = admin.clearPerson(userId, version, by.toString()).map { it.toOps() }
+
     override suspend fun resetVerifiedUser(
         userId: UserId,
         environment: String,
@@ -426,6 +441,39 @@ internal fun Verification.toOps() =
         canKeepOwner = isHeldFromOwner,
         resetNeedsApproval = isResetByTwo && !isHeldFromOwner,
         finishedChecks = finishedChecks,
+    )
+
+/** A hold for staff: kinds, places and our own ids, never the provider's words, its session or a key. */
+private fun PersonHold.toOps() =
+    OpsPersonHold(
+        userId = userId,
+        isHeld = isHeld,
+        problem = problem?.code,
+        version = version,
+        approvedAt = approvedAt,
+        readAt = readAt,
+        causes = causes.map { it.toOps() },
+        obstacle = obstacle?.code,
+        clearance = clearance?.let { OpsPersonClearance(it.clearedBy, it.clearedAt) },
+    )
+
+private fun HeldCause.toOps() =
+    OpsHoldCause(
+        kind = cause.kind.name,
+        check = cause.check.name,
+        isClearable = isClearable,
+        isHidden = !cause.isWhole,
+        other =
+            other?.let {
+                OpsOtherAccount(
+                    type = it.subject.kind.name,
+                    id = it.subject.id,
+                    isRecovery = it.isRecovery,
+                    verifiedAt = it.verifiedAt,
+                    isBlocked = it.isBarred,
+                    isSuspended = it.isSuspended,
+                )
+            },
     )
 
 /** A user's block for staff; an identity's own row is never listed. */

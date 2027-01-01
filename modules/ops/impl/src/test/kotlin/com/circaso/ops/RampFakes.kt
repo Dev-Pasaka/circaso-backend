@@ -3,6 +3,8 @@ package com.circaso.ops
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.OpsMerchant
 import com.circaso.ramp.api.OpsMerchantWallet
+import com.circaso.ramp.api.OpsPersonClearance
+import com.circaso.ramp.api.OpsPersonHold
 import com.circaso.ramp.api.OpsProviderFeeTables
 import com.circaso.ramp.api.OpsRampBlock
 import com.circaso.ramp.api.OpsRampBlockCursor
@@ -37,6 +39,7 @@ import com.circaso.shared.ErrorKind
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import com.circaso.shared.flatMap
 import com.circaso.shared.map
 import java.math.BigDecimal
 import java.time.Instant
@@ -241,6 +244,35 @@ class FakeRampAdmin : RampAdmin {
             is Resource.Success -> Resource.success(merchantVerifications.remove(merchantId) != null)
         }
     }
+
+    /** What holds each user back, and who cleared it. */
+    val holds = ConcurrentHashMap<UserId, OpsPersonHold>()
+    val cleared = CopyOnWriteArrayList<Pair<UserId, UUID>>()
+
+    private fun heldNow(userId: UserId): Resource<OpsPersonHold> =
+        holds[userId]?.let { Resource.success(it) }
+            ?: Resource.Error(RampRefusal("ramp.person_not_verified", ErrorKind.CONFLICT))
+
+    override suspend fun personHold(userId: UserId): Resource<OpsPersonHold> = heldNow(userId)
+
+    override suspend fun clearPersonHold(
+        userId: UserId,
+        version: String,
+        by: UUID,
+    ): Resource<OpsPersonHold> =
+        heldNow(userId).flatMap { hold ->
+            val refusal = hold.obstacle
+            if (refusal != null) return@flatMap Resource.Error(RampRefusal(refusal, ErrorKind.CONFLICT))
+            cleared += userId to by
+            val now =
+                hold.copy(
+                    isHeld = false,
+                    obstacle = "ramp.person_not_held",
+                    clearance = OpsPersonClearance(by.toString(), AT),
+                )
+            holds[userId] = now
+            Resource.success(now)
+        }
 
     /** Whose owner was kept: who, the environment, and the `updatedAt` staff read. */
     val kept = CopyOnWriteArrayList<Triple<String, String, Instant>>()

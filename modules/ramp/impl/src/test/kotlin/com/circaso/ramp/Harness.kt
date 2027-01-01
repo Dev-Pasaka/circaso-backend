@@ -64,6 +64,7 @@ import com.circaso.ramp.domain.support.OrderFlow
 import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
+import com.circaso.ramp.domain.support.PersonHolds
 import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
@@ -521,7 +522,7 @@ class Harness {
     val userVerifications = GetUserVerifications(verificationRows, blocks)
     val listBlocks = ListBlocks(blocks)
     val blockUser = BlockUser(verificationRows, blocks, kycProviders, identities, transactor, alerts, clock)
-    val unblockUser = UnblockUser(blocks)
+    val unblockUser = UnblockUser(verificationRows, blocks, transactor)
     val resetVerification = ResetVerification(verifications)
     val resetVerified = ResetVerifiedAccount(merchants, verifications)
     val checkVerifiedReset = CheckVerifiedReset(merchants, verifications)
@@ -693,6 +694,9 @@ class Harness {
         DecideMerchant(merchants, merchantWallets, credentials, presence, book, verificationRows, clock)
     val getSettings = GetSettings(settingsRows, book)
 
+    val clearances = MemoryPersonClearances()
+    val personHolds =
+        PersonHolds(verificationRows, blocks, recoveryRows, merchants, clearances, kycProviders, transactor, clock)
     private val personKeys = PersonKeys(verificationRows, blocks, identities, transactor, kycProviders)
 
     /** What payments answers on R11; null is a process without it. */
@@ -704,6 +708,7 @@ class Harness {
             kycProviders,
             verifications,
             personKeys,
+            personHolds,
             alerts,
             clock,
         ).let { standings ->

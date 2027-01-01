@@ -30,6 +30,7 @@ import com.circaso.ops.domain.support.ApprovedActions
 import com.circaso.ops.domain.support.AuditTrail
 import com.circaso.ops.domain.support.EmailTemplateBook
 import com.circaso.ops.domain.support.OpsSettings
+import com.circaso.ops.domain.support.OwnAccounts
 import com.circaso.ops.domain.support.StaffRoster
 import com.circaso.ops.domain.support.TicketViews
 import com.circaso.ops.domain.support.TransferParties
@@ -45,6 +46,7 @@ import com.circaso.ops.domain.usecases.ChangeTicketStatus
 import com.circaso.ops.domain.usecases.CheckPaymentOrder
 import com.circaso.ops.domain.usecases.CheckPaymentPartner
 import com.circaso.ops.domain.usecases.CheckTopUpOrder
+import com.circaso.ops.domain.usecases.ClearRampPersonHold
 import com.circaso.ops.domain.usecases.ConfirmApproval
 import com.circaso.ops.domain.usecases.CountPendingSignUps
 import com.circaso.ops.domain.usecases.CreateFeeRule
@@ -75,6 +77,7 @@ import com.circaso.ops.domain.usecases.GetRampMerchantSummary
 import com.circaso.ops.domain.usecases.GetRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.GetRampMerchants
 import com.circaso.ops.domain.usecases.GetRampOverview
+import com.circaso.ops.domain.usecases.GetRampPersonHold
 import com.circaso.ops.domain.usecases.GetRampPreviewAccess
 import com.circaso.ops.domain.usecases.GetRampPricing
 import com.circaso.ops.domain.usecases.GetRampProviderFees
@@ -405,6 +408,9 @@ fun opsModule(config: Config): Module =
         single { ResetRampMerchantVerification(get(), get()) }
         single { KeepRampUserOwner(get(), get()) }
         single { KeepRampMerchantOwner(get(), get()) }
+        single { OwnAccounts(get(), get()) }
+        single { GetRampPersonHold(get(), get(), get(), get(), get()) }
+        single { ClearRampPersonHold(get(), get(), get(), get(), get()) }
         single { ResolveRampOrder(get(), get()) }
         single { GetRampProviderFees(get()) }
         single {
@@ -427,6 +433,8 @@ fun opsModule(config: Config): Module =
                 resetRampMerchantVerification = get(),
                 keepRampUserOwner = get(),
                 keepRampMerchantOwner = get(),
+                getRampPersonHold = get(),
+                clearRampPersonHold = get(),
                 resolveRampOrder = get(),
                 getRampMerchantWithdrawals = get(),
                 getRampProviderFees = get(),
