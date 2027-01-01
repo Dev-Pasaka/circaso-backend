@@ -1,6 +1,7 @@
 package com.circaso.payments.data.repositories
 
 import com.circaso.infrastructure.api.Database
+import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.payments.api.PaymentOrderId
@@ -19,6 +20,7 @@ import com.circaso.payments.domain.models.TopUpEvent
 import com.circaso.payments.domain.models.TopUpReason
 import com.circaso.payments.domain.models.TopUpState
 import com.circaso.payments.domain.models.WalletDeposit
+import com.circaso.payments.domain.repositories.DepositTaken
 import com.circaso.payments.domain.repositories.TopUpRepository
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
@@ -81,8 +83,13 @@ class TopUpRepositoryImpl(private val database: Database) : TopUpRepository {
         }
 
     override suspend fun save(order: TopUp, nextCheckAt: Instant?) {
-        database.tx("top-ups.save") {
-            OrdersTable.update({ OrdersTable.orderId eq order.orderId.value }) { changing(it, order, nextCheckAt) }
+        try {
+            database.tx("top-ups.save") {
+                OrdersTable.update({ OrdersTable.orderId eq order.orderId.value }) { changing(it, order, nextCheckAt) }
+            }
+        } catch (e: DatabaseException) {
+            val isTaken = e.isUniqueViolation && e.constraint == OrdersTable.WALLET_DEPOSIT_KEY
+            throw if (isTaken) DepositTaken(order.orderId) else e
         }
     }
 

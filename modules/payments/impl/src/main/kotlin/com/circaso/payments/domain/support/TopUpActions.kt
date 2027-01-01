@@ -13,8 +13,8 @@ import java.time.Instant
 
 /**
  * What the person may do about a top-up now. Another prompt is another request for the same money, so one is offered
- * only when the partner's own word and our record of what was sent both allow it, and never the last one: a request
- * past the partner's cap ends the order.
+ * only when the partner's own word and our record of what was sent both allow it. A request past the partner's cap ends
+ * the order, so the last one is never a repeat of ours. Our first may be it: otherwise nobody could pay such an order.
  */
 class TopUpActions private constructor(
     val sendPrompt: Boolean,
@@ -26,6 +26,8 @@ class TopUpActions private constructor(
     val mpesaCode: Boolean,
     /** Which prompt the next one would be. */
     val attempt: Int,
+    /** It waits for a payment nobody can have been asked for, and nobody can be: for staff. */
+    val isUnpayable: Boolean,
 ) {
     companion object {
         private val TIMEOUT: Duration = Duration.ofSeconds(60)
@@ -46,11 +48,12 @@ class TopUpActions private constructor(
             val seen = order.prompt
             val attempt = (seen?.attempts ?: 0) + 1
             val hasGone = order.promptedAt != null || seen?.wentOut(now) == true
-            val isFree =
-                isWaiting && !isCancelled && now.isBefore(order.expiresAt) && seen != null &&
-                    prompts.all { it.outcome.isSettled && it.key.attempt < attempt }
+            val isPayable = isWaiting && !isCancelled && now.isBefore(order.expiresAt)
+            val isFree = isPayable && seen != null && prompts.all { it.outcome.isSettled && it.key.attempt < attempt }
             val isFirst = isFree && !hasGone && prompts.isEmpty() && mayBeFirst(seen)
-            val againAt = seen?.nextAt?.takeIf { isFree && hasGone && hasOneToSpare(seen) }
+            // While none of ours may have gone, one is enough; after it, the last one is kept back.
+            val needed = if (prompts.isEmpty()) 1 else 2
+            val againAt = seen?.nextAt?.takeIf { isFree && hasGone && hasLeft(seen, needed) }
             val confirmAt = confirmAt(order, prompts).takeIf { isWaiting && !isConfirmed }
             return TopUpActions(
                 sendPrompt = isFirst && seen.isOpen,
@@ -61,14 +64,16 @@ class TopUpActions private constructor(
                 cancel = isWaiting && !isCancelled,
                 mpesaCode = takesCode(order, calls),
                 attempt = attempt,
+                isUnpayable =
+                    isPayable && !hasGone && !(isFirst && seen.isOpen) && prompts.all { it.outcome.isSettled },
             )
         }
 
-        private fun mayBeFirst(seen: PromptSeen?): Boolean = seen?.most == null || seen.most - (seen.attempts ?: 0) > 1
+        private fun mayBeFirst(seen: PromptSeen?): Boolean = seen?.most == null || seen.most - (seen.attempts ?: 0) >= 1
 
         /** Without the partner's own count there is no telling whether the next would be the last. */
-        private fun hasOneToSpare(seen: PromptSeen): Boolean =
-            seen.attempts != null && seen.most != null && seen.most - seen.attempts > 1
+        private fun hasLeft(seen: PromptSeen, needed: Int): Boolean =
+            seen.attempts != null && seen.most != null && seen.most - seen.attempts >= needed
 
         /** When the last prompt that went out, or may have, has run its time; null when none can have. */
         private fun confirmAt(order: TopUp, prompts: List<PartnerCall>): Instant? {

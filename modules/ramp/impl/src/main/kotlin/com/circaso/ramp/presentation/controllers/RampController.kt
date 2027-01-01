@@ -213,7 +213,6 @@ fun Route.rampController(ramp: RampService) {
                     "ramp.custody_unavailable",
                     PHONE_UNSUPPORTED,
                     PARTNER_UNAVAILABLE,
-                    "ramp.price_changed",
                     *PARTNER_KYC,
                     MALFORMED,
                 ),

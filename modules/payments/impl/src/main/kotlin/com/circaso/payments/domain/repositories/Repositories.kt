@@ -201,6 +201,9 @@ interface TopUpPriceRepository {
     suspend fun find(quoteId: UUID): TopUpPrice?
 }
 
+/** The incoming payment of a top-up is another top-up's already. To be caught outside the transaction it ended. */
+class DepositTaken(orderId: PaymentOrderId) : RuntimeException("The payment of top-up $orderId is another one's")
+
 /** The top-ups of `payments.orders` and `payments.order_events`. */
 interface TopUpRepository {
     /** False when the quote has made an order already or the person has one open, a cash-out included. */
@@ -211,7 +214,10 @@ interface TopUpRepository {
     /** The row, locked until the open transaction ends. */
     suspend fun lock(orderId: PaymentOrderId): TopUp?
 
-    /** Writes everything that can change of an order. Only for the row [lock] gave. */
+    /**
+     * Writes everything that can change of an order. Only for the row [lock] gave. Throws [DepositTaken], which undoes
+     * the open transaction, when its payment settled another order already.
+     */
     suspend fun save(order: TopUp, nextCheckAt: Instant?)
 
     suspend fun byQuote(quoteId: UUID): TopUp?

@@ -81,6 +81,9 @@ object QuotesTable : Table("payments.quotes") {
 
 /** One cash-out or top-up, told apart by its direction; the rules that must hold whatever the code does are its constraints. */
 object OrdersTable : Table("payments.orders") {
+    /** One incoming payment settles one top-up. */
+    const val WALLET_DEPOSIT_KEY = "orders_wallet_deposit_key"
+
     val orderId = javaUUID("order_id")
     val quoteId = javaUUID("quote_id")
     val userId = javaUUID("user_id")

@@ -83,6 +83,9 @@ class TopUpGate(
             false
         }
 
+    /** False while nothing here can say whether the partner takes a person: then no price can be given. */
+    val canAskIdentity: Boolean get() = kyc() != null
+
     suspend fun payerOf(userId: UserId): Resource<TopUpPayer> {
         val phone = phones.of(userId)?.value ?: return Resource.error(PaymentsError.PhoneUnsupported)
         val operator = SafaricomNumbers.operatorOf(phone) ?: return Resource.error(PaymentsError.PhoneUnsupported)

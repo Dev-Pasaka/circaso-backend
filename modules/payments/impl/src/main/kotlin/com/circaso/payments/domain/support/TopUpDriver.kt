@@ -12,13 +12,13 @@ import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.MoveSource
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PartnerCallKey
-import com.circaso.payments.domain.models.PromptSeen
 import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.models.TopUpReason
 import com.circaso.payments.domain.models.TopUpState
 import com.circaso.payments.domain.models.WalletDeposit
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.ports.TopUpAlert
+import com.circaso.payments.domain.repositories.DepositTaken
 import com.circaso.shared.Asset
 import com.circaso.shared.Resource
 import com.circaso.wallet.api.Wallets
@@ -140,7 +140,6 @@ class TopUpDriver(
                 val known =
                     current.copy(
                         partnerOrderId = answer.partnerOrderId,
-                        prompt = answer.prompt?.let(PromptSeen::of),
                         expiresAt = answer.expiresAt?.truncatedTo(ChronoUnit.MICROS) ?: current.expiresAt,
                     )
                 val judged =
@@ -149,6 +148,7 @@ class TopUpDriver(
                         problem != null -> known.to(TopUpState.FAILED, problem.reason)
                         else -> known.to(TopUpState.AWAITING_PAYMENT)
                     }
+                // It adds the prompts too: a partner may have sent one as it made the order, and that one is news.
                 TopUpWord.applied(judged, answer, now) ?: judged
             } ?: order
         return letGo(after)
@@ -307,22 +307,25 @@ class TopUpDriver(
         val came = order.payoutTxHash?.let { wallets.incoming(order.userId, order.blockchain, it) }.orEmpty()
         val exact = came.filter { it.amount.asset == Asset.USDC.symbol && it.amount.amountMinor == order.receiveMinor }
         if (exact.size == 1) {
-            val deposit = WalletDeposit(exact.single().id, exact.single().at.truncatedTo(ChronoUnit.MICROS))
-            return flow.move(order.orderId, MoveSource.WALLET) { current ->
-                current
-                    .takeIf {
-                        it.deposit == null &&
-                            mayBeMatched(
-                                it,
-                            )
-                    }?.to(TopUpState.COMPLETED)
-                    ?.copy(deposit = deposit)
-            } ?: order
+            return settledBy(WalletDeposit(exact.single().id, exact.single().at.truncatedTo(ChronoUnit.MICROS)), order)
         }
         if (came.isNotEmpty()) return toReview(order, TopUpReason.PARTNER_MISMATCH)
         val isLate = order.state == TopUpState.COMPLETED && isPast(order.stateSince, TopUpSchedule.USDC_SEEN_WITHIN)
         return if (isLate) toReview(order, TopUpReason.USDC_NOT_SEEN) else order
     }
+
+    /** One payment settles one order: a partner that names it for a second one hasn't paid that one. */
+    private suspend fun settledBy(deposit: WalletDeposit, order: TopUp): TopUp =
+        try {
+            flow.move(order.orderId, MoveSource.WALLET) { current ->
+                current
+                    .takeIf { it.deposit == null && mayBeMatched(it) }
+                    ?.to(TopUpState.COMPLETED)
+                    ?.copy(deposit = deposit)
+            } ?: order
+        } catch (_: DepositTaken) {
+            toReview(order, TopUpReason.PARTNER_MISMATCH)
+        }
 
     private val TopUp.receiveMinor: String get() = receive.amountMinor.toString()
 

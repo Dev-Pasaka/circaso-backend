@@ -172,6 +172,67 @@ class TopUpFlowTest {
             assertEquals(1, h.partner.posted("prompt"))
         }
 
+    /** How many prompts we send for an order whose partner takes [most] and had [used] of them sent by itself. */
+    private suspend fun promptsSent(most: Int, used: Int): Int {
+        h.reset()
+        h.partner.posts.clear()
+        h.partner.prompting = {
+            val one = h.found().prompt?.attempts ?: 0
+            check(one < most) { "the partner ends the order" }
+            val next = h.clock.now.plus(TopUpHarness.AGAIN_AFTER)
+            h.says { it.copy(prompt = promptOf(one + 1, most, nextAt = next)) }
+            PartnerReply.Accepted(h.found())
+        }
+        val order = h.opened()
+        val next =
+            h.clock.now
+                .plus(TopUpHarness.AGAIN_AFTER)
+                .takeIf { used > 0 }
+        h.says { it.copy(prompt = promptOf(used, most, nextAt = next)) }
+        h.sweep()
+        if (used > 0) assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), "the partner's time first")
+        repeat(4) {
+            prompt(order)
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+        }
+        h.sweep()
+        assertTrue(h.view(order).actions.confirm, "$most and $used: it can be paid")
+        return h.partner.posted("prompt")
+    }
+
+    @Test
+    fun `one prompt of ours may be the partner's last, and a repeat never is`() =
+        runBlocking<Unit> {
+            val sent = (1..3).associateWith { most -> promptsSent(most, used = 0) to promptsSent(most, used = 1) }
+
+            assertEquals(mapOf(1 to (1 to 0), 2 to (1 to 1), 3 to (2 to 1)), sent)
+            assertFalse(h.alerts.lines.any { "NO_PROMPT" in it }, "${h.alerts.lines}")
+        }
+
+    @Test
+    fun `staff hear once of an order nobody can be asked to pay`() =
+        runBlocking<Unit> {
+            h.opened()
+            h.says { it.copy(prompt = promptOf(isAvailable = false)) }
+            repeat(3) { h.later(minute) }
+            assertEquals(listOf("top-up NO_PROMPT"), h.alerts.lines.filter { it.startsWith("top-up") })
+        }
+
+    @Test
+    fun `a lost prompt is no such order until it is known that it never went`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.partner.prompting = { PartnerReply.Unknown }
+            prompt(order)
+            h.later(minute)
+            assertFalse(h.alerts.lines.any { "NO_PROMPT" in it })
+            repeat(20) {
+                h.says { it }
+                h.later(minute)
+            }
+            assertEquals(1, h.alerts.lines.count { it == "top-up NO_PROMPT" })
+        }
+
     // ---- "I've paid" -------------------------------------------------------------------------------------------------------
 
     @Test
@@ -432,6 +493,27 @@ class TopUpFlowTest {
             assertEquals(TopUpReason.PARTNER_MISMATCH, h.row(order).failureReason)
             repeat(3) { h.later(minute) }
             assertEquals(TopUpState.REVIEW, h.row(order).state)
+        }
+
+    @Test
+    fun `one payment named for two orders finishes the first, and the other goes to a person`() =
+        runBlocking<Unit> {
+            h.lands(HASH)
+            val first = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            h.later(Duration.ofSeconds(10))
+            assertTrue(h.row(first).isOver)
+
+            val second = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            repeat(3) { h.later(minute) }
+
+            val row = h.row(second)
+            assertEquals(TopUpState.REVIEW to TopUpReason.PARTNER_MISMATCH, row.state to row.failureReason)
+            assertNull(row.deposit)
+            assertTrue(h.row(first).isOver, "the first keeps its payment")
+            assertEquals(1, h.alerts.lines.count { it == "top-up NEEDS_REVIEW partner_mismatch" })
+            assertFalse(h.alerts.lines.any { it.startsWith("stuck") }, "${h.alerts.lines}")
         }
 
     @Test

@@ -63,15 +63,17 @@ class SweepTopUps(
         sayIf(after.missing?.hasLasted(MISSING_AFTER) == true, TopUpAlert.MISSING_AT_PARTNER, after)
         val isQuiet = after.state == TopUpState.AWAITING_PAYMENT && isPast(after.expiresAt, QUIET_AFTER)
         sayIf(isQuiet, TopUpAlert.QUIET, after)
-        remindIfDue(after)
+        val actions = TopUpActions.of(after, calls.of(after.orderId), clock.instant())
+        sayIf(actions.isUnpayable, TopUpAlert.NO_PROMPT, after)
+        remindIfDue(after, actions)
     }
 
     /** Only the person can say that they paid, so they are asked once, before the time to say it runs out. */
-    private suspend fun remindIfDue(order: TopUp) {
+    private suspend fun remindIfDue(order: TopUp, actions: TopUpActions) {
         val now = clock.instant()
         val isNearEnd = now.isBefore(order.expiresAt) && !now.isBefore(order.expiresAt.minus(REMIND_BEFORE))
         if (order.state != TopUpState.AWAITING_PAYMENT || order.remindedAt != null || !isNearEnd) return
-        if (TopUpActions.of(order, calls.of(order.orderId), now).confirm) flow.remind(order.orderId)
+        if (actions.confirm) flow.remind(order.orderId)
     }
 
     private fun isPast(since: Instant, time: Duration): Boolean = !clock.instant().isBefore(since.plus(time))

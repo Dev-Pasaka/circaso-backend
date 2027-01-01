@@ -56,7 +56,7 @@ class GetTopUpOffer(
         // With no order left to allow, nothing can be taken, whatever the partner says.
         val limits = if (settings.onRampOrdersAllowed > 0) live.on(network) else null
         val isReady =
-            limits != null && gate.enter(userId, network) is Resource.Success &&
+            limits != null && gate.canAskIdentity && gate.enter(userId, network) is Resource.Success &&
                 gate.payerOf(userId) is Resource.Success && wallets.depositAddress(userId, chain) != null
         return TopUpOffer(views.nameOf(partner), listOf(chain), limits?.let(views::of), canBuy = isReady)
     }

@@ -16,6 +16,7 @@ import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PartnerCallKey
+import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.models.TopUpCharge
 import com.circaso.payments.domain.models.TopUpReason
 import com.circaso.payments.domain.models.TopUpState
@@ -77,6 +78,7 @@ class TopUpStartTest {
 
             h.boundKyc = null
             assertEquals(PaymentsError.Unavailable, errorOf(h.price(h.ask())), "nobody to ask about identity")
+            assertEquals(false, h.offer(h.person, TopUpHarness.NETWORK)?.canBuy, "so the app doesn't offer it")
             h.boundKyc = h.kyc
             h.kyc.deciding = { error("down") }
             assertEquals(PaymentsError.PartnerUnavailable, errorOf(h.price(h.ask())))
@@ -342,6 +344,51 @@ class TopUpStartTest {
             assertTrue(h.view(h.only()).actions.sendPrompt)
             assertEquals(1, h.partner.posted("create"))
             assertEquals(CallOutcome.ACCEPTED, h.callRows.find(h.only().orderId, CallKind.CREATE_TOP_UP)?.outcome)
+        }
+
+    /** A partner that has the M-Pesa request sent by itself, as it makes the order. */
+    private fun promptsAtOnce() {
+        h.partner.creating = { asked ->
+            val made = h.made(asked.reference).copy(prompt = promptOf(1, nextAt = h.clock.now.plusSeconds(90)))
+            h.partner.found = Resource.success(made.copy(isQuoteHonoured = null))
+            PartnerReply.Accepted(made)
+        }
+    }
+
+    /** The person can say they paid, once and after the prompt's time, and is reminded; we asked for no prompt. */
+    private suspend fun assertPayable(order: TopUp) {
+        val actions = h.view(order).actions
+        assertEquals(h.clock.now.plusSeconds(60), actions.confirmAt)
+        assertFalse(actions.sendPrompt || actions.sendAgain || actions.confirm)
+
+        h.later(Duration.ofMinutes(28))
+        h.later(Duration.ofSeconds(30))
+        assertEquals(listOf(order.orderId.value), h.reminded.map { it.orderId })
+        repeat(2) { assertNotNull(h.confirm(h.person, order.orderId.value).getOrNull()) }
+        assertEquals(TopUpState.CHECKING, h.row(order).state)
+        assertEquals(listOf("create", "confirm"), h.partner.posts.toList())
+    }
+
+    @Test
+    fun `a prompt the partner sent as it made the order can be paid, said and reminded of`() =
+        runBlocking<Unit> {
+            promptsAtOnce()
+            assertPayable(h.opened())
+        }
+
+    @Test
+    fun `so can one of an order whose answer was lost and that is found again`() =
+        runBlocking<Unit> {
+            promptsAtOnce()
+            val sound = h.partner.creating
+            h.partner.creating = { asked ->
+                sound(asked)
+                PartnerReply.Unknown
+            }
+            h.start(h.startOf(h.quoted().quoteId))
+            h.later(Duration.ofSeconds(10))
+            assertEquals(TopUpState.AWAITING_PAYMENT, h.only().state)
+            assertPayable(h.only())
         }
 
     @Test

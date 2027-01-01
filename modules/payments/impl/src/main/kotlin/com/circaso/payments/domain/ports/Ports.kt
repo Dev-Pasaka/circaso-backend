@@ -85,6 +85,9 @@ enum class TopUpAlert {
 
     /** Long past its deadline, and the partner still waits. */
     QUIET,
+
+    /** It waits for the payment, no prompt is known to have gone out, and none can be sent: nobody can pay it. */
+    NO_PROMPT,
 }
 
 /** Tells the people on call that something needs a person. Ids and codes only: never an amount, a person or a key. */

@@ -68,7 +68,7 @@ When only the amount stands in the way, the answer is `payments.limit_exceeded` 
 
 `PartnerReads` keeps routes and limits for 60 seconds in memory. A failed read isn't kept, and an old answer never replaces it.
 
-A price that asks the person for a **one-time code** (Fonbnk's "End-user OTP", which it can turn off for us) is no price: the app has no step for it. The person reads `payments.partner_unavailable`, and staff are alerted with the partner and the network (`PartnerRefusal.ONE_TIME_CODE`). The staff partner check can't show it, as it never asks for a price.
+A price that asks the person for a **one-time code** (Fonbnk's "End-user OTP", which it can turn off for us) is no price: the app has no step for it. The person reads `payments.partner_unavailable`, and staff are alerted with the partner and the network (`PartnerRefusal.ONE_TIME_CODE`). The staff partner check asks for no price, so it only says what the partner lists for a top-up (`topUps.oneTimeCode`): `NOT_LISTED`; `POSSIBLE` (beside the plain prompt, and only a price tells which it is); `REQUIRED` (nothing else is listed); `UNKNOWN`.
 
 A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used, no later partner is tried, and staff are alerted. The answer is `payments.partner_unavailable`, or `payments.limit_exceeded` when an earlier partner failed only on the amount.
 
@@ -206,7 +206,7 @@ The person pays shillings from their own M-Pesa to the partner, and the partner 
 
 ### Who
 
-`TopUpGate.enter` refuses, in this order: switch (`onRampState`), no partner that does top-ups, account not active, barred, our own identity check. Then the number, the wallet and `onRampOrdersAllowed`. **Every question nobody can answer is a no.**
+`TopUpGate.enter` refuses, in this order: switch (`onRampState`), no partner that does top-ups, account not active, barred, our own identity check. Then the number, the wallet and `onRampOrdersAllowed`. **Every question nobody can answer is a no.** While no `PartnerKyc` is bound, R1 already says `canBuy` false.
 
 - **The payer is the account's verified number** (`VerifiedPhones`), with a Safaricom prefix. The app can't send another: R3's `phone` is ignored.
 - **The wallet address is ours**, read from the wallet module both for the order and to check the partner's answer.
@@ -233,7 +233,7 @@ As for a cash-out: a minute at most, both sides inside the live limits, whole sh
 
 1. One transaction: the allowance, the used-up price, the open place, the row as `CREATING`. Then `PartnerCalls.once` sends the create.
 2. `TopUpWord.problemOf` checks the whole answer: the quote was kept; pay, receive, the amount the prompt asks for, the coin's contract, the wallet address and our reference are exactly ours; there is a deadline; it is paid by prompt. Anything else ends the order `FAILED`, alerts (`ANSWER_REFUSED`) and sends the partner one cancellation. We never send a prompt for it; whether the partner could send one by itself is unknown, so `charge` stays `UNKNOWN`. The person gets that order as the answer, not an error: `partner_unavailable` is only ever said when the partner has nothing of the request.
-3. **Making the order sends no prompt.** The person asks for it (R12).
+3. **Making the order sends no prompt of ours.** The person asks for it (R12). One the partner sends by itself as it makes the order, also seen only when a lost order is found again, counts as gone out from when we read of it: "I've paid", the reminder and the next prompt's time go by it.
 
 **A create whose answer was lost** is looked for by our reference, and never sent again. Found within 10 minutes and exactly as accepted, it goes on. After 10 minutes and three answers of "none" it ends `FAILED` (`partner_missing`), and is still looked for during 7 days: one that turns up is cancelled, never offered for payment.
 
@@ -241,7 +241,7 @@ As for a cash-out: a minute at most, both sides inside the live limits, whole sh
 
 All three first read the order from the partner; if it can't be read, nothing is sent. Each goes through `PartnerCalls.once`, a prompt once for each `attempt`.
 
-- **Prompt:** never while an earlier one is unsettled, never before the partner's own next time, never without its count, and never its last one, since a request past the cap ends the order. The person must not be barred. A lost answer is settled by reading the partner's count, never by sending.
+- **Prompt:** never while an earlier one is unsettled, never before the partner's own next time, and only while the partner's cap leaves one. **While none of ours went or may have gone**, one is enough, also the cap's last; if the partner's count says it sent one itself, its next time is waited for, and both its numbers must be known. **After one of ours**, the last is kept back, since a request past the cap ends the order. So with caps of 1, 2 and 3 we send at most 1, 1 and 2, and 0, 1 and 1 when the partner had sent one. The person must not be barred. A lost answer is settled by reading the partner's count, never by sending.
 - **"I've paid":** only from the person, once, after the last prompt had its time (the partner's, held between 15 and 120 seconds; 60 if it doesn't say). It proves nothing: only the partner's word makes an order `PAID`. If the request provably never left, the person may say it again.
 - **Cancel:** before "I've paid" only. The order is `CANCELLED` once the partner says so; until then a prompt on the phone can still be paid.
 
@@ -259,20 +259,20 @@ Only a read made just now moves an order (`TopUpWord.applied`); older news is ig
 
 **A payment after the end.** An order that ended unpaid is looked at for 7 days. If the partner then has the money, the order goes on, without taking the person's open place back.
 
-**The USDC in the wallet.** When the partner says `COMPLETED` with a transaction, `Wallets.incoming` looks for a confirmed incoming transfer of exactly that amount, to that person, with that hash, whichever of the two comes first. One transfer completes one order (`wallet_deposit_id` unique). Another amount is `REVIEW` (`partner_mismatch`); nothing after 30 minutes is `REVIEW` (`usdc_not_seen`), and it goes back to `COMPLETED` when it lands. The wallet alone never moves an order to paid.
+**The USDC in the wallet.** When the partner says `COMPLETED` with a transaction, `Wallets.incoming` looks for a confirmed incoming transfer of exactly that amount, to that person, with that hash, whichever of the two comes first. One transfer completes one order (`wallet_deposit_id` unique): when the partner names the same one for a second order, that order is `REVIEW` (`partner_mismatch`). Another amount is `REVIEW` (`partner_mismatch`); nothing after 30 minutes is `REVIEW` (`usdc_not_seen`), and it goes back to `COMPLETED` when it lands. The wallet alone never moves an order to paid.
 
 **Job `payments.top-ups`** (app process, every 10 seconds) looks at each order whose `next_check_at` is due, whatever the switch says. It never sends a prompt or "I've paid". It has the person asked once, "Did you pay?", when a prompt went out and the time is nearly over.
 
 ### Alerts about a top-up (`TopUpAlert`)
 
-`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`. Ids and codes only.
+`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent: nobody can pay it). Ids and codes only.
 
 ### Runbook
 
 - **Somebody says they paid and has nothing:** `GET /v1/ops/payments/top-ups?saidPaid=true` has every such order the partner hasn't settled, however old. The person's M-Pesa code is on the order if they typed it. Ask the partner by `partnerOrderId`.
 - **`ROUTE_CLOSED_TO_US`** (a route's `problem` in the partner check, and an alert when somebody is refused a price for it): the partner keeps the route closed to our account. Fonbnk says it as `QUOTE_REQUIRED` with `supported` false; its production did for cash-out on 2027-01-01. Our keys work; only the partner can open it, for each direction.
 - **The partner check says `oneTimeCode` `REQUIRED`, or the one-time-code alert came:** ask the partner to turn "End-user OTP" off for our account. Until then no price can be given, in either direction.
-- **Don't put an older server back once top-ups exist:** it doesn't know their states and call kinds, and its jobs would fail on those rows. Turn `onRampState` `OFF` instead.
+- **No rollback below V6 once a top-up exists** (release note): an older server doesn't know their states and call kinds, and its jobs would fail on those rows. Turn `onRampState` `OFF` instead; orders already made go on.
 
 ### Left open
 
