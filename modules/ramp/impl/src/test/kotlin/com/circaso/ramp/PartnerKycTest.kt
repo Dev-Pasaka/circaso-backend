@@ -285,6 +285,20 @@ class PartnerKycTest {
             confirmed()
             assertEquals(2, ramp.alerts.stuck.size)
 
+            // The same cause with another account on the other side is news.
+            val personKey = forgetPerson()
+            ramp.didit.set(session, KycStatus.APPROVED, card)
+            val others = List(2) { UserId.new() }
+            val at = ramp.clock.instant()
+            for (other in others) {
+                val block = Block(UUID.randomUUID(), other, null, BlockReason.OPS, "", null, "staff", at)
+                ramp.blocks.rows.clear()
+                ramp.blocks.rows += listOf(block, block.onKey(personKey, at, personKey))
+                confirmed()
+            }
+            assertEquals(others.map { "person_barred $it" }, ramp.alerts.stuck.takeLast(2))
+            ramp.blocks.rows.clear()
+
             ramp.didit.set(session, KycStatus.APPROVED, card)
             assertEquals(PartnerKycStanding.CLEAR, confirmed())
             ramp.didit.decisionQueries.clear()

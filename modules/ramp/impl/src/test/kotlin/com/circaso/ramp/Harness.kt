@@ -508,7 +508,7 @@ class Harness {
     val sweepVerifications = SweepVerifications(verificationRows, verifications, book, clock)
     val userVerifications = GetUserVerifications(verificationRows, blocks)
     val listBlocks = ListBlocks(blocks)
-    val blockUser = BlockUser(verificationRows, blocks, transactor, clock)
+    val blockUser = BlockUser(verificationRows, blocks, kycProviders, identities, transactor, alerts, clock)
     val unblockUser = UnblockUser(blocks)
     val resetVerification = ResetVerification(verifications)
     val resetVerified = ResetVerifiedAccount(merchants, verifications)

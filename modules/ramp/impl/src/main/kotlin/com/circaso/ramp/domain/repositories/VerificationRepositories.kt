@@ -155,7 +155,7 @@ interface VerificationRepository {
 interface BlockRepository {
     suspend fun ofUser(userId: UserId): Block?
 
-    /** Whether [userId] is barred, as a user or by any of [identityKeys]. */
+    /** Whether [userId] is barred, as a user or by any of [identityKeys], the document's or the person's. */
     suspend fun isBlocked(userId: UserId, identityKeys: List<String>): Boolean
 
     /** A block on any of [identityKeys], or null. */
@@ -165,12 +165,15 @@ interface BlockRepository {
     suspend fun sourcesWithoutVerification(): List<UserId>
 
     /**
-     * Whether somebody is barred by their document alone, from before the person key: another document of theirs can't
-     * be told from a stranger's.
+     * Whether an identity is barred without its person being known ([Block.personKey]): another document of theirs
+     * can't be told from a stranger's.
      */
     suspend fun hasUnknownPersons(): Boolean
 
-    /** True when the row was added; false when that user or identity was already barred. */
+    /**
+     * True when the row was added; false when that user or identity was already barred. A bar on an identity whose
+     * person wasn't known learns them from [block], whosever it is.
+     */
     suspend fun add(block: Block): Boolean
 
     /** Lifts the user's block and every identity block that came from it; how many rows went. */

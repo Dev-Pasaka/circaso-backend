@@ -392,7 +392,8 @@ interface RampAdmin {
 
     /**
      * Bars [userId] from the ramp, and with them the identity they verified with, so the same person can't come back
-     * on a new account. Barring someone already barred changes nothing and answers the block there is.
+     * on a new account. Barring someone already barred answers the block there is, and tries again to learn whose
+     * document it is where nobody could say.
      */
     suspend fun block(
         userId: UserId,

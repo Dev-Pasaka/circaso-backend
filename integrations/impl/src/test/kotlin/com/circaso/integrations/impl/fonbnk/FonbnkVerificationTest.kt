@@ -69,7 +69,18 @@ class FonbnkVerificationTest {
         assertTrue("link isn't" in why(reply(url = "https://elsewhere.test/kyc")).orEmpty())
         assertNull(why(unsigned.replace("\"reachedKycLimit\":false", "\"reachedKycLimit\":true")))
         assertNull(why("""{"reachedKycLimit":false,"message":"unclear"}"""))
+        assertNull(why(unsigned.replace("{\"required", "{\"passedKycType\":\"advanced\",\"required")), "they passed")
+        assertTrue("URL" in why(unsigned.replace("{\"required", "{\"passedKycType\":\"basic\",\"required")).orEmpty())
     }
+
+    @Test
+    fun `a missing link is told once an hour, whoever asks`() =
+        runTest {
+            val unsigned = """{"requiredKycType":null,"reachedKycLimit":false,$rules,"message":"made up"}"""
+            val partner = samples.partner { json(unsigned) }
+            val logs = samples.logsOf { repeat(3) { partner.verification(Network.MAINNET, ask) } }
+            assertEquals(1, logs.lines().count { "no usable page link" in it })
+        }
 
     @Test
     fun `off has to be said in full, and a reply without the answer is no answer`() =

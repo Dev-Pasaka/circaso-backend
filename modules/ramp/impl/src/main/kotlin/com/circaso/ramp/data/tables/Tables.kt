@@ -414,6 +414,7 @@ object BlocksTable : Table("ramp.blocks") {
     val blockId = javaUUID("block_id")
     val userId = javaUUID("user_id").nullable()
     val identityKey = text("identity_key").nullable()
+    val personKey = text("person_key").nullable()
     val reason = text("reason")
     val note = text("note").default("")
     val sourceUserId = javaUUID("source_user_id").nullable()

@@ -832,6 +832,13 @@ class KycTest {
         ramp.verificationRows.rows.replaceAll { _, row -> row.copy(personKey = null) }
     }
 
+    /** A block as they were before the person key: on the document, whoever holds it. */
+    private suspend fun barredBefore(userId: UserId) {
+        ramp.didit.decisionFailure = IntegrationError.Unavailable("fake")
+        ramp.blockUser(userId, BlockReason.OPS, "why", "staff-1")
+        ramp.didit.decisionFailure = null
+    }
+
     private val rekey =
         RekeyIdentities(
             ramp.verificationRows,
@@ -896,7 +903,7 @@ class KycTest {
             live()
             approve(amina, card)
             forgetPersonKeys()
-            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            barredBefore(amina)
             assertEquals(1, ramp.blocks.rows.count { it.identityKey != null }, "only the document's key, as before")
 
             val unread = ramp.user("+254700000021")
@@ -984,7 +991,7 @@ class KycTest {
         approve(accounts[1], passport)
         forgetPersonKeys()
         val (barred, other) = if (isOlderBarred) accounts else accounts.reversed()
-        ramp.blockUser(barred, BlockReason.OPS, "why", "staff-1")
+        barredBefore(barred)
         assertFalse(status(other).blocked, "the gap: they trade on")
 
         val dry = rekey(apply = false)
@@ -1005,7 +1012,7 @@ class KycTest {
             val since = ramp.user("+254700000002")
             approve(amina, card)
             forgetPersonKeys()
-            ramp.blockUser(amina, BlockReason.OPS, "why", "staff-1")
+            barredBefore(amina)
             approve(since, passport)
             assertFalse(status(since).blocked, "her old block knows only the card")
 

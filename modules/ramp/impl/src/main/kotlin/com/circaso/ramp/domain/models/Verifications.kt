@@ -444,10 +444,15 @@ data class Block(
     val sourceUserId: UserId?,
     val createdBy: String,
     val createdAt: Instant,
+    /** On an identity's row: the person key of whoever holds [identityKey]. Null while nobody knows whose it is. */
+    val personKey: String? = null,
 ) {
     /** The same bar on another of the person's [key]s, lifted together with this one. */
-    fun onKey(key: String, at: Instant): Block =
-        Block(Uuid7.generate(at), null, key, reason, "", sourceUserId ?: userId, createdBy, at)
+    fun onKey(
+        key: String,
+        at: Instant,
+        personKey: String? = null,
+    ): Block = Block(Uuid7.generate(at), null, key, reason, "", sourceUserId ?: userId, createdBy, at, personKey)
 
     override fun toString(): String = "Block($blockId, $reason)"
 }

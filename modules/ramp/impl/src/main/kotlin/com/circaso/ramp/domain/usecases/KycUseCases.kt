@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.usecases
 import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.AccountStatus
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProviders
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.Block
@@ -15,6 +16,7 @@ import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationStatus
+import com.circaso.ramp.domain.ports.IdentityKeys
 import com.circaso.ramp.domain.ports.RampAlerts
 import com.circaso.ramp.domain.ports.RampOutbox
 import com.circaso.ramp.domain.ports.Transactor
@@ -22,6 +24,7 @@ import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
 import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
+import com.circaso.ramp.domain.support.ApprovedDocuments
 import com.circaso.ramp.domain.support.Gates
 import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.RecoveryCheckBook
@@ -210,15 +213,24 @@ class ListBlocks(private val blocks: BlockRepository) {
 
 /**
  * RO3: bars a user from the ramp. The identity they verified with is barred with them (in every environment they
- * have one), so the same person can't come back on a new account. Barring someone already barred changes nothing
- * and answers the block there is.
+ * have one), so the same person can't come back on a new account. Barring someone already barred answers the block
+ * there is.
+ *
+ * Somebody verified before the person key is known by their document only. The block is written first, whatever the
+ * provider does; then their own approval is read for who they are. While that fails nobody can tell another document
+ * of theirs from a stranger's: staff are told, and barring them again tries again.
  */
 class BlockUser(
     private val rows: VerificationRepository,
     private val blocks: BlockRepository,
+    providers: KycProviders,
+    private val identities: IdentityKeys,
     private val transactor: Transactor,
+    private val alerts: RampAlerts,
     private val clock: Clock,
 ) {
+    private val documents = ApprovedDocuments(providers, identities)
+
     suspend operator fun invoke(
         userId: UserId,
         reason: BlockReason,
@@ -227,16 +239,38 @@ class BlockUser(
     ): Resource<Block> {
         val now = clock.instant()
         val block = Block(Uuid7.generate(now), userId, null, reason, note.trim().take(MAX_NOTE), null, by, now)
-        transactor.run("blocks.block-user") {
-            // Locked first: an approval under way ends before their keys are read, or sees this block
-            // (`Verifications`).
-            val verifications = rows.lock(Subject.user(userId))
-            blocks.add(block)
-            verifications.flatMap { it.identityKeys }.distinct().forEach { identityKey ->
-                blocks.add(Block(Uuid7.generate(now), null, identityKey, reason, "", userId, by, now))
+        val barred =
+            transactor.run("blocks.block-user") {
+                // Locked first: an approval under way ends before their keys are read, or sees this block
+                // (`Verifications`).
+                val verifications = rows.lock(Subject.user(userId))
+                blocks.add(block)
+                verifications.forEach { row ->
+                    row.identityKeys.forEach { blocks.add(block.onKey(it, now, row.personKey)) }
+                }
+                verifications
+            }
+        barred.filter { it.identityKey != null && it.personKey == null }.forEach { barPerson(userId, it, now) }
+        return Resource.success(blocks.ofUser(userId) ?: block)
+    }
+
+    /** Bars who the approval behind [row] is about, unless the block was lifted or the row changed meanwhile. */
+    private suspend fun barPerson(
+        userId: UserId,
+        row: Verification,
+        now: Instant,
+    ) {
+        val read = documents.of(row) as? ApprovedDocuments.Read.Found
+        val personKey = read?.let { identities.ofPerson(it.document) }
+        if (personKey == null) return alerts.stuck("blocks.block-user", "person_unknown")
+        transactor.run("blocks.block-person") {
+            val isSame =
+                rows.lock(row.subject).any { it.environment == row.environment && it.identityKey == row.identityKey }
+            val block = blocks.ofUser(userId)
+            if (isSame && block != null) {
+                listOfNotNull(row.identityKey, personKey).forEach { blocks.add(block.onKey(it, now, personKey)) }
             }
         }
-        return Resource.success(blocks.ofUser(userId) ?: block)
     }
 
     private companion object {

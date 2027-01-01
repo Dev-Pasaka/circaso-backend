@@ -16,10 +16,13 @@ import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.shared.Network
+import com.circaso.shared.OnceIn
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import kotlinx.serialization.KSerializer
 import org.slf4j.LoggerFactory
+import java.time.Clock
+import java.time.Duration
 
 /**
  * Fonbnk (docs.fonbnk.com, server to server) as a [PaymentPartner]: a person's USDC on Base paid out to M-Pesa in
@@ -29,8 +32,11 @@ import org.slf4j.LoggerFactory
  * Log lines name the operation, a status and Fonbnk's error code. Never a URL, a body or an exception's message, and
  * no failure carries a cause: a cause is logged by whoever handles the failure.
  */
-internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner {
+internal class FonbnkPartner(private val client: FonbnkClient?, clock: Clock = Clock.systemUTC()) : PaymentPartner {
     private val log = LoggerFactory.getLogger(FonbnkPartner::class.java)
+
+    /** What is missing is the project's, not the person's, and everybody who asks runs into it. */
+    private val missingLinks = OnceIn(Duration.ofHours(1), clock)
 
     override fun isAvailable(network: Network): Boolean = on(network) != null
 
@@ -138,7 +144,10 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val answer = fonbnk.read("user_kyc", FonbnkVerification.PATH, FonbnkVerification.queryOf(ask))
         return answer.toResource("user_kyc") { text ->
             val reply = readOrNull(KycReply.serializer(), text) ?: return@toResource null
-            FonbnkVerification.missingLink(reply)?.let { log.error("fonbnk gave no usable page link: {}", it) }
+            FonbnkVerification
+                .missingLink(reply)
+                ?.takeIf { missingLinks.isFirst(it) }
+                ?.let { log.error("fonbnk gave no usable page link: {}", it) }
             FonbnkVerification.read(reply)?.let { Resource.success(it) }
         }
     }

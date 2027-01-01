@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
  * so now. Anything that can't be told is [PartnerKycStanding.CANT_SAY]. Nothing about the person leaves here.
  *
  * A no that isn't final ([PartnerKycStanding.UNDER_REVIEW], [PartnerKycStanding.CANT_SAY]) is remembered for a few
- * seconds on this server, and staff hear of each cause once an hour for one person. A yes is never remembered.
+ * seconds on this server, and staff hear of each cause, and each other account behind it, once an hour for one person. A yes is never remembered.
  *
  * On the testnet our rows are enough: its checks are simulated, and no real partner works there.
  */
@@ -70,7 +70,7 @@ class PartnerKycStandings(
         if (before != PartnerKycStanding.CLEAR || network == Network.TESTNET) return before
         val row = rows.find(Subject.user(userId), KycEnvironment.LIVE) ?: return PartnerKycStanding.CANT_SAY
         val said = lastNo(row) ?: providerOn(row).also { remember(row, it) }
-        if (said.problem != null && tells.isFirst("$userId ${said.problem}")) {
+        if (said.problem != null && tells.isFirst("$userId ${said.problem} ${said.other}")) {
             alerts.partnerKycHeld(userId, said.problem, said.other)
         }
         if (said.standing != PartnerKycStanding.CLEAR) return said.standing

@@ -28,7 +28,6 @@ import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
@@ -514,7 +513,7 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
     override suspend fun isBlocked(userId: UserId, identityKeys: List<String>): Boolean =
         database.tx("blocks.is-blocked") {
             val byUser = BlocksTable.userId eq userId.value
-            val either = if (identityKeys.isEmpty()) byUser else byUser or (BlocksTable.identityKey inList identityKeys)
+            val either = if (identityKeys.isEmpty()) byUser else byUser or isOn(identityKeys)
             BlocksTable
                 .selectAll()
                 .where { either }
@@ -527,7 +526,7 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
         database.tx("blocks.of-identity") {
             BlocksTable
                 .selectAll()
-                .where { BlocksTable.identityKey inList identityKeys }
+                .where { isOn(identityKeys) }
                 .orderBy(BlocksTable.createdAt to SortOrder.ASC)
                 .limit(1)
                 .map { it.toBlock() }
@@ -558,13 +557,9 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
 
     override suspend fun hasUnknownPersons(): Boolean =
         database.tx("blocks.has-unknown-persons") {
-            // A person known by both keys has two rows from one source; one row is a document and nobody's name.
-            val keys = BlocksTable.identityKey.count()
             BlocksTable
-                .select(BlocksTable.sourceUserId, keys)
-                .where { BlocksTable.identityKey.isNotNull() }
-                .groupBy(BlocksTable.sourceUserId)
-                .having { (keys less 2L) or BlocksTable.sourceUserId.isNull() }
+                .selectAll()
+                .where { BlocksTable.identityKey.isNotNull() and BlocksTable.personKey.isNull() }
                 .limit(1)
                 .map { true }
                 .singleOrNull() ?: false
@@ -572,18 +567,34 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
 
     override suspend fun add(block: Block): Boolean =
         database.tx("blocks.add") {
-            BlocksTable
-                .insertIgnore {
-                    it[blockId] = block.blockId
-                    it[userId] = block.userId?.value
-                    it[identityKey] = block.identityKey
-                    it[reason] = block.reason.name
-                    it[note] = block.note
-                    it[sourceUserId] = block.sourceUserId?.value
-                    it[createdBy] = block.createdBy
-                    it[createdAt] = block.createdAt
-                }.insertedCount > 0
+            val isNew =
+                BlocksTable
+                    .insertIgnore {
+                        it[blockId] = block.blockId
+                        it[userId] = block.userId?.value
+                        it[identityKey] = block.identityKey
+                        it[personKey] = block.personKey
+                        it[reason] = block.reason.name
+                        it[note] = block.note
+                        it[sourceUserId] = block.sourceUserId?.value
+                        it[createdBy] = block.createdBy
+                        it[createdAt] = block.createdAt
+                    }.insertedCount > 0
+            if (!isNew) namePerson(block)
+            isNew
         }
+
+    /** The identity was barred before its person was known. */
+    private suspend fun namePerson(block: Block) {
+        val identity = block.identityKey ?: return
+        val person = block.personKey ?: return
+        BlocksTable.update({ (BlocksTable.identityKey eq identity) and BlocksTable.personKey.isNull() }) {
+            it[personKey] = person
+        }
+    }
+
+    private fun isOn(keys: List<String>): Op<Boolean> =
+        (BlocksTable.identityKey inList keys) or (BlocksTable.personKey inList keys)
 
     override suspend fun removeUser(userId: UserId): Int =
         database.tx("blocks.remove-user") {
@@ -624,5 +635,6 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
             sourceUserId = this[BlocksTable.sourceUserId]?.let(::UserId),
             createdBy = this[BlocksTable.createdBy],
             createdAt = this[BlocksTable.createdAt],
+            personKey = this[BlocksTable.personKey],
         )
 }

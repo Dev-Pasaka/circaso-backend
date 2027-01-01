@@ -380,8 +380,9 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
             notes =
                 "${roles("ADMIN")} Audited with the reason, which is kept on the block. The identity they verified " +
                     "with is barred too, so the same person can't come back on a new account: an account that " +
-                    "verifies as it is refused and barred at once. Barring someone already barred changes nothing " +
-                    "and answers the block there is. Their quotes and orders answer `ramp.blocked` from now on; " +
+                    "verifies as it is refused and barred at once. Barring someone already barred " +
+                    "answers the block there is, and reads again who they are when Didit couldn't say the " +
+                    "first time. Their quotes and orders answer `ramp.blocked` from now on; " +
                     "an order already open still finishes.",
         )
 

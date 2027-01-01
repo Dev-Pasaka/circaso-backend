@@ -3,6 +3,7 @@ package com.circaso.ramp
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
@@ -94,6 +95,8 @@ class KycDataTest {
             MemoryBus(),
             clock,
         )
+    private val barring = BlockUser(rows, blocks, kycProviders, identities, transactor, alerts, clock)
+    private val personKeys = PersonKeys(rows, blocks, identities, transactor, kycProviders)
 
     @BeforeTest
     fun clean() =
@@ -1247,7 +1250,6 @@ class KycDataTest {
             )
             book.invalidate()
             val settings = book.of(TESTNET)
-            val barring = BlockUser(rows, blocks, transactor, clock)
             repeat(20) { turn ->
                 val person = Subject.user(UserId.new())
                 // Every other one gives no ID number and is held.
@@ -1341,7 +1343,7 @@ class KycDataTest {
                 rows.verify(person, KycEnvironment.LIVE, session, identities.of(document), null, now)
             }
             val (barred, other) = people
-            BlockUser(rows, blocks, transactor, clock)(barred, BlockReason.OPS, "why", "staff-1")
+            barring(barred, BlockReason.OPS, "why", "staff-1")
             val gone = UserId.new()
             blocks.add(block(identityKey = "a reset one's", source = gone))
             val offered = FakeKycProviders(mapOf("didit" to didit))
@@ -1363,8 +1365,7 @@ class KycDataTest {
         runBlocking<Unit> {
             val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
             val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
-            val offered = FakeKycProviders(mapOf("didit" to didit))
-            val keys = PersonKeys(rows, blocks, identities, transactor, offered)
+            val keys = personKeys
             val current =
                 book.of(TESTNET).copy(
                     kycRequired = true,
@@ -1414,7 +1415,7 @@ class KycDataTest {
 
             assertFalse(blocks.hasUnknownPersons())
             val third = older(KycDocument("KEN", "Identity Card", "300000017", "10000010"))
-            BlockUser(rows, blocks, transactor, clock)(
+            barring(
                 others
                     .first()
                     .first.subject.userId!!,
@@ -1431,6 +1432,136 @@ class KycDataTest {
             )
             assertNull(keyOf(third.first))
             blocks.add(block(identityKey = "a person's", source = barred))
+        }
+
+    /** Somebody verified with [document] before the person key. */
+    private suspend fun verifiedBefore(document: KycDocument, settings: RampSettings): UserId {
+        val userId = UserId.new()
+        val person = Subject.user(userId)
+        verifications.start(person, settings)
+        val session = didit.sessionOf(person)
+        didit.approve(session, document)
+        rows.verify(person, KycEnvironment.LIVE, session, identities.of(document), null, now)
+        return userId
+    }
+
+    private suspend fun filled(userId: UserId, document: KycDocument): PersonKeys.Filled {
+        val row = rows.find(Subject.user(userId), KycEnvironment.LIVE)!!
+        return personKeys.fill(row, KycDecision(KycStatus.APPROVED, row.subject.reference, document))
+    }
+
+    private val namesNobody = PersonKeys.Filled.Clash("a_block_names_no_person")
+
+    @Test
+    fun `barring a person's second account holds nobody else, and outlives the block on the first`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            val license = KycDocument("KEN", "Passport", "ZZ0000002", "10000008")
+            val stranger = KycDocument("KEN", "Identity Card", "300000017", "10000010")
+            val (first, second, third) = listOf(card, passport, license).map { verifiedBefore(it, settings) }
+            val other = verifiedBefore(stranger, settings)
+
+            barring(first, BlockReason.OPS, "why", "staff-1")
+            assertEquals(PersonKeys.Filled.Clash("person_barred", first), filled(second, passport))
+            barring(second, BlockReason.OPS, "the same person", "staff-1")
+
+            assertFalse(blocks.hasUnknownPersons())
+            assertEquals(PersonKeys.Filled.Keyed, filled(other, stranger))
+
+            // The person stays barred while either account is.
+            blocks.removeUser(first)
+            assertFalse(blocks.hasUnknownPersons())
+            assertEquals(PersonKeys.Filled.Clash("person_barred", second), filled(third, license))
+            assertTrue(blocks.isBlocked(UserId.new(), listOfNotNull(identities.ofPerson(card))))
+            blocks.removeUser(second)
+            assertEquals(PersonKeys.Filled.Keyed, filled(third, license))
+        }
+
+    @Test
+    fun `while the provider can't name them a block knows a document only, and barring again settles it`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val barred = verifiedBefore(card, settings)
+            val stranger = KycDocument("KEN", "Identity Card", "300000017", "10000010")
+            val other = verifiedBefore(stranger, settings)
+            didit.decisionFailure = IntegrationError.Unavailable("didit")
+
+            val block = barring(barred, BlockReason.OPS, "why", "staff-1")
+            assertEquals(barred, blocks.ofUser(barred)?.userId, "barred all the same")
+            assertEquals(listOf("person_unknown"), alerts.stuck.toList())
+            assertEquals(namesNobody, filled(other, stranger))
+
+            didit.decisionFailure = null
+            val again = barring(barred, BlockReason.OPS, "again", "staff-1")
+            assertEquals(1, blocks.users(null, 10).size)
+            assertEquals(block.toString(), again.toString(), "the block there was")
+            assertEquals(PersonKeys.Filled.Keyed, filled(other, stranger))
+        }
+
+    @Test
+    fun `two documents under one block are still nobody's name`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            val second = verifiedBefore(passport, settings)
+            val barred = UserId.new()
+            blocks.add(block(userId = barred))
+            listOf("a card", "a passport").forEach { blocks.add(block(identityKey = it, source = barred)) }
+
+            assertTrue(blocks.hasUnknownPersons())
+            assertEquals(namesNobody, filled(second, passport))
+        }
+
+    @Test
+    fun `an open check that was another person's doesn't name the barred one`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            val stranger = KycDocument("KEN", "Identity Card", "300000017", "10000010")
+            val barred = verifiedBefore(card, settings)
+            val second = verifiedBefore(passport, settings)
+            val person = Subject.user(barred)
+            val expired = VerificationChange(VerificationStatus.EXPIRED, VerificationReason.DOCUMENT_EXPIRED)
+            val session = didit.sessionOf(person)
+            rows.move(person, KycEnvironment.LIVE, session, expired, now)
+            // Their own approval can't be read any more, so nothing ever says who they are.
+            didit.forget(session)
+            verifications.start(person, settings)
+            barring(barred, BlockReason.OPS, "why", "staff-1")
+
+            val open = didit.sessionOf(person)
+            didit.approve(open, stranger)
+            val after = verifications.refresh(rows.bySession(open)!!).verification
+
+            assertEquals(VerificationReason.IDENTITY_CHANGED, after.reason)
+            assertTrue(blocks.isBlocked(UserId.new(), listOfNotNull(identities.ofPerson(stranger))))
+            assertTrue(blocks.hasUnknownPersons(), "the stranger is named, the barred one isn't")
+            assertEquals(namesNobody, filled(second, passport))
+        }
+
+    @Test
+    fun `a document barred before its person was known is named by the next approval that shows both`() =
+        runBlocking<Unit> {
+            val settings = liveSettings()
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val barred = UserId.new()
+            blocks.add(block(userId = barred))
+            blocks.add(block(identityKey = identities.of(card), source = barred))
+            assertTrue(blocks.hasUnknownPersons())
+
+            val person = Subject.user(UserId.new())
+            verifications.start(person, settings)
+            val session = didit.sessionOf(person)
+            didit.approve(session, card)
+            val refused = verifications.refresh(rows.bySession(session)!!).verification
+
+            assertEquals(VerificationReason.BLOCKED, refused.reason)
+            assertFalse(blocks.hasUnknownPersons())
+            assertEquals(barred, blocks.ofIdentity(listOfNotNull(identities.of(card)))?.sourceUserId)
         }
 
     @Test
@@ -1466,7 +1597,7 @@ class KycDataTest {
             assertFalse(verifications.isVerified(Subject.user(bob), KycEnvironment.LIVE))
 
             // Staff bar Amina: her identity is barred with her, and the same person on a new account is barred too.
-            BlockUser(rows, blocks, transactor, clock)(amina, BlockReason.OPS, "reversed a payment", "staff-1")
+            barring(amina, BlockReason.OPS, "reversed a payment", "staff-1")
             assertTrue(verifications.isBlocked(amina, KycEnvironment.LIVE))
             assertEquals(
                 2,

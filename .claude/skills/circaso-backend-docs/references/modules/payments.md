@@ -232,13 +232,13 @@ This release brings the top-up code together with ramp V21 to V24, ops V3 and pa
 
 1. Everything stays `OFF`: `on_ramp_state` is `OFF` after the migration. Migrate, then deploy.
 2. Wait until no older server runs, app or ops. An older one still approves people without the key.
-3. **Read the count of blocks that know only a document** (the second query in [ramp.md](ramp.md) → "As built: a payment partner's own identity check"), before anybody is let in.
+3. **Read the count of blocks whose person isn't known** (the second query in [ramp.md](ramp.md) → "As built: a payment partner's own identity check"), before anybody is let in.
    - `0`: go on. Each person gets their key at their first contact with the partner. `RekeyIdentities` needn't run first.
-   - Not `0`: **everybody verified before the release is `HELD`** and can't top up; nothing else of theirs changes. Don't open it. Either such a block is lifted because it was wrong, or `RekeyIdentities` gives the barred their key. Nothing runs that yet: it needs a way to start it, and a dry run Pasaka approves. A barred account whose verification was reset can't be given one by it.
+   - Not `0`: **everybody verified before the release is `HELD`** and can't top up; nothing else of theirs changes. Don't open it. Once the new ops server runs, bar each barred account again (`POST /ops/ramp/blocks`, the same person): it reads who they are from their own approval, and the count goes down. What is left had its verification reset, or shows no ID number: lift such a block if it was wrong, else don't open. `RekeyIdentities` can't name those either.
 4. In Fonbnk's dashboard, Integration page: an **active URL signature secret** exists. It isn't copied to our server. Without it nobody gets a link, and an ERROR line says so.
 5. `PREVIEW` with the partner, and one person on the list. `ON` opens it to nobody until the wording is approved.
 
-**Known limit, for the release list:** a person's second account from before the key, when it is barred later, isn't linked to their first one, which goes on. Only `RekeyIdentities` closes that, so its run stays on the list.
+**Known limit, for the release list:** when one of a person's accounts is barred, another of theirs from before the key goes on with everything but the partner, where it is held. Only `RekeyIdentities` closes that, so its run stays on the list.
 
 ## What a deletion leaves
 

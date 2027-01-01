@@ -90,7 +90,10 @@ class RekeyIdentities(
             val block = blockOf(row, read.personKey)
             val claim = rows.claimPerson(row, read.personKey)
             if (block != null) {
-                listOfNotNull(row.identityKey, read.personKey).forEach { blocks.add(block.onKey(it, now)) }
+                listOfNotNull(
+                    row.identityKey,
+                    read.personKey,
+                ).forEach { blocks.add(block.onKey(it, now, read.personKey)) }
             }
             claim
         }

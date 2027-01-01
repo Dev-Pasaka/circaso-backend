@@ -580,7 +580,7 @@ class Verifications(
         now: Instant,
     ): Settled {
         val keys = listOfNotNull(identityKey, personKey)
-        blocks.ofIdentity(keys)?.let { return refuse(row, sessionId, it, keys, now) }
+        blocks.ofIdentity(keys)?.let { return refuse(row, sessionId, it, keys, personKey, now) }
         val outcome =
             if (personKey == null) {
                 rows.hold(row.subject, row.environment, sessionId, identityKey, now)
@@ -590,7 +590,7 @@ class Verifications(
         if (outcome != VerifiedOutcome.IdentityInUse) {
             row.subject.userId
                 ?.let { blocks.ofUser(it) }
-                ?.let { bar(keys, it, now) }
+                ?.let { bar(keys, personKey, it, now) }
         }
         return when (outcome) {
             VerifiedOutcome.AlreadyThere -> {
@@ -633,6 +633,7 @@ class Verifications(
         sessionId: String,
         block: Block,
         keys: List<String>,
+        personKey: String?,
         now: Instant,
     ): Settled {
         val refused = declined(VerificationReason.BLOCKED)
@@ -640,16 +641,18 @@ class Verifications(
         row.subject.userId?.let {
             blocks.add(Block(Uuid7.generate(), it, null, BlockReason.IDENTITY, "", null, SYSTEM, now))
         }
-        bar(keys, block, now)
+        bar(keys, personKey, block, now)
         return Settled.Moved(moved, announcement(moved)?.also { outbox.write(it) })
     }
 
+    /** The [keys] of one approval, with the person they all belong to where it named one. */
     private suspend fun bar(
         keys: List<String>,
+        personKey: String?,
         block: Block,
         now: Instant,
     ) {
-        keys.forEach { blocks.add(block.onKey(it, now)) }
+        keys.forEach { blocks.add(block.onKey(it, now, personKey)) }
     }
 
     /** An approval where no identity is kept (the sandbox). */

@@ -792,7 +792,7 @@ fun rampModule(config: Config): Module =
         single { GetUserVerifications(get(), get()) }
         single { GetMerchantVerification(get(), get()) }
         single { ListBlocks(get()) }
-        single { BlockUser(get(), get(), get(), clock) }
+        single { BlockUser(get(), get(), get(), get(), get(), get(), clock) }
         single { UnblockUser(get()) }
         single { ResetVerification(get()) }
         single { AnnounceVerifications(get(), get(), get(), get(), clock) }

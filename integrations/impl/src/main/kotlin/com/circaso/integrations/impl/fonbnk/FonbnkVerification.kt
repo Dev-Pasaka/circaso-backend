@@ -43,7 +43,9 @@ internal object FonbnkVerification {
      * links itself: the secret it does that with is only in its dashboard, and no setting of ours.
      */
     fun missingLink(reply: KycReply): String? {
-        if (read(reply)?.isOn != true || reply.reachedKycLimit == true) return null
+        val said = read(reply)
+        val needsNone = said == null || !said.isOn || said.isLimitReached || said.passed == PartnerCheckLevel.ADVANCED
+        if (needsNone) return null
         val link = reply.kycUrls?.advanced
         return when {
             link == null && reply.kycUrls == null -> NO_SECRET

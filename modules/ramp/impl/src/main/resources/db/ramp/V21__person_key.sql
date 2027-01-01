@@ -6,4 +6,9 @@
 ALTER TABLE ramp.verifications ADD COLUMN person_key text;
 CREATE UNIQUE INDEX verifications_person_key ON ramp.verifications (subject_kind, environment, person_key)
     WHERE person_key IS NOT NULL;
+-- On an identity's block: the person key of whoever holds that document (the key itself, on a person key's own row).
+-- It bars them by itself, so lifting another account's block leaves this one whole. Null: nobody knows whose document
+-- it is, as on every block from before this, and then nobody without a person key can be told from the barred one.
+ALTER TABLE ramp.blocks ADD COLUMN person_key text;
+CREATE INDEX blocks_person_idx ON ramp.blocks (person_key) WHERE person_key IS NOT NULL;
 COMMENT ON COLUMN ramp.blocks.identity_key IS 'an identity key or a person key (both HMACs), never a document or ID number';

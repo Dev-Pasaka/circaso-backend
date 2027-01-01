@@ -1570,12 +1570,13 @@ class MemoryBlocks(private val verifications: MemoryVerifications) : BlockReposi
     override suspend fun ofUser(userId: UserId) = rows.firstOrNull { it.userId == userId }
 
     override suspend fun isBlocked(userId: UserId, identityKeys: List<String>) =
-        rows.any { it.userId == userId || it.identityKey in identityKeys }
+        rows.any { it.userId == userId || it.isOn(identityKeys) }
 
-    override suspend fun ofIdentity(identityKeys: List<String>) = rows.firstOrNull { it.identityKey in identityKeys }
+    override suspend fun ofIdentity(identityKeys: List<String>) = rows.firstOrNull { it.isOn(identityKeys) }
 
-    override suspend fun hasUnknownPersons() =
-        rows.filter { it.identityKey != null }.groupBy { it.sourceUserId }.any { it.key == null || it.value.size < 2 }
+    override suspend fun hasUnknownPersons() = rows.any { it.identityKey != null && it.personKey == null }
+
+    private fun Block.isOn(keys: List<String>) = identityKey in keys || personKey in keys
 
     override suspend fun sourcesWithoutVerification() =
         rows
@@ -1592,6 +1593,12 @@ class MemoryBlocks(private val verifications: MemoryVerifications) : BlockReposi
                     (block.identityKey != null && it.identityKey == block.identityKey)
             }
         if (!taken) rows += block
+        if (taken && block.personKey != null) {
+            rows.replaceAll {
+                val isNamedNow = it.identityKey == block.identityKey && it.personKey == null
+                if (isNamedNow) it.copy(personKey = block.personKey) else it
+            }
+        }
         return !taken
     }
 
