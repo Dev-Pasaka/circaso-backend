@@ -1484,6 +1484,47 @@ class SocketHubTest {
         }
 
     @Test
+    fun `a purchase through a payment partner asks whether they paid, and never says nothing was taken`() =
+        runBlocking {
+            val push = RecordingPush()
+            val realtime = GatewayRealtime(hub(), push, registrations, NoVoip)
+            val user = UserId.new()
+
+            fun purchase(state: String, reminder: String? = null) =
+                RealtimeEnvelope.of(
+                    RampFrames.MODULE,
+                    RampFrames.ORDER_UPDATED,
+                    1,
+                    OrderUpdatedFrame(
+                        orderId = RampOrderId.new(),
+                        direction = "ON_RAMP",
+                        state = state,
+                        blockchain = "BASE",
+                        pay = RampAmount("KES", "130000", "1300"),
+                        receive = RampAmount("USDC", "9800000", "9.8"),
+                        route = OrderUpdatedFrame.PARTNER,
+                        reminder = reminder,
+                    ),
+                    OrderUpdatedFrame.serializer(),
+                )
+            listOf("AWAITING_PAYMENT", "CHECKING", "PAID", "DELAYED", "REVIEW", "CANCELLED", "COMPLETED")
+                .forEach { realtime.deliver(user, purchase(it)) }
+            assertTrue(push.sent.isEmpty(), "the payment that arrives is what is pushed")
+
+            realtime.deliver(user, purchase("AWAITING_PAYMENT", OrderUpdatedFrame.DID_YOU_PAY))
+            listOf("EXPIRED", "REFUNDING", "REFUNDED").forEach { realtime.deliver(user, purchase(it)) }
+            assertEquals(
+                listOf(
+                    "Did you pay? Open Circaso to finish your top-up.",
+                    "Your top-up wasn't completed. Open Circaso to see what happened.",
+                    "Your USDC couldn't be sent. Your M-Pesa payment is on its way back.",
+                    "Your M-Pesa payment has been sent back",
+                ),
+                push.sent.map { it.second.body },
+            )
+        }
+
+    @Test
     fun `ramp frames push the end of a purchase and of an identity check, never an amount or a reason`() =
         runBlocking {
             val push = RecordingPush()

@@ -33,8 +33,8 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * `payments.partner_calls`. The unique `(order_id, kind)` settles who may send; every later write names the open
- * outcomes in its `WHERE`, so a late answer never overwrites how a call was settled.
+ * `payments.partner_calls`. The unique `(order_id, kind, attempt)` settles who may send; every later write names the
+ * open outcomes in its `WHERE`, so a late answer never overwrites how a call was settled.
  */
 class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRepository {
     override suspend fun claim(call: PartnerCall): Boolean =
@@ -44,6 +44,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
                     it[callId] = call.callId
                     it[orderId] = call.key.orderId.value
                     it[kind] = call.key.kind.name
+                    it[attempt] = call.key.attempt
                     it[partner] = call.key.partner
                     it[network] = call.key.network.name
                     it[partnerOrderId] = call.key.partnerOrderId
@@ -59,6 +60,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
             PartnerCallsTable.update({
                 (PartnerCallsTable.orderId eq call.key.orderId.value) and
                     (PartnerCallsTable.kind eq call.key.kind.name) and
+                    (PartnerCallsTable.attempt eq call.key.attempt) and
                     (PartnerCallsTable.partner eq call.key.partner) and
                     (PartnerCallsTable.network eq call.key.network.name) and
                     (PartnerCallsTable.partnerOrderId eq call.key.partnerOrderId) and
@@ -73,13 +75,32 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
             } > 0
         }
 
-    override suspend fun find(orderId: PaymentOrderId, kind: CallKind): PartnerCall? =
+    override suspend fun find(
+        orderId: PaymentOrderId,
+        kind: CallKind,
+        attempt: Int,
+    ): PartnerCall? =
         database.tx("partner-calls.find") {
             PartnerCallsTable
                 .selectAll()
-                .where { (PartnerCallsTable.orderId eq orderId.value) and (PartnerCallsTable.kind eq kind.name) }
-                .map { it.toCall() }
+                .where {
+                    (PartnerCallsTable.orderId eq orderId.value) and
+                        (PartnerCallsTable.kind eq kind.name) and
+                        (PartnerCallsTable.attempt eq attempt)
+                }.map { it.toCall() }
                 .singleOrNull()
+        }
+
+    override suspend fun ofOrder(orderId: PaymentOrderId): List<PartnerCall> =
+        database.tx("partner-calls.of-order") {
+            PartnerCallsTable
+                .selectAll()
+                .where { PartnerCallsTable.orderId eq orderId.value }
+                .map { it[PartnerCallsTable.firstClaimedAt] to it.toCall() }
+                .toList()
+                // Two in one instant are in the order they can only be made in.
+                .sortedWith(compareBy({ it.first }, { it.second.key.kind }, { it.second.key.attempt }))
+                .map { it.second }
         }
 
     override suspend fun settle(callId: UUID, settlement: CallSettlement): Boolean =
@@ -111,6 +132,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
                     .selectAll()
                     .where {
                         (PartnerCallsTable.outcome inList OPEN) and
+                            (PartnerCallsTable.kind inList CASH_OUTS) and
                             (
                                 (PartnerCallsTable.outcome eq CallOutcome.UNKNOWN.name) or
                                     (PartnerCallsTable.claimedAt less sendingBefore)
@@ -175,6 +197,7 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
                     partner = this[PartnerCallsTable.partner],
                     network = Network.valueOf(this[PartnerCallsTable.network]),
                     partnerOrderId = this[PartnerCallsTable.partnerOrderId],
+                    attempt = this[PartnerCallsTable.attempt],
                 ),
             outcome = CallOutcome.valueOf(this[PartnerCallsTable.outcome]),
             reason = this[PartnerCallsTable.reason]?.let(PartnerRefusal::valueOf),
@@ -186,5 +209,8 @@ class PartnerCallRepositoryImpl(private val database: Database) : PartnerCallRep
 
     private companion object {
         val OPEN = CallOutcome.entries.filterNot { it.isSettled }.map { it.name }
+
+        /** A top-up's are settled by `payments.top-ups`, which reads its order anyway. */
+        val CASH_OUTS = CallKind.entries.filterNot { it.isTopUp }.map { it.name }
     }
 }

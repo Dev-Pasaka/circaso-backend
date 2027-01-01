@@ -1,8 +1,10 @@
 package com.circaso.payments.domain.support
 
+import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpLimits
 import com.circaso.payments.domain.models.ContractMatch
 import com.circaso.payments.domain.models.RouteClosure
 import com.circaso.shared.Asset
@@ -28,6 +30,24 @@ internal object RouteRules {
                 limits.receiveMax,
                 limits.receiveStep,
             ).all { it.currency == route.currency }
+
+    fun areFor(limits: TopUpLimits, route: PayoutRoute): Boolean =
+        listOf(limits.receiveMin, limits.receiveMax).all { it.asset == route.asset } &&
+            listOfNotNull(limits.payMin, limits.payMax, limits.payStep).all { it.currency == route.currency }
+
+    /** [closureOf] for a top-up's [route]. */
+    fun topUpClosureOf(
+        route: PayoutRoute,
+        all: List<PayoutRoute>,
+        network: Network,
+        limits: TopUpLimits?,
+        matchOf: (PayoutRoute) -> ContractMatch,
+    ): RouteClosure? =
+        closureOf(route, all, network, null, matchOf)
+            ?: RouteClosure.OPERATOR_NOT_USED.takeIf {
+                route.kind != PayoutKind.MOBILE_MONEY || route.operator != MobileOperator.SAFARICOM
+            }
+            ?: RouteClosure.LIMITS_UNUSABLE.takeIf { limits != null && !areFor(limits, route) }
 
     /**
      * Why [route] is never used, among [all] the partner lists; null when it is. [matchOf] compares a route's coin

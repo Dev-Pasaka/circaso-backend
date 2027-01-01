@@ -45,7 +45,9 @@ class HandlePartnerOrderChange(
     ): Boolean {
         if (reference == null) return true
         val orderId = PaymentOrderId.parse(reference) ?: return false
-        val made = calls.find(orderId, CallKind.CREATE_ORDER)?.key ?: return false
+        val made =
+            (calls.find(orderId, CallKind.CREATE_ORDER) ?: calls.find(orderId, CallKind.CREATE_TOP_UP))?.key
+                ?: return false
         // The partner's id is still missing when the bell overtakes the answer to our own request.
         val isSameOrder = made.partnerOrderId == null || made.partnerOrderId == partnerOrderId
         return made.partner == partner && made.network == network && isSameOrder

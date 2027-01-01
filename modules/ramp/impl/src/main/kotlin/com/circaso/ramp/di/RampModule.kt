@@ -17,6 +17,8 @@ import com.circaso.integrations.api.TreasuryCustody
 import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
+import com.circaso.payments.api.PartnerTopUps
+import com.circaso.payments.api.TopUpListener
 import com.circaso.ramp.api.Ramp
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.ramp.api.RampEngineAdmin
@@ -207,11 +209,14 @@ import com.circaso.ramp.domain.usecases.AddWithdrawalDestination
 import com.circaso.ramp.domain.usecases.AgreeToPartner
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
+import com.circaso.ramp.domain.usecases.AskWhetherPaid
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
 import com.circaso.ramp.domain.usecases.CancelOrder
+import com.circaso.ramp.domain.usecases.CancelPartnerPurchase
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.ConfirmPartnerPurchase
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -231,6 +236,7 @@ import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerPurchase
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetPricingSettings
 import com.circaso.ramp.domain.usecases.GetRampOverview
@@ -245,6 +251,7 @@ import com.circaso.ramp.domain.usecases.GetTopUp
 import com.circaso.ramp.domain.usecases.GetUserKyc
 import com.circaso.ramp.domain.usecases.GetUserVerifications
 import com.circaso.ramp.domain.usecases.GetWithdrawal
+import com.circaso.ramp.domain.usecases.GivePurchaseMpesaCode
 import com.circaso.ramp.domain.usecases.GoOffline
 import com.circaso.ramp.domain.usecases.GoOnline
 import com.circaso.ramp.domain.usecases.HandleKycNotification
@@ -270,8 +277,10 @@ import com.circaso.ramp.domain.usecases.ListTopUps
 import com.circaso.ramp.domain.usecases.ListWithdrawalDestinations
 import com.circaso.ramp.domain.usecases.ListWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.PromptPartnerPurchase
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.QueueDailySummaries
+import com.circaso.ramp.domain.usecases.QuotePartnerPurchase
 import com.circaso.ramp.domain.usecases.QuotePartnerSale
 import com.circaso.ramp.domain.usecases.ReleaseOrders
 import com.circaso.ramp.domain.usecases.RemovePasskey
@@ -300,6 +309,7 @@ import com.circaso.ramp.domain.usecases.SimulateRouting
 import com.circaso.ramp.domain.usecases.StartMerchantKyc
 import com.circaso.ramp.domain.usecases.StartOffRamp
 import com.circaso.ramp.domain.usecases.StartOnRamp
+import com.circaso.ramp.domain.usecases.StartPartnerPurchase
 import com.circaso.ramp.domain.usecases.StartPartnerSale
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
@@ -311,6 +321,7 @@ import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerPurchaseMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UnlockWithdrawals
@@ -332,13 +343,16 @@ import com.circaso.ramp.presentation.api.RampRatesAdminImpl
 import com.circaso.ramp.presentation.api.RampRealtimeReplay
 import com.circaso.ramp.presentation.api.RampSaleDepositsImpl
 import com.circaso.ramp.presentation.api.RampSecurityAdminImpl
+import com.circaso.ramp.presentation.api.TopUpListenerImpl
 import com.circaso.ramp.presentation.controllers.merchantController
 import com.circaso.ramp.presentation.controllers.partnerConsentController
+import com.circaso.ramp.presentation.controllers.partnerPurchaseController
 import com.circaso.ramp.presentation.controllers.rampController
 import com.circaso.ramp.presentation.events.WalletEventHandler
 import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.MerchantAuthService
 import com.circaso.ramp.presentation.services.MerchantService
+import com.circaso.ramp.presentation.services.PartnerPurchaseService
 import com.circaso.ramp.presentation.services.PartnerSaleService
 import com.circaso.ramp.presentation.services.RampAdminService
 import com.circaso.ramp.presentation.services.RampEngineService
@@ -732,7 +746,10 @@ fun rampModule(config: Config): Module =
         single { Presence(get(), get(), get(), clock, get()) }
         single {
             val koin = this
-            PartnerRoute { koin.getOrNull<PartnerCashOut>() }
+            PartnerRoute(
+                findTopUps = { koin.getOrNull<PartnerTopUps>() },
+                find = { koin.getOrNull<PartnerCashOut>() },
+            )
         }
         single { QuotePartnerSale(get()) }
         single { StartPartnerSale(get(), get(), get(), clock) }
@@ -742,6 +759,15 @@ fun rampModule(config: Config): Module =
         single { AgreeToPartner(get()) }
         single { GetCashOutStanding(get()) }
         single { TellPartnerSaleMoved(get()) }
+        single { QuotePartnerPurchase(get()) }
+        single { StartPartnerPurchase(get(), get(), get(), clock) }
+        single { GetPartnerPurchase(get()) }
+        single { CancelPartnerPurchase(get()) }
+        single { PromptPartnerPurchase(get()) }
+        single { ConfirmPartnerPurchase(get()) }
+        single { GivePurchaseMpesaCode(get()) }
+        single { TellPartnerPurchaseMoved(get()) }
+        single { AskWhetherPaid(get()) }
         single { GetRampStatus(get(), get(), get(), get(), get(), get()) }
         single { StartUserKyc(get(), get(), get()) }
         single { GetUserKyc(get(), get(), get()) }
@@ -880,6 +906,8 @@ fun rampModule(config: Config): Module =
         // Payments asks and tells these (E3): it never depends on the ramp.
         single<CashOutPolicy> { CashOutPolicyImpl(get()) }
         single<CashOutOrderListener> { CashOutOrderListenerImpl(get()) }
+        single { PartnerPurchaseService(get(), get(), get(), get(), get()) }
+        single<TopUpListener> { TopUpListenerImpl(get()) }
         single {
             RampService(
                 getStatus = get(),
@@ -895,6 +923,10 @@ fun rampModule(config: Config): Module =
                 startPartnerSale = get(),
                 getPartnerSale = get(),
                 cancelPartnerSale = get(),
+                quotePartnerPurchase = get(),
+                startPartnerPurchase = get(),
+                getPartnerPurchase = get(),
+                cancelPartnerPurchase = get(),
             )
         }
         single { MerchantAuthService(get(), get(), get(), get()) }
@@ -981,9 +1013,11 @@ fun rampModule(config: Config): Module =
             val merchants = get<MerchantService>()
             val security = get<SecurityService>()
             val sales = get<PartnerSaleService>()
+            val purchases = get<PartnerPurchaseService>()
             RouteContributor { route ->
                 route.rampController(ramp)
                 route.partnerConsentController(sales)
+                route.partnerPurchaseController(purchases)
                 route.merchantController(auth, merchants, get(), security, get())
             }
         }

@@ -32,6 +32,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * asked: [reads] are safe to repeat, and [posts] are the requests that must never be sent twice.
  */
 class FakePaymentPartner(private val networks: Set<Network> = Network.entries.toSet()) : PaymentPartner {
+    /** Null for a partner that only pays out. */
+    @Volatile
+    override var topUps: FakeTopUps? = null
+
     @Volatile
     var routes: Resource<List<PayoutRoute>> = Resource.success(listOf(route()))
 

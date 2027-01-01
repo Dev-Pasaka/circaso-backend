@@ -4,15 +4,18 @@ import com.circaso.integrations.api.PartnerOrder
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.CashOut
+import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PayoutWay
 import com.circaso.payments.domain.models.PreviewAccess
+import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PartnerCallOutcomes
 import com.circaso.payments.domain.ports.PartnerOrderBell
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.ports.PaymentMetrics
+import com.circaso.payments.domain.ports.TopUpAlert
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
 import com.circaso.payments.domain.repositories.SettingsRepository
 import com.circaso.shared.Network
@@ -65,11 +68,15 @@ class MemorySettings : SettingsRepository {
         ordersAllowed: Int?,
         by: String,
         at: Instant,
+        onRamp: OnRampChange,
     ): PaymentSettings? {
         val current = rows[settings.network]?.takeIf { it.version == settings.version } ?: return null
         val after =
             settings.copy(
                 ordersAllowed = ordersAllowed ?: current.ordersAllowed,
+                onRampState = onRamp.state ?: current.onRampState,
+                onRampPartners = onRamp.partners ?: current.onRampPartners,
+                onRampOrdersAllowed = onRamp.ordersAllowed ?: current.onRampOrdersAllowed,
                 updatedBy = by,
                 updatedAt = at,
                 version = current.version + 1,
@@ -77,6 +84,12 @@ class MemorySettings : SettingsRepository {
         rows[settings.network] = after
         isBroken = breaksAfterUpdate
         return after
+    }
+
+    override suspend fun takeOnRampAllowance(network: Network): Boolean {
+        val current = rows[network]?.takeIf { it.onRampOrdersAllowed > 0 } ?: return false
+        rows[network] = current.copy(onRampOrdersAllowed = current.onRampOrdersAllowed - 1)
+        return true
     }
 
     override suspend fun takeAllowance(network: Network): Boolean {
@@ -141,6 +154,16 @@ class RecordingAlerts : PaymentAlerts {
         order: CashOut,
         detail: String?,
     ) = say(listOfNotNull(what.name, detail).joinToString(" "))
+
+    override fun routeClosedToUs(partner: String, network: Network) = say("route-closed $partner $network")
+
+    override fun oneTimeCodeAsked(partner: String, network: Network) = say("one-time-code $partner $network")
+
+    override fun topUp(
+        what: TopUpAlert,
+        order: TopUp,
+        detail: String?,
+    ) = say(listOfNotNull("top-up", what.name, detail).joinToString(" "))
 
     override fun stuck(what: String, reason: String) = say("stuck $what: $reason")
 

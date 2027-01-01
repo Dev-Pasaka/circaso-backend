@@ -66,6 +66,9 @@ Circle splits each wallet key between Circle and the user (2-of-2 MPC). Every ac
 ```kotlin
 interface Wallets {                  // read by the assistant later (Phase B proposals)
     suspend fun hasWallet(userId: UserId): Boolean
+    // What reached the person's own wallet in one transaction, CONFIRMED only (2027-01-01), for payments' top-ups.
+    // The hash is compared without case. Usually one; empty until it lands.
+    suspend fun incoming(userId: UserId, blockchain: String, txHash: String): List<IncomingTransfer>
 }
 ```
 

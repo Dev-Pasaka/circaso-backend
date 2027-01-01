@@ -168,6 +168,7 @@ import com.circaso.wallet.domain.usecases.ExpireUnsignedTransfers
 import com.circaso.wallet.domain.usecases.FindDepositAddress
 import com.circaso.wallet.domain.usecases.FindGroupWallet
 import com.circaso.wallet.domain.usecases.FindGroupWallets
+import com.circaso.wallet.domain.usecases.FindIncoming
 import com.circaso.wallet.domain.usecases.FindSpaceWallet
 import com.circaso.wallet.domain.usecases.FindTransferForOrder
 import com.circaso.wallet.domain.usecases.GetCoinIcon
@@ -529,6 +530,7 @@ fun walletModule(config: Config): Module =
         single { ReplayFrames(get()) }
         single { LookupTransfer(get()) }
         single { FindTransferForOrder(get()) }
+        single { FindIncoming(get()) }
         single { ListNetworks(get(), get()) }
         single { GetNetworkAccess(get()) }
         single { SetNetworkAccess(get(), clock) }
@@ -560,6 +562,7 @@ fun walletModule(config: Config): Module =
                 applyWalletChallenge = get(),
                 findDepositAddress = get(),
                 findTransferForOrder = get(),
+                findIncoming = get(),
             )
         }
         single { FindDepositAddress(get()) }

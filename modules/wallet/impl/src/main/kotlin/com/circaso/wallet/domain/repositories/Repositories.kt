@@ -218,6 +218,13 @@ interface TransactionRepository {
     /** [userId]'s own row [id], or null when there is none or it is someone else's. */
     suspend fun find(userId: UserId, id: UUID): WalletTransaction?
 
+    /** [userId]'s confirmed `IN` rows of the transaction [txHash] (in any case) on [blockchain]. */
+    suspend fun received(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<WalletTransaction>
+
     /** True when an `IN` row already names [transferId] as the transfer that paid it (`transactions_paid_by_idx`). */
     suspend fun isPaidBy(transferId: TransferId): Boolean
 

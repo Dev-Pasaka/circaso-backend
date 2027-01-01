@@ -129,6 +129,56 @@ sealed class RampError(
         ErrorKind.UPSTREAM,
     )
 
+    /** [PartnerUnavailable] for somebody buying: the same code, and what they need to hear. */
+    data object PurchasePartnerUnavailable : RampError(
+        "ramp.partner_unavailable",
+        "Buying isn't available right now. Nothing was taken. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
+    data object PurchasePhoneUnsupported : RampError(
+        "ramp.phone_unsupported",
+        "Buying works when your account's number is a Safaricom M-Pesa number.",
+        ErrorKind.INVALID,
+    )
+
+    /** The partner wants to check the person's identity itself, on its own page. */
+    data object PartnerKycRequired : RampError(
+        "ramp.partner_kyc_required",
+        "Our payment partner needs to check your identity first.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycRefused : RampError(
+        "ramp.partner_kyc_refused",
+        "Our payment partner can't take this amount from you right now.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PromptNotAvailable : RampError(
+        "ramp.prompt_not_available",
+        "Another M-Pesa request can't be sent now.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object ConfirmNotAvailable : RampError(
+        "ramp.confirm_not_available",
+        "This payment can't be confirmed yet.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object MpesaCodeInvalid : RampError(
+        "ramp.mpesa_code_invalid",
+        "Enter the 10 letters and digits from your M-Pesa message.",
+        ErrorKind.INVALID,
+    )
+
+    data object MpesaCodeNotNeeded : RampError(
+        "ramp.mpesa_code_not_needed",
+        "This order doesn't need an M-Pesa code.",
+        ErrorKind.CONFLICT,
+    )
+
     data object QuoteNotFound : RampError("ramp.quote_not_found", "We couldn't find that quote.", ErrorKind.NOT_FOUND)
 
     data object QuoteExpired : RampError(

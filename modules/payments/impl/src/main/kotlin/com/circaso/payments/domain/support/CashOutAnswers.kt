@@ -37,6 +37,7 @@ class CashOutAnswers(
             CallKind.CREATE_ORDER -> driver.giveUp(ours, order?.partnerOrderId)
             CallKind.CONFIRM_DEPOSIT -> confirmed(ours, call, order)
             CallKind.CANCEL_ORDER -> order?.let { driver.apply(ours, it) }
+            CallKind.CREATE_TOP_UP, CallKind.PROMPT_TOP_UP, CallKind.CONFIRM_TOP_UP, CallKind.CANCEL_TOP_UP -> Unit
         }
         return Resource.success(Unit)
     }

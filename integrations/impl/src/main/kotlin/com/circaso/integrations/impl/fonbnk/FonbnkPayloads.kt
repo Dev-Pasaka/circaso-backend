@@ -54,7 +54,11 @@ internal data class CreateOrderBody(
 
 /** The fields of both sides, in one flat object. [phoneNumber] is written `254712345678`. */
 @Serializable
-internal data class OrderFields(val phoneNumber: String, val blockchainWalletAddress: String? = null) {
+internal data class OrderFields(
+    val phoneNumber: String,
+    val blockchainWalletAddress: String? = null,
+    val carrierCode: String? = null,
+) {
     override fun toString(): String = "OrderFields(***)"
 }
 
@@ -113,6 +117,17 @@ internal data class CurrencyCarriers<C>(
 
 @Serializable
 internal data class ChannelCarriers<C>(val type: String = "", val carriers: List<C>? = null)
+
+/** And once more for how a payment is made, whose shape the docs don't show either. */
+@Serializable
+internal data class CurrencyWays(
+    val currencyType: String = "",
+    val currencyCode: String = "",
+    val paymentChannels: List<ChannelWays> = emptyList(),
+)
+
+@Serializable
+internal data class ChannelWays(val type: String = "", val transferTypes: List<String>? = null)
 
 /** A carrier written as an object, by whichever of these names its code has. */
 @Serializable

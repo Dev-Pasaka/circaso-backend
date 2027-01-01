@@ -62,7 +62,8 @@ private fun Route.paymentsReads(payments: PaymentsService) {
             "${roles("FINANCE", "ADMIN")} $NETWORK `offRampState`: `OFF` (nobody starts a payout), `PREVIEW` (only " +
                 "the preview list) or `ON`. A network starts `OFF` with no partner. There are no limits to set: " +
                 "the partner's live ones apply. " +
-                "`ordersAllowed` is how many more orders may be made, whatever the state.",
+                "`ordersAllowed` is how many more orders may be made, whatever the state. `onRampState` and " +
+                "`onRampPartners` are the same switch for topping up, with the same preview list.",
     )
 
     get("preview") {
@@ -112,7 +113,7 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
                 "longer the one in force is `payments.settings_changed`. In force everywhere within about ten " +
                 "seconds. Switching off stops new payouts only: those already started are finished. Turning " +
                 "payments `OFF` is accepted even when a partner is no longer in `offered`. `ordersAllowed` left out " +
-                "stays as it is; each order takes one.",
+                "stays as it is; each order takes one. `onRampState` and `onRampPartners` left out stay as they are.",
     )
 
     put("preview/{userId}") {

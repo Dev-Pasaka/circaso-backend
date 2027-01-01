@@ -26,6 +26,9 @@ interface PaymentPartner {
     /** Whether this server has its keys and it works on [network]. */
     fun isAvailable(network: Network): Boolean
 
+    /** Buying USDC from it; null when it only pays out. */
+    val topUps: TopUpPartner? get() = null
+
     // Reads: safe to repeat.
 
     suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>>
@@ -77,6 +80,9 @@ enum class PartnerRefusal {
 
     /** The partner has the route, but not for our account. */
     ROUTE_CLOSED_TO_US,
+
+    /** The person would first have to type a code the partner sends them, which we don't offer. */
+    ONE_TIME_CODE,
     ACCESS_DENIED,
     CREDENTIALS,
 

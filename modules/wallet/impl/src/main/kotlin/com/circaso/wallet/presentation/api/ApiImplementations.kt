@@ -15,6 +15,7 @@ import com.circaso.shared.WalletNetwork
 import com.circaso.shared.getOrNull
 import com.circaso.shared.networkFilter
 import com.circaso.wallet.api.GroupWalletSummary
+import com.circaso.wallet.api.IncomingTransfer
 import com.circaso.wallet.api.SpaceWalletSummary
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.TransferSummary
@@ -29,6 +30,12 @@ class WalletsImpl(private val directory: WalletDirectoryService) : Wallets {
     override suspend fun hasWallet(userId: UserId): Boolean = directory.hasWallet(userId)
 
     override suspend fun transfer(transferId: TransferId): TransferSummary? = directory.transfer(transferId)
+
+    override suspend fun incoming(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<IncomingTransfer> = directory.incoming(userId, blockchain, txHash)
 
     override suspend fun transferForOrder(orderId: UUID): TransferSummary? = directory.transferForOrder(orderId)
 

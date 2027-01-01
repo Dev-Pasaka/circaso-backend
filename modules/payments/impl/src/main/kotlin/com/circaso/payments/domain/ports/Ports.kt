@@ -6,6 +6,7 @@ import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PayoutWay
+import com.circaso.payments.domain.models.TopUp
 import com.circaso.shared.EventEnvelope
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -61,6 +62,34 @@ enum class OrderAlert {
     DIFFERS,
 }
 
+/** What staff are told about one top-up. */
+enum class TopUpAlert {
+    /** What the partner made isn't what the person accepted, or isn't ours. Nobody was asked to pay it. */
+    ANSWER_REFUSED,
+
+    /** The order went to `REVIEW`. */
+    NEEDS_REVIEW,
+
+    /** The person says they paid, and the partner hasn't said what it found for a while. */
+    CHECKING_LONG,
+
+    /** The partner has the shillings and hasn't sent the USDC for a while. */
+    PAYOUT_DELAYED,
+
+    /** The partner couldn't give the shillings back. */
+    REFUND_FAILED,
+
+    /** The person says they paid, and the order ended unpaid at the partner. */
+    SAID_PAID_THEN_ENDED,
+    MISSING_AT_PARTNER,
+
+    /** Long past its deadline, and the partner still waits. */
+    QUIET,
+
+    /** It waits for the payment, no prompt is known to have gone out, and none can be sent: nobody can pay it. */
+    NO_PROMPT,
+}
+
 /** Tells the people on call that something needs a person. Ids and codes only: never an amount, a person or a key. */
 interface PaymentAlerts {
     /** The partner no longer accepts our keys. */
@@ -68,6 +97,12 @@ interface PaymentAlerts {
 
     /** The partner knows us but won't let us do this. */
     fun accessDenied(partner: String, network: Network)
+
+    /** The partner keeps a route closed to our account. Only the partner can open it. */
+    fun routeClosedToUs(partner: String, network: Network)
+
+    /** The partner's price asks the person for a code it sends them, so nobody can be served until it turns that off. */
+    fun oneTimeCodeAsked(partner: String, network: Network)
 
     /** The partner's USDC contract isn't ours on [blockchain]; the route is closed. */
     fun contractMismatch(
@@ -109,6 +144,12 @@ interface PaymentAlerts {
     fun order(
         what: OrderAlert,
         order: CashOut,
+        detail: String? = null,
+    )
+
+    fun topUp(
+        what: TopUpAlert,
+        order: TopUp,
         detail: String? = null,
     )
 

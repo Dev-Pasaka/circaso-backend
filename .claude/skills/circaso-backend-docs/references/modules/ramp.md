@@ -2012,3 +2012,17 @@ People staff open it to sell their USDC to a company instead of a merchant ([pay
 - **Bound here for payments:** `CashOutPolicy` (the block list, the identity check, an open merchant order) and `CashOutOrderListener` (sends `order.updated`).
 - A confirmed transfer that names a payments order isn't an unknown order here, so nobody is alerted. `ramp.release`, `ramp.payouts` and the merchants' books never see a partner's order.
 - **Codes added:** `ramp.consent_required`, `ramp.consent_outdated`, `ramp.email_unconfirmed` (403, 409, 403), `ramp.phone_unsupported` (400), `ramp.price_changed` (409), `ramp.partner_unavailable` (502).
+
+## As built: buying through a payment partner (2027-01-01, `feat/onramp-orders`)
+
+People staff open it to top up with a company instead of a merchant ([payments.md](payments.md) → "Topping up"; the app: `docs/mobile-integration.md` → "Buying through a payment partner").
+
+- **Who goes where.** `PartnerRoute` asks `PartnerTopUps.isOpenTo` each time. R1 has `onRamp { open, canBuy, route, partner, unsettledOrder }`. Everybody else sees no change.
+- **No merchant instead** (Pasaka, 2027-01-01). Somebody on the partner route never gets a merchant's price or order, not even when the partner is down or none is set: R2 is `ramp.partner_unavailable`, and `canTrade` and `canBuy` are false. A merchant's quote they hold from before is `ramp.quote_expired`; a retry of R3 for an order already made with a merchant still answers that order. An app that doesn't send `acceptsPartner: true` can't finish a partner's order, so for it too R2 is `ramp.partner_unavailable`.
+- **`unsettledOrder`** on R1 is `PartnerTopUps.unsettled`, whatever the route, and null beside an open order. The app asks about it before a new amount; nothing here refuses anything for it.
+- **R3** takes `{ quoteId, phone? }`. For a partner's price the payer is the account's own number and `phone` is ignored; `ramp.phone_unsupported` when that number isn't Safaricom's.
+- **R4, R5, R6** work on these orders too; cancelling is only done when the partner says so.
+- **R12** `POST /ramp/orders/{orderId}/prompt`, **R13** `…/confirm`, **R14** `…/mpesa-code` are only for them.
+- **One open order a person**, over both directions and both routes.
+- **Bound here for payments:** `TopUpListener`: `order.updated` with `route` `PARTNER`, the pushes, and the one reminder (`reminder` `DID_YOU_PAY`).
+- **Codes added:** `ramp.partner_kyc_required`, `ramp.partner_kyc_refused` (403), `ramp.prompt_not_available`, `ramp.confirm_not_available`, `ramp.mpesa_code_not_needed` (409), `ramp.mpesa_code_invalid` (400).

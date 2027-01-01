@@ -5,6 +5,7 @@ import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.data.support.FeeDocuments
+import com.circaso.payments.data.tables.Directions
 import com.circaso.payments.data.tables.OrderEventsTable
 import com.circaso.payments.data.tables.OrdersTable
 import com.circaso.payments.domain.models.CashOut
@@ -49,8 +50,9 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * `payments.orders` and its history. The unique quote, the unique open place and the unique transfer decide between
- * two callers; everything after the insert is written only to a row that is locked.
+ * The cash-outs of `payments.orders` and their history. Every read names the direction: a top-up is never one. The
+ * unique quote, the unique open place and the unique transfer decide between two callers; everything after the insert
+ * is written only to a row that is locked.
  */
 class CashOutRepositoryImpl(private val database: Database) : CashOutRepository {
     override suspend fun insert(order: CashOut, nextCheckAt: Instant?): Boolean =
@@ -114,7 +116,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
         database.tx("orders.lock") {
             OrdersTable
                 .selectAll()
-                .where { OrdersTable.orderId eq orderId.value }
+                .where { isCashOut and (OrdersTable.orderId eq orderId.value) }
                 .forUpdate(ForUpdateOption.ForUpdate)
                 .map { it.toCashOut() }
                 .singleOrNull()
@@ -141,10 +143,19 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
             one { (OrdersTable.userId eq userId.value) and (OrdersTable.holdsSlot eq true) }
         }
 
+    override suspend fun openIdOf(userId: UserId): PaymentOrderId? =
+        database.tx("orders.open-id-of") {
+            OrdersTable
+                .select(OrdersTable.orderId)
+                .where { (OrdersTable.userId eq userId.value) and (OrdersTable.holdsSlot eq true) }
+                .map { PaymentOrderId(it[OrdersTable.orderId]) }
+                .singleOrNull()
+        }
+
     private suspend fun one(condition: () -> Op<Boolean>): CashOut? =
         OrdersTable
             .selectAll()
-            .where(condition())
+            .where(isCashOut and condition())
             .map { it.toCashOut() }
             .singleOrNull()
 
@@ -175,7 +186,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
         limit: Int,
         after: CashOutPageCursor?,
     ): List<CashOut> {
-        val rows = OrdersTable.selectAll().where(wanted)
+        val rows = OrdersTable.selectAll().where(isCashOut and wanted)
         after?.let { cursor ->
             rows.andWhere {
                 (OrdersTable.createdAt less cursor.createdAt) or
@@ -193,7 +204,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
         database.tx("orders.due") {
             OrdersTable
                 .selectAll()
-                .where { OrdersTable.nextCheckAt lessEq now }
+                .where { isCashOut and (OrdersTable.nextCheckAt lessEq now) }
                 .orderBy(OrdersTable.nextCheckAt to SortOrder.ASC)
                 .limit(limit)
                 .map { it.toCashOut() }
@@ -217,7 +228,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
                 OrdersTable
                     .select(OrdersTable.assetMinor)
                     .where {
-                        (OrdersTable.network eq network.name) and
+                        isCashOut and (OrdersTable.network eq network.name) and
                             (
                                 (OrdersTable.state eq CashOutState.REVIEW.name) or
                                     (OrdersTable.fundedAt.isNotNull() and (OrdersTable.state inList UNFINISHED))
@@ -320,6 +331,7 @@ class CashOutRepositoryImpl(private val database: Database) : CashOutRepository 
     }
 
     private companion object {
+        val isCashOut: Op<Boolean> = OrdersTable.direction eq Directions.CASH_OUT
         val UNFINISHED = CashOutState.entries.filterNot { it.isFinal }.map { it.name }
     }
 }

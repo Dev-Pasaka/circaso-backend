@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
  * `GET /ops/payments/settings?network=`. `offRampState`: `OFF`, `PREVIEW` or `ON`. `offRampPartners` are tried in this
  * order; `ordersAllowed` is how many more orders may be made (0: nobody can start). `offered` are the
  * names there are to choose from. `updatedBy` (a staff id) is null until the first change.
+ * `onRampState`, `onRampPartners` and `onRampOrdersAllowed` are the same for topping up, each on its own.
  */
 @Serializable
 data class PaymentSettingsResponse(
@@ -17,6 +18,9 @@ data class PaymentSettingsResponse(
     val version: Long,
     val updatedBy: String? = null,
     val updatedAt: String,
+    val onRampState: String,
+    val onRampPartners: List<String>,
+    val onRampOrdersAllowed: Int,
 )
 
 /** `available`: the server that answered has the partner's keys, and the partner works on the network. */
@@ -25,7 +29,7 @@ data class OfferedPartnerDto(val name: String, val available: Boolean)
 
 /**
  * `PUT /ops/payments/settings?network=`: the whole settings, the `version` they were read at, and why. Without
- * `ordersAllowed` the number stays as it is now.
+ * `ordersAllowed` the number stays as it is now, and so does topping up without `onRampState`, `onRampPartners` or `onRampOrdersAllowed`.
  */
 @Serializable
 data class UpdatePaymentSettingsRequest(
@@ -34,6 +38,9 @@ data class UpdatePaymentSettingsRequest(
     val version: Long,
     val reason: String = "",
     val ordersAllowed: Int? = null,
+    val onRampState: String? = null,
+    val onRampPartners: List<String>? = null,
+    val onRampOrdersAllowed: Int? = null,
 )
 
 /** `GET /ops/payments/preview?network=`, newest first. */
@@ -59,6 +66,42 @@ data class PartnerCheckResponse(
     val available: Boolean,
     val problem: String? = null,
     val routes: List<PartnerRouteDto>,
+    val topUps: TopUpCheckDto? = null,
+)
+
+/**
+ * The same for topping up; null when the partner doesn't do it. `oneTimeCode`: whether the partner lists a code the
+ * payer must type before the M-Pesa prompt, which the app doesn't offer: `NOT_LISTED`, `POSSIBLE` (only a price tells),
+ * `REQUIRED` or `UNKNOWN`.
+ */
+@Serializable
+data class TopUpCheckDto(val problem: String? = null, val oneTimeCode: String, val routes: List<TopUpRouteDto>)
+
+/** [PartnerRouteDto] with a top-up's limits. `closed` may also be `OPERATOR_NOT_USED`: only Safaricom pays one. */
+@Serializable
+data class TopUpRouteDto(
+    val blockchain: String,
+    val asset: String,
+    val kind: String,
+    val countryIso: String,
+    val currency: String,
+    val operator: String? = null,
+    val carrier: String? = null,
+    val tokenAddress: String,
+    val contract: String,
+    val closed: String? = null,
+    val limits: TopUpLimitsDto? = null,
+    val problem: String? = null,
+)
+
+/** The partner's live limits for one top-up, in minor units as strings: `pay` is the shillings, `receive` the coin. */
+@Serializable
+data class TopUpLimitsDto(
+    val payMinMinor: String,
+    val payMaxMinor: String,
+    val payStepMinor: String? = null,
+    val receiveMinMinor: String,
+    val receiveMaxMinor: String,
 )
 
 /**

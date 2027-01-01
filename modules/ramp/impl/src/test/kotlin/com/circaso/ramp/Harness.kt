@@ -84,11 +84,14 @@ import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AgreeToPartner
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
+import com.circaso.ramp.domain.usecases.AskWhetherPaid
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
 import com.circaso.ramp.domain.usecases.CancelOrder
+import com.circaso.ramp.domain.usecases.CancelPartnerPurchase
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.ConfirmPartnerPurchase
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -104,6 +107,7 @@ import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerPurchase
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
@@ -112,6 +116,7 @@ import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetStatement
 import com.circaso.ramp.domain.usecases.GetUserKyc
 import com.circaso.ramp.domain.usecases.GetUserVerifications
+import com.circaso.ramp.domain.usecases.GivePurchaseMpesaCode
 import com.circaso.ramp.domain.usecases.GoOffline
 import com.circaso.ramp.domain.usecases.GoOnline
 import com.circaso.ramp.domain.usecases.HandleKycNotification
@@ -131,7 +136,9 @@ import com.circaso.ramp.domain.usecases.ListRoutingDecisions
 import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
 import com.circaso.ramp.domain.usecases.ListStaffWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.PromptPartnerPurchase
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
+import com.circaso.ramp.domain.usecases.QuotePartnerPurchase
 import com.circaso.ramp.domain.usecases.QuotePartnerSale
 import com.circaso.ramp.domain.usecases.ReleaseOrders
 import com.circaso.ramp.domain.usecases.RemovePasskey
@@ -156,6 +163,7 @@ import com.circaso.ramp.domain.usecases.SimulateRouting
 import com.circaso.ramp.domain.usecases.StartMerchantKyc
 import com.circaso.ramp.domain.usecases.StartOffRamp
 import com.circaso.ramp.domain.usecases.StartOnRamp
+import com.circaso.ramp.domain.usecases.StartPartnerPurchase
 import com.circaso.ramp.domain.usecases.StartPartnerSale
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
@@ -165,6 +173,7 @@ import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerPurchaseMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UpdateEngineSettings
@@ -172,7 +181,9 @@ import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.ramp.domain.usecases.VerifySignInCode
 import com.circaso.ramp.domain.usecases.WithdrawKes
 import com.circaso.ramp.presentation.services.KesWithdrawalService
+import com.circaso.ramp.presentation.services.PartnerPurchaseService
 import com.circaso.ramp.presentation.services.PartnerSaleService
+import com.circaso.ramp.presentation.services.RampService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.shared.Asset
 import com.circaso.shared.Money
@@ -373,7 +384,8 @@ class Harness {
 
     /** Selling through a payment partner (E3): null, as in a process without payments, until a test sets it. */
     var cashOut: FakeCashOut? = null
-    val partnerRoute = PartnerRoute { cashOut }
+    var partnerTopUps: FakeTopUps? = null
+    val partnerRoute = PartnerRoute(findTopUps = { partnerTopUps }, find = { cashOut })
 
     // Selling (2026-11-23).
     val saleFlow =
@@ -482,6 +494,14 @@ class Harness {
     val startPartnerSale = StartPartnerSale(partnerRoute, orders, quotes, clock)
     val getPartnerSale = GetPartnerSale(partnerRoute)
     val cancelPartnerSale = CancelPartnerSale(partnerRoute)
+    val partnerPurchaseService =
+        PartnerPurchaseService(
+            PromptPartnerPurchase(partnerRoute),
+            ConfirmPartnerPurchase(partnerRoute),
+            GivePurchaseMpesaCode(partnerRoute),
+            TellPartnerPurchaseMoved(frames),
+            AskWhetherPaid(frames),
+        )
     val partnerSaleService =
         PartnerSaleService(
             GetPartnerConsent(partnerRoute),
@@ -812,6 +832,28 @@ class Harness {
     // ---- selling (2026-11-23) ----
 
     private var transfers = 0
+
+    /** The app's routes over this harness. */
+    fun rampService() =
+        RampService(
+            getStatus = status,
+            createQuote = createQuote,
+            startOnRamp = startOnRamp,
+            getOrder = getOrder,
+            listOrders = listOrders,
+            cancelOrder = cancelOrder,
+            startUserKyc = startKyc,
+            getUserKyc = getKyc,
+            startOffRamp = startOffRamp,
+            quotePartnerSale = quotePartnerSale,
+            startPartnerSale = startPartnerSale,
+            getPartnerSale = getPartnerSale,
+            cancelPartnerSale = cancelPartnerSale,
+            quotePartnerPurchase = QuotePartnerPurchase(partnerRoute),
+            startPartnerPurchase = StartPartnerPurchase(partnerRoute, orders, quotes, clock),
+            getPartnerPurchase = GetPartnerPurchase(partnerRoute),
+            cancelPartnerPurchase = CancelPartnerPurchase(partnerRoute),
+        )
 
     /**
      * Opens selling on the testnet (round-robin, as buying) with staff's fallback fee table empty, and makes [merchant]

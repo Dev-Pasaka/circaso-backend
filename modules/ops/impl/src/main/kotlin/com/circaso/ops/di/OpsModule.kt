@@ -33,6 +33,7 @@ import com.circaso.ops.domain.usecases.ChangeLimitRule
 import com.circaso.ops.domain.usecases.ChangeTicketStatus
 import com.circaso.ops.domain.usecases.CheckPaymentOrder
 import com.circaso.ops.domain.usecases.CheckPaymentPartner
+import com.circaso.ops.domain.usecases.CheckTopUpOrder
 import com.circaso.ops.domain.usecases.CountPendingSignUps
 import com.circaso.ops.domain.usecases.CreateFeeRule
 import com.circaso.ops.domain.usecases.CreateLimitRule
@@ -72,6 +73,7 @@ import com.circaso.ops.domain.usecases.GetRampSecuritySettings
 import com.circaso.ops.domain.usecases.GetRampSettings
 import com.circaso.ops.domain.usecases.GetRampUserVerification
 import com.circaso.ops.domain.usecases.GetTicket
+import com.circaso.ops.domain.usecases.GetTopUpOrder
 import com.circaso.ops.domain.usecases.GetTransaction
 import com.circaso.ops.domain.usecases.GetUserAccount
 import com.circaso.ops.domain.usecases.GetUserDevices
@@ -89,6 +91,7 @@ import com.circaso.ops.domain.usecases.ListPermissions
 import com.circaso.ops.domain.usecases.ListStaff
 import com.circaso.ops.domain.usecases.ListSupportAccounts
 import com.circaso.ops.domain.usecases.ListTickets
+import com.circaso.ops.domain.usecases.ListTopUpOrders
 import com.circaso.ops.domain.usecases.ListTransactions
 import com.circaso.ops.domain.usecases.ListUserCalls
 import com.circaso.ops.domain.usecases.ListUserGroups
@@ -144,6 +147,7 @@ import com.circaso.ops.presentation.controllers.rampRatesController
 import com.circaso.ops.presentation.controllers.rampSecurityController
 import com.circaso.ops.presentation.controllers.staffController
 import com.circaso.ops.presentation.controllers.ticketController
+import com.circaso.ops.presentation.controllers.topUpOrdersController
 import com.circaso.ops.presentation.controllers.userController
 import com.circaso.ops.presentation.services.AiUsageService
 import com.circaso.ops.presentation.services.AuditService
@@ -167,6 +171,7 @@ import com.circaso.ops.presentation.services.StaffDirectoryService
 import com.circaso.ops.presentation.services.StaffService
 import com.circaso.ops.presentation.services.SupportAccountService
 import com.circaso.ops.presentation.services.TicketService
+import com.circaso.ops.presentation.services.TopUpOrdersService
 import com.circaso.ops.presentation.services.UserService
 import com.circaso.web.OpsRouteContributor
 import com.circaso.web.networkFiltered
@@ -403,6 +408,10 @@ fun opsModule(config: Config): Module =
         single { CheckPaymentOrder(get(), get()) }
         single { PaymentOrdersService(get(), get(), get()) }
         single { PaymentsService(get(), get(), get(), get(), get()) }
+        single { ListTopUpOrders(get()) }
+        single { GetTopUpOrder(get()) }
+        single { CheckTopUpOrder(get(), get()) }
+        single { TopUpOrdersService(get(), get(), get()) }
         single<StaffDirectory> { StaffDirectoryImpl(get()) }
         single<OpsRouteContributor>(named("ops.routes")) {
             val me = get<MeService>()
@@ -426,6 +435,7 @@ fun opsModule(config: Config): Module =
             val rampSecurity = get<RampSecurityService>()
             val payments = get<PaymentsService>()
             val paymentOrders = get<PaymentOrdersService>()
+            val topUpOrders = get<TopUpOrdersService>()
             val emailTemplates = get<EmailTemplateService>()
             OpsRouteContributor { root ->
                 // `?network=MAINNET|TESTNET` narrows any money read to one network; without it, both (2026-11-18).
@@ -450,6 +460,7 @@ fun opsModule(config: Config): Module =
                     route.rampSecurityController(rampSecurity)
                     route.paymentsController(payments)
                     route.paymentOrdersController(paymentOrders, settings)
+                    route.topUpOrdersController(topUpOrders, settings)
                     route.emailTemplateController(emailTemplates)
                 }
             }

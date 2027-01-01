@@ -3,8 +3,10 @@ package com.circaso.payments.data.support
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PayoutWay
+import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
+import com.circaso.payments.domain.ports.TopUpAlert
 import com.circaso.shared.Network
 import org.slf4j.LoggerFactory
 
@@ -18,6 +20,23 @@ class LoggedPaymentAlerts : PaymentAlerts {
 
     override fun accessDenied(partner: String, network: Network) {
         log.error("payment partner denied us access: partner={} network={}", partner, network)
+    }
+
+    override fun routeClosedToUs(partner: String, network: Network) {
+        log.error(
+            "payment partner keeps a route closed to our account, ask it to open it: partner={} network={}",
+            partner,
+            network,
+        )
+    }
+
+    override fun oneTimeCodeAsked(partner: String, network: Network) {
+        log.error(
+            "payment partner asks people for a one-time code, its route is closed until that is off: " +
+                "partner={} network={}",
+            partner,
+            network,
+        )
     }
 
     override fun contractMismatch(
@@ -94,6 +113,26 @@ class LoggedPaymentAlerts : PaymentAlerts {
             order.partnerOrderId,
             order.partnerSide?.status,
             order.funding?.transferId,
+        )
+    }
+
+    override fun topUp(
+        what: TopUpAlert,
+        order: TopUp,
+        detail: String?,
+    ) {
+        log.error(
+            "top-up needs a look: what={} detail={} order={} state={} reason={} partner={} network={} " +
+                "partnerOrder={} partnerStatus={}",
+            what,
+            detail,
+            order.orderId,
+            order.state,
+            order.failureReason?.code,
+            order.partner,
+            order.network,
+            order.partnerOrderId,
+            order.partnerSide?.status,
         )
     }
 

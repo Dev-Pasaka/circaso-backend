@@ -71,7 +71,7 @@ circaso-backend/
 │     ├─ circle/                 user-controlled (StablecoinCustody) and developer-controlled (TreasuryCustody: fee wallets, ramp merchant float)
 │     ├─ payhero/                M-Pesa collections and payouts (MobileCollections; ramp, draft)
 │     ├─ didit/                  KYC (KycProvider, the signed webhook; built 2026-11-22)
-│     ├─ fonbnk/                 payment partner: USDC out to M-Pesa (PaymentPartner, the signed webhook)
+│     ├─ fonbnk/                 payment partner: USDC out to M-Pesa and back (PaymentPartner, the signed webhook)
 │     ├─ exchangerate/           open.er-api.com (ExchangeRates)
 │     ├─ coingecko/              api.coingecko.com (CryptoPrices, CryptoMarkets)
 │     ├─ tavily/                 Tavily search API (WebSearch, Asha)
@@ -1012,6 +1012,7 @@ data class SmsReceipt(val messageId: String, val provider: String)
 | `WebSearch` | Search the public web for Asha's answers about public facts (fees, how USDC or M-Pesa work); only the query is sent | assistant | Tavily (`POST https://api.tavily.com/search`, Bearer key, secret `TAVILY_API_KEY`), chosen by `INTEGRATIONS_SEARCH_PROVIDER` (`tavily`, `log`, `fake`; default `fake`) | Brave Search API |
 | `CallMedia` | Create call sessions and join tokens | calls (later) | Cloudflare Realtime (REST) | LiveKit |
 | `PaymentPartners` / `PaymentPartner` (2026-12-31) | A company that takes a user's USDC and pays shillings out for it: routes, limits, quote, order (reads), and create, confirm, cancel (never sent twice: only through payments' `PartnerCalls`). Its webhook rings `PaymentPartnerNotifications` with ids only | payments | Fonbnk |
+| `TopUpPartner` (2027-01-01) | The same company the other way: it takes shillings over M-Pesa and sends USDC to the person's own wallet (`PaymentPartner.topUps`, null when it only pays out). Routes, limits, quote and order reads are safe to repeat; create, prompt, confirm and cancel never are, and go only through payments' record of such calls. An answer is given as the partner says it, other amounts or another wallet included: the caller decides. | payments | Fonbnk |
 | `MerchantFloat` (draft, decision 2026-11-22) | A partner merchant's float balance, read-only (API key only). Creating the wallet and sending from it go through `TreasuryCustody`, in the ops process | ramp | Circle (REST) | — |
 | `MobileCollections` (draft; the planned `MobileMoney` slot) | Mobile-money payment prompt (M-Pesa STK push), payment status, payout to a phone (`sendPayout`, `lookUpPayout`, `balances`; PayHero/FinoQ since 2026-11-23, unconfirmed until a first real payout). Credentials are passed per call: each merchant brings their own account | ramp | PayHero (REST) | Daraja direct, another aggregator |
 | `ProviderFees` (2026-11-23) | What a collections provider itself charges per collection and per payout, from the tariff it publishes (the fee and where it came from: `LIVE_TABLE`, `CACHED` or `UNKNOWN`; never invented, so the ramp falls back to the admin's table) | ramp | PayHero/FinoQ's public tables (`GET /api/transaction_fees`, `GET api.payhero.africa/api/pricing`; no key; kept in memory, refreshed every 6 hours) | — |

@@ -9,6 +9,7 @@ import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.payments.data.support.FeeDocuments
+import com.circaso.payments.data.tables.Directions
 import com.circaso.payments.data.tables.QuotesTable
 import com.circaso.payments.domain.models.CashOutPrice
 import com.circaso.payments.domain.models.PriceFees
@@ -21,13 +22,14 @@ import com.circaso.shared.UserId
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.r2dbc.insert
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import java.time.Duration
 import java.util.UUID
 
-/** `payments.quotes`: enough of a partner's price to hand it back whole when the order is made. */
+/** The cash-outs of `payments.quotes`: enough of a partner's price to hand it back whole when the order is made. */
 class PriceRepositoryImpl(private val database: Database) : PriceRepository {
     override suspend fun insert(price: CashOutPrice) {
         val route = price.ask.route
@@ -64,7 +66,7 @@ class PriceRepositoryImpl(private val database: Database) : PriceRepository {
         database.tx("quotes.find") {
             QuotesTable
                 .selectAll()
-                .where { QuotesTable.quoteId eq quoteId }
+                .where { (QuotesTable.direction eq Directions.CASH_OUT) and (QuotesTable.quoteId eq quoteId) }
                 .map { it.toPrice() }
                 .singleOrNull()
         }

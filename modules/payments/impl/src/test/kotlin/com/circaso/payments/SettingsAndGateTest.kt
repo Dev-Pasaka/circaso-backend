@@ -4,6 +4,9 @@ import com.circaso.payments.api.OpsOfferedPartner
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.OffRampState
+import com.circaso.payments.domain.models.OnRampChange
+import com.circaso.payments.domain.models.OnRampState
+import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.payments.domain.ports.UsdcContracts
 import com.circaso.payments.domain.support.PartnerReads
@@ -143,6 +146,70 @@ class SettingsAndGateTest {
             for (state in listOf(OffRampState.PREVIEW, OffRampState.ON)) {
                 val refused = assertIs<Resource.Error>(set(state, listOf("gone")))
                 assertIs<PaymentsError.SettingsInvalid>(refused.error)
+            }
+        }
+
+    @Test
+    fun `how many top-ups staff allow is within reason, and left out stays as it is`() =
+        runTest {
+            set(OffRampState.ON)
+
+            suspend fun allow(orders: Int?) =
+                update(rows.rows.getValue(Network.TESTNET), null, "staff", OnRampChange(null, null, orders))
+
+            assertEquals(3, allow(3).getOrNull()?.after?.onRampOrdersAllowed)
+            assertEquals(3, allow(null).getOrNull()?.after?.onRampOrdersAllowed)
+            for (odd in listOf(-1, 1_000_001)) {
+                assertIs<PaymentsError.SettingsInvalid>(assertIs<Resource.Error>(allow(odd)).error)
+            }
+        }
+
+    private suspend fun setOnRamp(
+        state: OnRampState?,
+        names: List<String>? = listOf("acme"),
+        now: PaymentSettings = rows.rows.getValue(Network.TESTNET),
+    ) = update(now, null, "staff", OnRampChange(state, names))
+
+    @Test
+    fun `topping up has its own switch and the same preview list, and cashing out says nothing of it`() =
+        runTest {
+            preview.grant(PreviewAccess(user, Network.TESTNET, "staff", clock.now))
+            set(OffRampState.ON)
+            assertClosed(gate.openOnRamp(user, Network.TESTNET))
+
+            setOnRamp(OnRampState.PREVIEW)
+            val open = assertNotNull(gate.openOnRamp(user, Network.TESTNET).getOrNull())
+            assertEquals(OnRampState.PREVIEW to listOf("acme"), open.onRampState to open.onRampPartners)
+            assertClosed(gate.openOnRamp(UserId.new(), Network.TESTNET))
+            assertClosed(gate.openOnRamp(user, Network.MAINNET))
+
+            setOnRamp(OnRampState.ON, names = null)
+            assertNotNull(gate.openOnRamp(UserId.new(), Network.TESTNET).getOrNull())
+            set(OffRampState.OFF)
+            val kept = assertNotNull(gate.openOnRamp(UserId.new(), Network.TESTNET).getOrNull(), "left out, left as is")
+            assertEquals(listOf("acme"), kept.onRampPartners)
+        }
+
+    @Test
+    fun `either way out can be stopped while the other one's partner is gone, and neither opens with it`() =
+        runTest {
+            set(OffRampState.ON)
+            setOnRamp(OnRampState.ON)
+            rows.rows[Network.TESTNET] =
+                rows.rows.getValue(Network.TESTNET).copy(
+                    offRampPartners = listOf("gone"),
+                    onRampPartners = listOf("gone"),
+                )
+            clock.pass(Duration.ofSeconds(10))
+            val stopped = setOnRamp(OnRampState.OFF, listOf("gone")).getOrNull()?.after
+            assertEquals(OnRampState.OFF to OffRampState.ON, stopped?.let { it.onRampState to it.offRampState })
+            rows.rows[Network.TESTNET] = rows.rows.getValue(Network.TESTNET).copy(onRampState = OnRampState.ON)
+            assertEquals(OffRampState.OFF, set(OffRampState.OFF, listOf("gone")).getOrNull()?.after?.offRampState)
+
+            setOnRamp(OnRampState.OFF, null)
+            for (names in listOf(listOf("gone"), null, listOf("acme", "acme"))) {
+                val refused = assertIs<Resource.Error>(setOnRamp(OnRampState.PREVIEW, names)).error
+                assertTrue("onRampPartners" in assertIs<PaymentsError.SettingsInvalid>(refused).message)
             }
         }
 

@@ -9,7 +9,31 @@ import java.time.Instant
 import java.util.UUID
 
 /** The requests to a partner that must never be sent twice. */
-enum class CallKind { CREATE_ORDER, CONFIRM_DEPOSIT, CANCEL_ORDER }
+enum class CallKind {
+    CREATE_ORDER,
+    CONFIRM_DEPOSIT,
+    CANCEL_ORDER,
+
+    // A top-up's. Their own words, so that each order's requests are only ever read back as what they were.
+    CREATE_TOP_UP,
+
+    /** The one an order may make more of, each with its own number. */
+    PROMPT_TOP_UP,
+    CONFIRM_TOP_UP,
+    CANCEL_TOP_UP,
+    ;
+
+    val isCreate: Boolean get() = this == CREATE_ORDER || this == CREATE_TOP_UP
+
+    val isTopUp: Boolean
+        get() = this == CREATE_TOP_UP || this == PROMPT_TOP_UP || this == CONFIRM_TOP_UP || this == CANCEL_TOP_UP
+
+    /**
+     * Whether one that provably never left may be sent after all. A cash-out's confirmation: without it, USDC the
+     * person already sent isn't paid out. A top-up's, when the person asks again. A create never is.
+     */
+    val mayGoAgain: Boolean get() = this == CONFIRM_DEPOSIT || (isTopUp && !isCreate)
+}
 
 /** What became of such a request. */
 enum class CallOutcome {
@@ -38,7 +62,7 @@ enum class CallOutcome {
 }
 
 /**
- * Which request this is. One order makes at most one of each [kind], at one [partner]. [partnerOrderId] is the order
+ * Which request this is. One order makes at most one of each [kind] and [attempt], at one [partner]. [partnerOrderId] is the order
  * at the partner: unknown while creating it, needed for everything after, or the request could never be read back.
  */
 data class PartnerCallKey(
@@ -47,9 +71,12 @@ data class PartnerCallKey(
     val partner: String,
     val network: Network,
     val partnerOrderId: String?,
+    /** Counts a top-up's prompts from 1; 0 for everything that happens once. */
+    val attempt: Int = 0,
 ) {
     init {
-        require(kind == CallKind.CREATE_ORDER || partnerOrderId != null) { "$kind needs the partner's order id" }
+        require(attempt == 0 || kind == CallKind.PROMPT_TOP_UP) { "$kind happens once" }
+        require(kind.isCreate || partnerOrderId != null) { "$kind needs the partner's order id" }
     }
 }
 

@@ -1,6 +1,8 @@
 package com.circaso.ramp.domain.models
 
 import com.circaso.payments.api.CashOutOffer
+import com.circaso.payments.api.TopUpOffer
+import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.QuoteId
 import com.circaso.ramp.api.RampOrderId
@@ -248,6 +250,8 @@ data class QuoteCommand(
     val assetMinor: Long?,
     /** The number to pay, which a payment partner's price needs (E3). Null: none given, or not a number. */
     val phone: PhoneNumber? = null,
+    /** Buying: the app knows what to do with a payment partner's price (2027-01-01). */
+    val acceptsPartner: Boolean = false,
 )
 
 /** R7's input: the sale's quote and the M-Pesa number to pay, which must be the account's own verified number. */
@@ -298,6 +302,10 @@ data class RampStatus(
     val offRamp: OffRampStatus = OffRampStatus(open = false, merchantOnline = false, limits = limits),
     /** Buying's fee bands (2026-11-24); one band when the fee is flat. */
     val feeBands: List<RampFeeBand> = emptyList(),
+    /** Who would sell to them: a payment partner (2027-01-01), or null for a merchant. */
+    val topUps: TopUpOffer? = null,
+    /** Their newest purchase from a partner that ended while a payment for it may still turn up. It stops nothing. */
+    val unsettledTopUp: TopUpView? = null,
 )
 
 /** R1's `offRamp`. */

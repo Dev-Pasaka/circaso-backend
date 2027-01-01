@@ -10,8 +10,12 @@ import com.circaso.integrations.api.PaymentPartners
 import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
+import com.circaso.payments.api.PartnerKyc
+import com.circaso.payments.api.PartnerTopUps
 import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.payments.api.TopUpListener
+import com.circaso.payments.api.TopUpOrdersAdmin
 import com.circaso.payments.data.metrics.TelemetryPaymentMetrics
 import com.circaso.payments.data.repositories.CashOutRepositoryImpl
 import com.circaso.payments.data.repositories.ConsentRepositoryImpl
@@ -21,6 +25,8 @@ import com.circaso.payments.data.repositories.PaymentsOutboxImpl
 import com.circaso.payments.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.payments.data.repositories.PriceRepositoryImpl
 import com.circaso.payments.data.repositories.SettingsRepositoryImpl
+import com.circaso.payments.data.repositories.TopUpPriceRepositoryImpl
+import com.circaso.payments.data.repositories.TopUpRepositoryImpl
 import com.circaso.payments.data.support.LoggedPaymentAlerts
 import com.circaso.payments.data.support.PaymentsExpiry
 import com.circaso.payments.data.support.SettingsUsdcContracts
@@ -44,6 +50,8 @@ import com.circaso.payments.domain.repositories.PartnerCallRepository
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
 import com.circaso.payments.domain.repositories.PriceRepository
 import com.circaso.payments.domain.repositories.SettingsRepository
+import com.circaso.payments.domain.repositories.TopUpPriceRepository
+import com.circaso.payments.domain.repositories.TopUpRepository
 import com.circaso.payments.domain.support.CashOutAnswers
 import com.circaso.payments.domain.support.CashOutDriver
 import com.circaso.payments.domain.support.CashOutFlow
@@ -51,7 +59,9 @@ import com.circaso.payments.domain.support.CashOutGate
 import com.circaso.payments.domain.support.CashOutRows
 import com.circaso.payments.domain.support.CashOutViews
 import com.circaso.payments.domain.support.LiveLimits
+import com.circaso.payments.domain.support.LiveTopUpLimits
 import com.circaso.payments.domain.support.OrderAlerts
+import com.circaso.payments.domain.support.PartnerBells
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.PartnerChoice
 import com.circaso.payments.domain.support.PartnerReads
@@ -59,39 +69,64 @@ import com.circaso.payments.domain.support.PartnerWordings
 import com.circaso.payments.domain.support.PaymentGate
 import com.circaso.payments.domain.support.RouteContracts
 import com.circaso.payments.domain.support.SettingsBook
+import com.circaso.payments.domain.support.TopUpAtPartner
+import com.circaso.payments.domain.support.TopUpChoice
+import com.circaso.payments.domain.support.TopUpDriver
+import com.circaso.payments.domain.support.TopUpFlow
+import com.circaso.payments.domain.support.TopUpGate
+import com.circaso.payments.domain.support.TopUpRows
+import com.circaso.payments.domain.support.TopUpViews
 import com.circaso.payments.domain.usecases.CancelCashOut
+import com.circaso.payments.domain.usecases.CancelTopUp
 import com.circaso.payments.domain.usecases.CheckCashOutNow
 import com.circaso.payments.domain.usecases.CheckPartner
+import com.circaso.payments.domain.usecases.CheckTopUpNow
 import com.circaso.payments.domain.usecases.CompareCashOuts
+import com.circaso.payments.domain.usecases.ConfirmTopUp
 import com.circaso.payments.domain.usecases.FindCashOutDeposit
 import com.circaso.payments.domain.usecases.FindCashOutPayer
 import com.circaso.payments.domain.usecases.FindCashOutQuoteOwner
 import com.circaso.payments.domain.usecases.FindOpenCashOut
+import com.circaso.payments.domain.usecases.FindTopUpQuoteOwner
+import com.circaso.payments.domain.usecases.FindUnsettledTopUp
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
 import com.circaso.payments.domain.usecases.GetConsent
 import com.circaso.payments.domain.usecases.GetSettings
 import com.circaso.payments.domain.usecases.GetStaffCashOut
+import com.circaso.payments.domain.usecases.GetStaffTopUp
+import com.circaso.payments.domain.usecases.GetTopUp
+import com.circaso.payments.domain.usecases.GetTopUpOffer
+import com.circaso.payments.domain.usecases.GiveMpesaCode
 import com.circaso.payments.domain.usecases.HandleCashOutTransfer
 import com.circaso.payments.domain.usecases.HandlePartnerOrderChange
 import com.circaso.payments.domain.usecases.IsCashOut
 import com.circaso.payments.domain.usecases.IsPartnerRoute
+import com.circaso.payments.domain.usecases.IsTopUpOpen
 import com.circaso.payments.domain.usecases.ListCashOuts
 import com.circaso.payments.domain.usecases.ListPreviewAccess
 import com.circaso.payments.domain.usecases.ListStaffCashOuts
+import com.circaso.payments.domain.usecases.ListStaffTopUps
+import com.circaso.payments.domain.usecases.ListTopUps
 import com.circaso.payments.domain.usecases.PriceCashOut
+import com.circaso.payments.domain.usecases.PriceTopUp
+import com.circaso.payments.domain.usecases.PromptTopUp
 import com.circaso.payments.domain.usecases.ReconcileCalls
 import com.circaso.payments.domain.usecases.RecordConsent
 import com.circaso.payments.domain.usecases.SetPreviewAccess
 import com.circaso.payments.domain.usecases.StartCashOut
+import com.circaso.payments.domain.usecases.StartTopUp
 import com.circaso.payments.domain.usecases.SweepCashOuts
+import com.circaso.payments.domain.usecases.SweepTopUps
 import com.circaso.payments.domain.usecases.UpdateSettings
 import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.payments.presentation.api.CashOutDeposits
 import com.circaso.payments.presentation.api.PartnerCashOutImpl
+import com.circaso.payments.presentation.api.PartnerTopUpsImpl
 import com.circaso.payments.presentation.api.PaymentOrdersAdminImpl
 import com.circaso.payments.presentation.api.PaymentsAdminImpl
 import com.circaso.payments.presentation.api.PaymentsPartnerNotifications
+import com.circaso.payments.presentation.api.TopUpOrdersAdminImpl
 import com.circaso.payments.presentation.events.WalletEventHandler
 import com.circaso.payments.presentation.services.CashOutEventsService
 import com.circaso.payments.presentation.services.CashOutOfferService
@@ -99,6 +134,8 @@ import com.circaso.payments.presentation.services.CashOutService
 import com.circaso.payments.presentation.services.PaymentEventsService
 import com.circaso.payments.presentation.services.PaymentOrdersAdminService
 import com.circaso.payments.presentation.services.PaymentsAdminService
+import com.circaso.payments.presentation.services.TopUpOrdersAdminService
+import com.circaso.payments.presentation.services.TopUpService
 import com.circaso.shared.EventSubscription
 import com.circaso.wallet.api.RampSaleDeposits
 import org.koin.core.module.Module
@@ -153,6 +190,8 @@ fun paymentsModule(): Module =
         single<PriceRepository> { PriceRepositoryImpl(get(named("payments.database"))) }
         single<ConsentRepository> { ConsentRepositoryImpl(get(named("payments.database"))) }
         single<CashOutRepository> { CashOutRepositoryImpl(get(named("payments.database"))) }
+        single<TopUpPriceRepository> { TopUpPriceRepositoryImpl(get(named("payments.database"))) }
+        single<TopUpRepository> { TopUpRepositoryImpl(get(named("payments.database"))) }
         single<PaymentAlerts> { LoggedPaymentAlerts() }
         single<PaymentMetrics> { TelemetryPaymentMetrics(get(), clock) }
         single<UsdcContracts> {
@@ -190,6 +229,7 @@ fun paymentsModule(): Module =
             )
         }
         cashOut(clock)
+        topUp(clock)
 
         // presentation
         single { PaymentsAdminService(get(), get(), get(), get(), get()) }
@@ -210,6 +250,10 @@ fun paymentsModule(): Module =
         single(named("payments.cash-outs")) {
             val events = get<CashOutEventsService>()
             ScheduledJob("payments.cash-outs", CASH_OUTS_INTERVAL) { events.sweep() }
+        }
+        single(named("payments.top-ups")) {
+            val sweep = get<SweepTopUps>()
+            ScheduledJob("payments.top-ups", CASH_OUTS_INTERVAL) { sweep() }
         }
         single(named("payments.compare-cash-outs")) {
             val events = get<CashOutEventsService>()
@@ -282,7 +326,7 @@ private fun Module.cashOut(clock: Clock) {
     single { FindCashOutDeposit(get(), get(), get(), clock) }
     single { CashOutAnswers(get(), get(), get()) }
     single<PartnerCallOutcomes> { get<CashOutAnswers>() }
-    single<PartnerOrderBell> { get<CashOutAnswers>() }
+    single<PartnerOrderBell> { PartnerBells(get(), get(), get<CashOutAnswers>()) }
     single { HandleCashOutTransfer(get(), get(), get()) }
     single { CompareCashOuts(get(), get(), get(), get(), OrderAlerts(get(), clock), clock) }
     single { SweepCashOuts(get(), get(), get(), get(), get(), clock) }
@@ -295,4 +339,81 @@ private fun Module.cashOut(clock: Clock) {
     // Named, because the ramp binds its own beside it; the wallet asks every one there is.
     single<RampSaleDeposits>(named("payments.sale-deposits")) { CashOutDeposits(get()) }
     single<EventSubscription>(named("payments.wallet-events")) { WalletEventHandler(get()).subscription() }
+}
+
+/**
+ * People's own top-ups (2027-01-01). [CashOutPolicy] answers for the same block list and identity check, and
+ * [PartnerKyc] for the partner's own; while either isn't bound, topping up is closed to everybody.
+ */
+private fun Module.topUp(clock: Clock) {
+    single { TopUpViews(get(), get(), clock) }
+    single { TopUpChoice(get(), get(), get(), get(), get(), get()) }
+    single { LiveTopUpLimits(get(), get(), clock) }
+    single {
+        val koin = this
+        TopUpGate(
+            gate = get(),
+            partners = get(),
+            wordings = get(),
+            accounts = get(),
+            phones = get(),
+            alerts = get(),
+            policy = { koin.getOrNull<CashOutPolicy>() },
+            kyc = { koin.getOrNull<PartnerKyc>() },
+        )
+    }
+    single {
+        val koin = this
+        TopUpFlow(
+            orders = get(),
+            transactor = get(),
+            outbox = get(),
+            bus = get(),
+            views = get(),
+            said = get(),
+            clock = clock,
+            listener = { koin.getOrNull<TopUpListener>() },
+        )
+    }
+    single { TopUpDriver(get(), get(), get(), get(), get(), get(), clock) }
+    single { TopUpRows(get(), get(), get(), get()) }
+    single { IsTopUpOpen(get()) }
+    single { GetTopUpOffer(get(), get(), get(), get()) }
+    single { PriceTopUp(get(), get(), get(), get(), get(), get(), clock) }
+    single { FindTopUpQuoteOwner(get(), get()) }
+    single {
+        StartTopUp(
+            gate = get(),
+            choice = get(),
+            rows = get(),
+            contracts = get(),
+            reads = get(),
+            emails = get(),
+            wallets = get(),
+            calls = get(),
+            flow = get(),
+            driver = get(),
+            transactor = get(),
+            views = get(),
+            clock = clock,
+        )
+    }
+    single { GetTopUp(get(), get()) }
+    single { ListTopUps(get(), get()) }
+    single { FindUnsettledTopUp(get(), get(), get(), clock) }
+    single { TopUpAtPartner(get(), get(), get(), get(), clock) }
+    single { PromptTopUp(get(), get(), get(), get(), get(), get(), get(), clock) }
+    single { ConfirmTopUp(get(), get(), get(), get(), get(), clock) }
+    single { CancelTopUp(get(), get(), get()) }
+    single { GiveMpesaCode(get(), get(), get(), get()) }
+    single { SweepTopUps(get(), get(), get(), get(), get(), get(), clock) }
+
+    // presentation
+    single { TopUpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<PartnerTopUps> { PartnerTopUpsImpl(get()) }
+    single { ListStaffTopUps(get()) }
+    single { GetStaffTopUp(get(), get()) }
+    single { CheckTopUpNow(get(), clock) }
+    single { TopUpOrdersAdminService(get(), get(), get()) }
+    single<TopUpOrdersAdmin> { TopUpOrdersAdminImpl(get()) }
 }

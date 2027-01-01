@@ -13,6 +13,7 @@ import com.circaso.infrastructure.impl.http.VendorHttpClients
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.NewPartnerOrder
+import com.circaso.integrations.api.NewTopUpOrder
 import com.circaso.integrations.api.PartnerCustomer
 import com.circaso.integrations.api.PartnerNeed
 import com.circaso.integrations.api.PartnerOrder
@@ -25,6 +26,11 @@ import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpAmount
+import com.circaso.integrations.api.TopUpAsk
+import com.circaso.integrations.api.TopUpNeed
+import com.circaso.integrations.api.TopUpOrder
+import com.circaso.integrations.api.TopUpQuote
 import com.circaso.integrations.impl.integrationsModule
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
@@ -332,6 +338,57 @@ class FonbnkSendsOnceTest {
             assertEquals(1, connections.get(), "on the first one's connection")
             assertEquals(2, posts, "one POST for each call")
         }
+
+    @Test
+    fun `a top-up's create, prompt, confirm and cancel are each asked once, whatever happens to them`() =
+        withFonbnk(timeout = Duration.ofMillis(700)) { fonbnk ->
+            val topUps = fonbnk.topUps!!
+            val net = Network.MAINNET
+            val calls: List<suspend () -> PartnerReply<TopUpOrder>> =
+                listOf(
+                    { topUps.create(net, topUp()) },
+                    { topUps.prompt(net, "order-1") },
+                    { topUps.confirm(net, "order-1") },
+                    { topUps.cancel(net, "order-1") },
+                )
+            for (call in calls) {
+                // Each on its own, or one call's failures would open the circuit for the next.
+                for (next in listOf(Act.Drop, Act.Hang, Act.Answer(503))) {
+                    act = { Act.Answer(400) }
+                    assertIs<PartnerReply.Refused>(call())
+                    act = { next }
+                    val before = posts
+                    assertEquals(PartnerReply.Unknown, call(), "$next")
+                    Thread.sleep(SETTLE_MILLIS)
+                    assertEquals(before + 1, posts, "$next")
+                }
+            }
+        }
+
+    private fun topUp(): NewTopUpOrder {
+        val pay = FiatAmount.ofWholeUnits(650, "KES")
+        val kind = PayoutKind.MOBILE_MONEY
+        val safaricom = MobileOperator.SAFARICOM
+        val route = PayoutRoute("BASE", Asset.USDC, "0xc0", kind, "KE", "KES", safaricom, "ke_safaricom")
+        return NewTopUpOrder(
+            reference = "our-top-up-1",
+            quote =
+                TopUpQuote(
+                    partnerQuoteId = "quote-1",
+                    expiresAt = Instant.EPOCH,
+                    pay = pay,
+                    receive = Money(4_850_000, Asset.USDC),
+                    fees = emptyList(),
+                    coinFees = emptyList(),
+                    needs = TopUpNeed.entries.toSet(),
+                    depositUsd = null,
+                    payoutUsd = null,
+                ),
+            ask = TopUpAsk(route, TopUpAmount.Pay(pay)),
+            payer = PhoneNumber.parse("+254700000001")!!,
+            customer = PartnerCustomer(EMAIL, "KE", IP, WALLET),
+        )
+    }
 
     @Test
     fun `the signature is over the request line as it went over the wire`() =

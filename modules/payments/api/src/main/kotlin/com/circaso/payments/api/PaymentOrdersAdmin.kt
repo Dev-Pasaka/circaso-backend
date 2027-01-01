@@ -86,4 +86,6 @@ data class OpsPartnerCall(
     val refusal: String?,
     val at: Instant,
     val settledAt: Instant?,
+    /** Which of a top-up's prompts, from 1; null for everything that happens once. */
+    val attempt: Int? = null,
 )

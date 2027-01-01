@@ -105,6 +105,30 @@ class PaymentsRoutesTest {
         }
 
     @Test
+    fun `topping up has its own switch, and a page that doesn't know of it changes nothing of it`() =
+        testApplication {
+            application { harness.install(this) }
+            val closed = read("/settings?network=TESTNET").bodyAsText()
+            assertTrue(""""onRampState":"OFF","onRampPartners":[]""" in closed, closed)
+            val both =
+                OPEN.replace(
+                    """"version":0""",
+                    """"version":0,"onRampState":"on","onRampPartners":[" acme"],"onRampOrdersAllowed":2""",
+                )
+            val opened = """"onRampState":"ON","onRampPartners":["acme"],"onRampOrdersAllowed":2"""
+            assertTrue(opened in put(SETTINGS, both).bodyAsText())
+            assertEquals(
+                "v0→v1; offRampState OFF→PREVIEW; offRampPartners none→acme; " +
+                    "onRampState OFF→ON; onRampPartners none→acme; onRampOrdersAllowed 0→2",
+                harness.audit.entries
+                    .single()
+                    .detail,
+            )
+            assertTrue(opened in put(SETTINGS, OPEN.replace(""""version":0""", """"version":1""")).bodyAsText())
+            assertEquals(listOf("ON", null), payments.updates.map { it.onRampState })
+        }
+
+    @Test
     fun `the preview list changes with a reason for a person who exists, and is audited`() =
         testApplication {
             application { harness.install(this) }
@@ -145,6 +169,15 @@ class PaymentsRoutesTest {
             assertTrue(
                 """"limits":{"payMinMinor":"1000000","payMaxMinor":"500000000","receiveMinMinor":"10000",""" +
                     """"receiveMaxMinor":"6000000","receiveStepMinor":"100"}""" in body,
+                body,
+            )
+            assertTrue(
+                """"topUps":{"problem":null,"oneTimeCode":"POSSIBLE","routes":[{"blockchain":"BASE"""" in body,
+                body,
+            )
+            assertTrue(
+                """"limits":{"payMinMinor":"10000","payMaxMinor":"6000000","payStepMinor":"100",""" +
+                    """"receiveMinMinor":"1000000","receiveMaxMinor":"500000000"}""" in body,
                 body,
             )
             assertEquals(listOf("acme" to Network.MAINNET), payments.checks.toList())
