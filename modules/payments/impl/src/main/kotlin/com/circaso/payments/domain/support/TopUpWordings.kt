@@ -33,11 +33,14 @@ class TopUpWordings(private val all: Map<String, TopUpWording>) {
                 SharedDetail.WALLET_ADDRESS,
             )
 
-        /** The names are those of staff's settings. A change of the words is a new version, and not approved. */
+        /**
+         * The names are those of staff's settings. Pasaka approved Fonbnk's words on 2027-01-01. A change of the words
+         * is a new version, and not approved.
+         */
         val IN_FORCE =
             TopUpWordings(
                 mapOf(
-                    "fonbnk" to wording("Fonbnk", version = "fonbnk-topup-2027-01-01", isApproved = false),
+                    "fonbnk" to wording("Fonbnk", version = "fonbnk-topup-2027-01-01", isApproved = true),
                     "local" to wording("Test partner", version = "local-topup-2027-01-01", isApproved = true),
                 ),
             )

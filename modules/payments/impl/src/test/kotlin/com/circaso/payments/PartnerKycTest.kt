@@ -370,13 +370,32 @@ class PartnerKycTest {
     private fun PartnerStanding.asTriple() = Triple(state, consentVersion, passedAt)
 
     @Test
-    fun `the words name every detail that is shared, in a version of their own, and Fonbnk's aren't approved`() {
+    fun `the words name every detail that is shared, in a version of their own, and Fonbnk's are approved`() {
         val fonbnk = assertNotNull(TopUpWordings.IN_FORCE.of("fonbnk"))
-        assertFalse(fonbnk.isApproved, "only Pasaka approves them")
+        assertTrue(fonbnk.isApproved, "approved by Pasaka on 2027-01-01")
+        assertEquals(
+            APPROVED_FONBNK_WORDS,
+            fonbnk.wording.version to fonbnk.wording.title + "\n" + fonbnk.wording.text,
+            "other words need a new version and a new approval",
+        )
         val named = listOf("sign-in email", "country", "IP address", "phone number", "wallet address")
         for (detail in named) assertTrue(detail in fonbnk.wording.text, detail)
         assertEquals(named.size, fonbnk.wording.shares.size)
         val cashOut = PartnerWordings.IN_FORCE
         assertTrue(fonbnk.wording.version != cashOut.of("fonbnk")?.version)
+    }
+
+    private companion object {
+        /** The exact words Pasaka approved. */
+        val APPROVED_FONBNK_WORDS =
+            "fonbnk-topup-2027-01-01" to
+                "Share your details with Fonbnk?\n" +
+                "Fonbnk is the company that takes your shillings from M-Pesa and sends the USDC to your " +
+                "wallet. Once you agree, Circaso gives Fonbnk your sign-in email and your country, to ask " +
+                "whether Fonbnk needs to check your identity. When you top up, it also gives Fonbnk your IP " +
+                "address, your M-Pesa phone number and your wallet address. If Fonbnk needs to check your " +
+                "identity, you give your ID and a photo of your face to Fonbnk yourself, on its own page; " +
+                "Circaso doesn't send them. Fonbnk uses your details to make the payment and to meet its " +
+                "legal duties, and keeps them under its own privacy policy."
     }
 }
