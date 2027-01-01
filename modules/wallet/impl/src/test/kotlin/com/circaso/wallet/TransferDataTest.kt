@@ -285,6 +285,51 @@ class TransferDataTest {
         }
 
     @Test
+    fun `incoming finds a person's own confirmed payment by its transaction, and nobody else's`() =
+        runBlocking<Unit> {
+            val transactions = TransactionRepositoryImpl(database)
+            val (amina, bob) = UserId.new() to UserId.new()
+            val hash = "0xAb" + UUID.randomUUID().toString().replace("-", "")
+
+            fun row(
+                userId: UserId = amina,
+                direction: Direction = Direction.IN,
+                state: TransferState = TransferState.CONFIRMED,
+                blockchain: String = "BASE-SEPOLIA",
+            ) = WalletTransaction(
+                id = UUID.randomUUID(),
+                userId = userId,
+                direction = direction,
+                state = state,
+                amount = Money(9_980_000, Asset.USDC),
+                blockchain = blockchain,
+                counterpartyId = null,
+                counterpartyAddress = "0xabc",
+                transferId = null,
+                circleTxId = null,
+                txHash = hash,
+                chatId = null,
+                origin = TransferOrigin.APP,
+                occurredAt = now,
+            )
+            val own = row()
+            val others =
+                listOf(
+                    row(userId = bob),
+                    row(direction = Direction.OUT),
+                    row(state = TransferState.SUBMITTED),
+                    row(blockchain = "ARB-SEPOLIA"),
+                )
+            (others + own).forEach { assertTrue(transactions.insert(it)) }
+
+            for (written in listOf(hash, hash.lowercase(), hash.uppercase())) {
+                val found = transactions.received(amina, "BASE-SEPOLIA", written)
+                assertEquals(listOf(own.id), found.map { it.id }, written)
+            }
+            assertTrue(transactions.received(amina, "BASE-SEPOLIA", "0xother").isEmpty())
+        }
+
+    @Test
     fun `two W4 requests with one key at once make one transfer and one history row`() =
         runBlocking<Unit> {
             repeat(RACE_RUNS) {

@@ -16,6 +16,7 @@ import com.circaso.wallet.api.PayoutApprovals
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.WalletId
 import com.circaso.wallet.api.WalletOwnerType
+import com.circaso.wallet.domain.models.Direction
 import com.circaso.wallet.domain.models.FeeEntry
 import com.circaso.wallet.domain.models.FeeKind
 import com.circaso.wallet.domain.models.FeeQuote
@@ -400,6 +401,16 @@ class MemoryTransactionRepository : TransactionRepository {
 
     override suspend fun find(userId: UserId, id: UUID): WalletTransaction? =
         rows.firstOrNull { it.id == id && it.userId == userId }
+
+    override suspend fun received(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<WalletTransaction> =
+        rows.filter {
+            it.userId == userId && it.blockchain == blockchain && it.direction == Direction.IN &&
+                it.state == TransferState.CONFIRMED && it.txHash.equals(txHash, ignoreCase = true)
+        }
 
     override suspend fun isPaidBy(transferId: TransferId): Boolean = rows.any { it.paidByTransferId == transferId }
 

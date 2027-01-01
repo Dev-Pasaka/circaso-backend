@@ -29,6 +29,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateStatement
 import org.jetbrains.exposed.v1.r2dbc.insertIgnore
@@ -164,6 +165,25 @@ class TransactionRepositoryImpl(private val database: Database) : TransactionRep
                         (TransactionsTable.network eq network)
                 }.map { it.toTransaction() }
                 .singleOrNull()
+        }
+
+    /** Within one user's rows (`transactions_user_idx`), so the hash needs no index of its own. */
+    override suspend fun received(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<WalletTransaction> =
+        database.tx("transactions.received") {
+            TransactionsTable
+                .selectAll()
+                .where {
+                    (TransactionsTable.userId eq userId.value) and
+                        (TransactionsTable.blockchain eq blockchain) and
+                        (TransactionsTable.direction eq Direction.IN.name) and
+                        (TransactionsTable.state eq TransferState.CONFIRMED.name) and
+                        (TransactionsTable.txHash.lowerCase() eq txHash.lowercase())
+                }.map { it.toTransaction() }
+                .toList()
         }
 
     override suspend fun isPaidBy(transferId: TransferId): Boolean =

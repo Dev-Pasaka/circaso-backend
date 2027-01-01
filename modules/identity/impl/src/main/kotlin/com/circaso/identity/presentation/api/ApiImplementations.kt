@@ -10,6 +10,8 @@ import com.circaso.identity.api.PushRegistrations
 import com.circaso.identity.api.SignInEmail
 import com.circaso.identity.api.SignInEmails
 import com.circaso.identity.api.TokenVerifier
+import com.circaso.identity.api.VerifiedPhone
+import com.circaso.identity.api.VerifiedPhones
 import com.circaso.identity.presentation.services.DirectoryService
 import com.circaso.shared.DeviceId
 import com.circaso.shared.PhoneNumber
@@ -58,4 +60,8 @@ class PushRegistrationsImpl(private val directory: DirectoryService) : PushRegis
 
 class SignInEmailsImpl(private val directory: DirectoryService) : SignInEmails {
     override suspend fun of(userId: UserId): SignInEmail? = directory.signInEmail(userId).getOrNull()
+}
+
+class VerifiedPhonesImpl(private val directory: DirectoryService) : VerifiedPhones {
+    override suspend fun of(userId: UserId): VerifiedPhone? = directory.verifiedPhone(userId).getOrNull()
 }

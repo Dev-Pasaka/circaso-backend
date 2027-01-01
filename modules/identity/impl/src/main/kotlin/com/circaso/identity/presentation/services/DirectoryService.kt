@@ -5,12 +5,14 @@ import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.Principal
 import com.circaso.identity.api.PushRegistration
 import com.circaso.identity.api.SignInEmail
+import com.circaso.identity.api.VerifiedPhone
 import com.circaso.identity.domain.usecases.ClearVoipToken
 import com.circaso.identity.domain.usecases.GetAccountCreatedAt
 import com.circaso.identity.domain.usecases.GetAccountKind
 import com.circaso.identity.domain.usecases.GetAccountStatus
 import com.circaso.identity.domain.usecases.GetPushTarget
 import com.circaso.identity.domain.usecases.GetSignInEmail
+import com.circaso.identity.domain.usecases.GetVerifiedPhone
 import com.circaso.identity.domain.usecases.ResolvePhones
 import com.circaso.identity.domain.usecases.VerifyAccessToken
 import com.circaso.identity.domain.usecases.VerifyAccessTokenAlongside
@@ -33,6 +35,7 @@ class DirectoryService(
     private val verifyAccessTokenAlongside: VerifyAccessTokenAlongside,
     private val clearVoipToken: ClearVoipToken,
     private val getSignInEmail: GetSignInEmail,
+    private val getVerifiedPhone: GetVerifiedPhone,
 ) {
     suspend fun verifyToken(token: String): Resource<Principal> = verifyAccessToken(token)
 
@@ -61,4 +64,6 @@ class DirectoryService(
     suspend fun forgetVoipToken(userId: UserId, voipToken: String): Resource<Unit> = clearVoipToken(userId, voipToken)
 
     suspend fun signInEmail(userId: UserId): Resource<SignInEmail?> = getSignInEmail(userId)
+
+    suspend fun verifiedPhone(userId: UserId): Resource<VerifiedPhone?> = getVerifiedPhone(userId)
 }

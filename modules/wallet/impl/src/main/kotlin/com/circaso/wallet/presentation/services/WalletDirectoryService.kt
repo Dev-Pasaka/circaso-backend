@@ -6,6 +6,7 @@ import com.circaso.messaging.api.ChatId
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.wallet.api.GroupWalletSummary
+import com.circaso.wallet.api.IncomingTransfer
 import com.circaso.wallet.api.SpaceWalletSummary
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.TransferSummary
@@ -16,6 +17,7 @@ import com.circaso.wallet.domain.usecases.CheckFundsBeforeDeletion
 import com.circaso.wallet.domain.usecases.CheckSpaceWalletFunds
 import com.circaso.wallet.domain.usecases.FindDepositAddress
 import com.circaso.wallet.domain.usecases.FindGroupWallet
+import com.circaso.wallet.domain.usecases.FindIncoming
 import com.circaso.wallet.domain.usecases.FindSpaceWallet
 import com.circaso.wallet.domain.usecases.FindTransferForOrder
 import com.circaso.wallet.domain.usecases.HasWallet
@@ -39,12 +41,19 @@ class WalletDirectoryService(
     private val applyWalletChallenge: ApplyWalletChallenge,
     private val findDepositAddress: FindDepositAddress,
     private val findTransferForOrder: FindTransferForOrder,
+    private val findIncoming: FindIncoming,
 ) {
     suspend fun hasWallet(userId: UserId): Boolean = hasWallet.invoke(userId)
 
     suspend fun transfer(transferId: TransferId): TransferSummary? = lookupTransfer(transferId)
 
     suspend fun transferForOrder(orderId: UUID): TransferSummary? = findTransferForOrder(orderId)
+
+    suspend fun incoming(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<IncomingTransfer> = findIncoming(userId, blockchain, txHash)
 
     suspend fun depositAddress(userId: UserId, blockchain: String): String? = findDepositAddress(userId, blockchain)
 

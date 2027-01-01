@@ -105,6 +105,21 @@ class SignInEmail(val value: String) {
     override fun toString(): String = "SignInEmail(***)"
 }
 
+/**
+ * The phone number a person's account is verified with, for one purpose: a payment of their own through a payment
+ * partner they agreed to, which prompts that number (2027-01-01). Never log it, store it or put it on an event; ask
+ * again each time it is needed.
+ */
+interface VerifiedPhones {
+    /** Null unless the account is an `ACTIVE` [AccountKind.PERSON] with a number. */
+    suspend fun of(userId: UserId): VerifiedPhone?
+}
+
+/** As [SignInEmail], so that [value] has to be asked for. */
+class VerifiedPhone(val value: PhoneNumber) {
+    override fun toString(): String = "VerifiedPhone(***)"
+}
+
 /** Device-bound actions; wallet transactions are signed with the Circle PIN instead. */
 interface DeviceSignatures {
     suspend fun verify(
