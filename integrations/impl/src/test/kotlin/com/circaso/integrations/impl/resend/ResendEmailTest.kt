@@ -32,6 +32,9 @@ class ResendEmailTest {
         @SerialName("DEVICE_MODEL") val deviceModel: String? = null,
         @SerialName("CODE") val code: String? = null,
         @SerialName("MINUTES") val minutes: Int? = null,
+        @SerialName("REQUESTED_BY") val requestedBy: String? = null,
+        @SerialName("CONFIRMABLE_FROM") val confirmableFrom: String? = null,
+        @SerialName("EXPIRES_AT") val expiresAt: String? = null,
     )
 
     private var status = 200
@@ -103,6 +106,25 @@ class ResendEmailTest {
                 Json.decodeFromString<Sent>(clients.last.text()).template,
             )
             assertEquals("MerchantSignInCode(***)", Email.MerchantSignInCode("482913", 10).toString())
+        }
+
+    @Test
+    fun `a requested reset tells the owner only when, and the admins also who asked and until when`() =
+        runBlocking<Unit> {
+            val (from, until) = "3 Jan 2027, 10:00 EAT" to "4 Jan 2027, 10:00 EAT"
+            val admin = Email.ResetRequestedAdmin("staff@example.com", from, until)
+            val expected =
+                mapOf(
+                    Email.ResetRequestedOwner(from) to Variables(confirmableFrom = from),
+                    Email.ResetRequestedOwnerNow to Variables(),
+                    admin to Variables(requestedBy = "staff@example.com", confirmableFrom = from, expiresAt = until),
+                )
+            for ((mail, variables) in expected) {
+                email.send("sam@example.com", mail)
+                val template = Json.decodeFromString<Sent>(clients.last.text()).template
+                assertEquals(Template("tpl_${mail.template.name.lowercase()}", variables), template)
+            }
+            assertEquals("ResetRequestedAdmin", admin.toString())
         }
 
     @Test

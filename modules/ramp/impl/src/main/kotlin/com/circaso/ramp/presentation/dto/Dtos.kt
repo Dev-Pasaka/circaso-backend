@@ -21,6 +21,8 @@ data class QuoteRequest(
     val crypto: AmountDto? = null,
     /** Selling where R1's `offRamp.route` is `PARTNER`: the M-Pesa number to pay, the account's own. Else ignored. */
     val phone: String? = null,
+    /** Buying: this app can finish an order with `route` `PARTNER` (2027-01-01). Somebody on that route can't buy without it. */
+    val acceptsPartner: Boolean = false,
 )
 
 @Serializable
@@ -54,6 +56,8 @@ data class QuoteResponse(
     val partnerName: String? = null,
     /** The partner's fees, each in its own unit, already inside the price. Never add them to anything. */
     val partnerFees: List<RampAmount> = emptyList(),
+    /** Buying from a `PARTNER`: the account's own number, which the M-Pesa request goes to. Null otherwise. */
+    val maskedPhone: String? = null,
 )
 
 /** R7 request: the sale's quote and the M-Pesa number to pay, which must be the account's own verified number. */
@@ -74,9 +78,35 @@ data class DepositDto(
     val expiresAt: String,
 )
 
-/** R3 request: the quote to use and the M-Pesa number to prompt, which must be the account's own verified number. */
+/**
+ * R3 request: the quote to use and, for a merchant's, the M-Pesa number to prompt, which must be the account's own
+ * verified number. A `PARTNER` quote ignores `phone`: the payer is always the account's own number.
+ */
 @Serializable
-data class StartOnRampRequest(val quoteId: String, val phone: String)
+data class StartOnRampRequest(val quoteId: String, val phone: String? = null)
+
+/** R14 request: the ten characters M-Pesa's message starts with. */
+@Serializable
+data class MpesaCodeRequest(val code: String) {
+    override fun toString(): String = "MpesaCodeRequest(***)"
+}
+
+/**
+ * What the person may do with a `PARTNER` purchase now. The `...At` times say from when, if nothing changes; null
+ * when it isn't a matter of time. Show a button only while its field is true, and read the order again after each.
+ */
+@Serializable
+data class OrderActionsDto(
+    val sendPrompt: Boolean,
+    val sendAgain: Boolean,
+    val sendAgainAt: String? = null,
+    val confirm: Boolean,
+    val confirmAt: String? = null,
+    val cancel: Boolean,
+    val mpesaCode: Boolean,
+    /** No M-Pesa request can be sent for this order: show that, and "Cancel", instead of "Check your phone". */
+    val noPrompt: Boolean,
+)
 
 @Serializable
 data class OrderResponse(
@@ -106,6 +136,13 @@ data class OrderResponse(
     val route: String = "MERCHANT",
     val partnerName: String? = null,
     val partnerFees: List<RampAmount> = emptyList(),
+    /** Buying from a `PARTNER` only. */
+    val actions: OrderActionsDto? = null,
+    /**
+     * Buying from a `PARTNER` only, whether the shillings left M-Pesa as far as anybody knows: `NONE`, `UNKNOWN`
+     * (never say they weren't charged), `CHARGED` or `RETURNED`.
+     */
+    val charge: String? = null,
 )
 
 @Serializable
@@ -133,8 +170,8 @@ data class LimitsDto(
  *   "submitted, waiting for the answer" from "started, not finished", which are both `PENDING`. While it is true
  *   `canStart` is false and R0 hands out no `session`.
  * - `reason`: a code to word, never the provider's text: `document`, `document_expired`, `document_unreadable`,
- *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `session_expired`,
- *   `resubmission_requested`.
+ *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `identity_unconfirmed`,
+ *   `identity_changed`, `session_expired`, `resubmission_requested`.
  */
 @Serializable
 data class VerificationDto(
@@ -202,6 +239,50 @@ data class RampStatusResponse(
      * receive). `offRampAvailable` above is `canSell`, for apps built before this.
      */
     val offRamp: OffRampStatusDto? = null,
+    /** Buying, with who sells (2027-01-01). `canTrade` above is buying from a merchant only. */
+    val onRamp: OnRampStatusDto? = null,
+)
+
+/**
+ * R1's `onRamp`. `route` `PARTNER`: a payment partner sells to this person, and R2 wants `acceptsPartner`. `canBuy` is
+ * every gate at once but one: the partner may still ask for its own identity check at R2 or R3
+ * (`ramp.partner_kyc_required`).
+ */
+@Serializable
+data class OnRampStatusDto(
+    val open: Boolean,
+    val canBuy: Boolean,
+    val route: String = "MERCHANT",
+    val partner: OnRampPartnerDto? = null,
+    val unsettledOrder: UnsettledOrderDto? = null,
+)
+
+/**
+ * The person's newest purchase from a payment partner that ended `EXPIRED`, `CANCELLED`, `FAILED` or `REVIEW` while a
+ * payment for it may still turn up. The app asks about it before a new amount; the server refuses nothing for it.
+ * `charge` is `UNKNOWN` or `CHARGED`.
+ */
+@Serializable
+data class UnsettledOrderDto(
+    val orderId: String,
+    val state: String,
+    val charge: String,
+    val pay: RampAmount,
+    val createdAt: String,
+)
+
+/** `limits` is null while the partner can't sell: buying isn't available then. */
+@Serializable
+data class OnRampPartnerDto(val name: String, val blockchains: List<String>, val limits: OnRampLimitsDto? = null)
+
+/** The partner's live limits for one purchase. What is paid must be a multiple of `payStep`; null: any amount. */
+@Serializable
+data class OnRampLimitsDto(
+    val payMin: RampAmount,
+    val payMax: RampAmount,
+    val payStep: RampAmount? = null,
+    val receiveMin: RampAmount,
+    val receiveMax: RampAmount,
 )
 
 @Serializable
@@ -263,6 +344,32 @@ data class ConsentResponse(
     val text: String,
     val shares: List<String>,
 )
+
+/**
+ * R11 response. `partner` is the company's name, null while `state` is `OFF`. `consent` is there only when `state` is
+ * `CONSENT`.
+ */
+@Serializable
+data class PartnerKycResponse(
+    val state: String,
+    val partner: String? = null,
+    val consent: PartnerKycConsentDto? = null,
+)
+
+/** The wording to agree to; `shares` as in [ConsentResponse]. */
+@Serializable
+data class PartnerKycConsentDto(
+    val version: String,
+    val title: String,
+    val text: String,
+    val shares: List<String>,
+)
+
+/** R11's link: for the person who asked, once. */
+@Serializable
+data class PartnerKycPageResponse(val state: String, val url: String? = null) {
+    override fun toString(): String = "PartnerKycPageResponse($state, ***)"
+}
 
 /**
  * One band of the ramp fee (2026-11-24): an amount from `from` up to (not including) `to` (null: and up) pays

@@ -3,29 +3,41 @@ package com.circaso.ops.di
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.DatabaseModuleSpec
 import com.circaso.infrastructure.api.Databases
+import com.circaso.infrastructure.api.OpsJob
 import com.circaso.integrations.api.EmailTemplateIds
 import com.circaso.ops.api.StaffDirectory
+import com.circaso.ops.data.repositories.ApprovalRepositoryImpl
 import com.circaso.ops.data.repositories.AuditRepositoryImpl
 import com.circaso.ops.data.repositories.EmailTemplateRepositoryImpl
+import com.circaso.ops.data.repositories.LoggedApprovalAlerts
 import com.circaso.ops.data.repositories.LoggedEmailTemplateWarnings
 import com.circaso.ops.data.repositories.StaffRepositoryImpl
+import com.circaso.ops.data.tables.ApprovalNoticesTable
+import com.circaso.ops.data.tables.ApprovalsTable
 import com.circaso.ops.data.tables.AuditLogTable
 import com.circaso.ops.data.tables.EmailTemplatesTable
 import com.circaso.ops.data.tables.StaffTable
+import com.circaso.ops.domain.ports.ApprovalAlerts
 import com.circaso.ops.domain.ports.EmailTemplateWarnings
+import com.circaso.ops.domain.repositories.ApprovalRepository
 import com.circaso.ops.domain.repositories.AuditRepository
 import com.circaso.ops.domain.repositories.EmailTemplateRepository
 import com.circaso.ops.domain.repositories.StaffRepository
 import com.circaso.ops.domain.support.AiPricing
+import com.circaso.ops.domain.support.ApprovalNotifier
+import com.circaso.ops.domain.support.ApprovalRules
+import com.circaso.ops.domain.support.ApprovedActions
 import com.circaso.ops.domain.support.AuditTrail
 import com.circaso.ops.domain.support.EmailTemplateBook
 import com.circaso.ops.domain.support.OpsSettings
+import com.circaso.ops.domain.support.OwnAccounts
 import com.circaso.ops.domain.support.StaffRoster
 import com.circaso.ops.domain.support.TicketViews
 import com.circaso.ops.domain.support.TransferParties
 import com.circaso.ops.domain.support.UserViews
 import com.circaso.ops.domain.usecases.AddFeeDestination
 import com.circaso.ops.domain.usecases.AddStaff
+import com.circaso.ops.domain.usecases.ApplyApproval
 import com.circaso.ops.domain.usecases.AssignTicket
 import com.circaso.ops.domain.usecases.BlockRampUser
 import com.circaso.ops.domain.usecases.ChangeFeeRule
@@ -33,6 +45,9 @@ import com.circaso.ops.domain.usecases.ChangeLimitRule
 import com.circaso.ops.domain.usecases.ChangeTicketStatus
 import com.circaso.ops.domain.usecases.CheckPaymentOrder
 import com.circaso.ops.domain.usecases.CheckPaymentPartner
+import com.circaso.ops.domain.usecases.CheckTopUpOrder
+import com.circaso.ops.domain.usecases.ClearRampPersonHold
+import com.circaso.ops.domain.usecases.ConfirmApproval
 import com.circaso.ops.domain.usecases.CountPendingSignUps
 import com.circaso.ops.domain.usecases.CreateFeeRule
 import com.circaso.ops.domain.usecases.CreateLimitRule
@@ -49,6 +64,7 @@ import com.circaso.ops.domain.usecases.GetEmailTemplateId
 import com.circaso.ops.domain.usecases.GetFeeWallets
 import com.circaso.ops.domain.usecases.GetFinanceReport
 import com.circaso.ops.domain.usecases.GetGroup
+import com.circaso.ops.domain.usecases.GetPartnerKyc
 import com.circaso.ops.domain.usecases.GetPaymentOrder
 import com.circaso.ops.domain.usecases.GetPaymentPreviewAccess
 import com.circaso.ops.domain.usecases.GetPaymentSettings
@@ -61,6 +77,7 @@ import com.circaso.ops.domain.usecases.GetRampMerchantSummary
 import com.circaso.ops.domain.usecases.GetRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.GetRampMerchants
 import com.circaso.ops.domain.usecases.GetRampOverview
+import com.circaso.ops.domain.usecases.GetRampPersonHold
 import com.circaso.ops.domain.usecases.GetRampPreviewAccess
 import com.circaso.ops.domain.usecases.GetRampPricing
 import com.circaso.ops.domain.usecases.GetRampProviderFees
@@ -72,11 +89,15 @@ import com.circaso.ops.domain.usecases.GetRampSecuritySettings
 import com.circaso.ops.domain.usecases.GetRampSettings
 import com.circaso.ops.domain.usecases.GetRampUserVerification
 import com.circaso.ops.domain.usecases.GetTicket
+import com.circaso.ops.domain.usecases.GetTopUpOrder
 import com.circaso.ops.domain.usecases.GetTransaction
 import com.circaso.ops.domain.usecases.GetUserAccount
 import com.circaso.ops.domain.usecases.GetUserDevices
 import com.circaso.ops.domain.usecases.GetUserWallets
 import com.circaso.ops.domain.usecases.GetWalletNetworks
+import com.circaso.ops.domain.usecases.KeepRampMerchantOwner
+import com.circaso.ops.domain.usecases.KeepRampUserOwner
+import com.circaso.ops.domain.usecases.ListApprovals
 import com.circaso.ops.domain.usecases.ListAudit
 import com.circaso.ops.domain.usecases.ListEmailTemplates
 import com.circaso.ops.domain.usecases.ListFeeDestinations
@@ -89,6 +110,7 @@ import com.circaso.ops.domain.usecases.ListPermissions
 import com.circaso.ops.domain.usecases.ListStaff
 import com.circaso.ops.domain.usecases.ListSupportAccounts
 import com.circaso.ops.domain.usecases.ListTickets
+import com.circaso.ops.domain.usecases.ListTopUpOrders
 import com.circaso.ops.domain.usecases.ListTransactions
 import com.circaso.ops.domain.usecases.ListUserCalls
 import com.circaso.ops.domain.usecases.ListUserGroups
@@ -97,8 +119,10 @@ import com.circaso.ops.domain.usecases.ListUserTransfers
 import com.circaso.ops.domain.usecases.NoteOnTicket
 import com.circaso.ops.domain.usecases.OpenDiagnosticLog
 import com.circaso.ops.domain.usecases.RecordDevLogin
+import com.circaso.ops.domain.usecases.RefuseApproval
 import com.circaso.ops.domain.usecases.RemoveFeeDestination
 import com.circaso.ops.domain.usecases.ReplyToTicket
+import com.circaso.ops.domain.usecases.RequestApproval
 import com.circaso.ops.domain.usecases.ResetRampMerchantVerification
 import com.circaso.ops.domain.usecases.ResetRampUserVerification
 import com.circaso.ops.domain.usecases.ResolveRampOrder
@@ -111,6 +135,7 @@ import com.circaso.ops.domain.usecases.SetUserNetworkAccess
 import com.circaso.ops.domain.usecases.SignInStaff
 import com.circaso.ops.domain.usecases.SimulateRampRouting
 import com.circaso.ops.domain.usecases.SuspendUser
+import com.circaso.ops.domain.usecases.TellOfApprovals
 import com.circaso.ops.domain.usecases.UnblockRampUser
 import com.circaso.ops.domain.usecases.UnlockRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.UnsuspendUser
@@ -122,10 +147,12 @@ import com.circaso.ops.domain.usecases.UpdateRampSecuritySettings
 import com.circaso.ops.domain.usecases.UpdateRampSettings
 import com.circaso.ops.domain.usecases.UpdateStaff
 import com.circaso.ops.domain.usecases.UpdateWalletNetwork
+import com.circaso.ops.domain.usecases.WithdrawApproval
 import com.circaso.ops.domain.usecases.WithdrawFees
 import com.circaso.ops.presentation.api.StaffDirectoryImpl
 import com.circaso.ops.presentation.api.StoredEmailTemplateIds
 import com.circaso.ops.presentation.controllers.aiUsageController
+import com.circaso.ops.presentation.controllers.approvalController
 import com.circaso.ops.presentation.controllers.callController
 import com.circaso.ops.presentation.controllers.dashboardController
 import com.circaso.ops.presentation.controllers.diagnosticController
@@ -144,8 +171,10 @@ import com.circaso.ops.presentation.controllers.rampRatesController
 import com.circaso.ops.presentation.controllers.rampSecurityController
 import com.circaso.ops.presentation.controllers.staffController
 import com.circaso.ops.presentation.controllers.ticketController
+import com.circaso.ops.presentation.controllers.topUpOrdersController
 import com.circaso.ops.presentation.controllers.userController
 import com.circaso.ops.presentation.services.AiUsageService
+import com.circaso.ops.presentation.services.ApprovalService
 import com.circaso.ops.presentation.services.AuditService
 import com.circaso.ops.presentation.services.CallService
 import com.circaso.ops.presentation.services.DashboardService
@@ -167,7 +196,9 @@ import com.circaso.ops.presentation.services.StaffDirectoryService
 import com.circaso.ops.presentation.services.StaffService
 import com.circaso.ops.presentation.services.SupportAccountService
 import com.circaso.ops.presentation.services.TicketService
+import com.circaso.ops.presentation.services.TopUpOrdersService
 import com.circaso.ops.presentation.services.UserService
+import com.circaso.shared.getOrThrow
 import com.circaso.web.OpsRouteContributor
 import com.circaso.web.networkFiltered
 import org.koin.core.module.Module
@@ -175,13 +206,21 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import java.math.BigDecimal
 import java.time.Clock
+import java.time.Duration
 import java.time.LocalDate
 
 /** Schema `ops`: the staff list, the audit log and the email template ids. It publishes no events, so it has no outbox. */
 internal val opsDatabaseSpec =
     DatabaseModuleSpec(
         schema = "ops",
-        tables = listOf(StaffTable, AuditLogTable, EmailTemplatesTable),
+        tables =
+            listOf(
+                StaffTable,
+                AuditLogTable,
+                EmailTemplatesTable,
+                ApprovalsTable,
+                ApprovalNoticesTable,
+            ),
         migrationsLocation = "classpath:db/ops",
     )
 
@@ -220,6 +259,9 @@ fun opsSettings(config: Config): OpsSettings =
                 .toSet(),
     )
 
+/** `ops.approval-notices` (ops process): how often an email that couldn't be sent is looked for; each has its pause. */
+private val APPROVAL_NOTICES_INTERVAL: Duration = Duration.ofMinutes(1)
+
 /**
  * The ops module's Koin bindings: its database spec, `StaffDirectory` for the ops gateway, and every staff route as one
  * [OpsRouteContributor]. Bound in both processes (so the app's `Migrate` and readiness see the schema), but only the
@@ -240,11 +282,23 @@ fun opsModule(config: Config): Module =
         single<StaffRepository> { StaffRepositoryImpl(get(named("ops.database"))) }
         single<AuditRepository> { AuditRepositoryImpl(get(named("ops.database"))) }
         single<EmailTemplateRepository> { EmailTemplateRepositoryImpl(get(named("ops.database"))) }
+        single<ApprovalRepository> { ApprovalRepositoryImpl(get(named("ops.database"))) }
+        single<ApprovalAlerts> { LoggedApprovalAlerts() }
         single<EmailTemplateWarnings> { LoggedEmailTemplateWarnings() }
 
         // domain
         single { StaffRoster(get(), settings) }
         single { AuditTrail(get(), clock) }
+        single { ApprovalRules(get(), settings, clock) }
+        single { ApprovedActions(get(), get(), get(), get(), clock) }
+        single { ListApprovals(get(), get(), clock) }
+        single { ApprovalNotifier(get(), get(), get(), get(), get(), settings, get(), clock) }
+        single { RequestApproval(get(), get(), get(), get(), get(), get(), clock) }
+        single { TellOfApprovals(get(), get(), clock) }
+        single { ConfirmApproval(get(), get(), get(), get(), clock) }
+        single { ApplyApproval(get(), get(), get(), clock) }
+        single { RefuseApproval(get(), get(), get(), clock) }
+        single { WithdrawApproval(get(), get(), get(), clock) }
         single { UserViews(get(), get(), get(), get()) }
         single { TicketViews(get(), get()) }
         single { TransferParties(get(), get()) }
@@ -307,6 +361,11 @@ fun opsModule(config: Config): Module =
         single { CallService(get(), get()) }
         single { DiagnosticService(get(), get()) }
         single { StaffService(get(), get(), get()) }
+        single { ApprovalService(get(), get(), get(), get(), get(), get(), get()) }
+        single(named("ops.approval-notices")) {
+            val service = get<ApprovalService>()
+            OpsJob("ops.approval-notices", APPROVAL_NOTICES_INTERVAL) { service.tell().getOrThrow() }
+        }
         single { AuditService(get()) }
         single { SupportAccountService(get(), get()) }
         single { FeeService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
@@ -347,6 +406,11 @@ fun opsModule(config: Config): Module =
         single { UnblockRampUser(get(), get()) }
         single { ResetRampUserVerification(get(), get()) }
         single { ResetRampMerchantVerification(get(), get()) }
+        single { KeepRampUserOwner(get(), get()) }
+        single { KeepRampMerchantOwner(get(), get()) }
+        single { OwnAccounts(get(), get()) }
+        single { GetRampPersonHold(get(), get(), get(), get(), get()) }
+        single { ClearRampPersonHold(get(), get(), get(), get(), get()) }
         single { ResolveRampOrder(get(), get()) }
         single { GetRampProviderFees(get()) }
         single {
@@ -367,6 +431,10 @@ fun opsModule(config: Config): Module =
                 unblockRampUser = get(),
                 resetRampUserVerification = get(),
                 resetRampMerchantVerification = get(),
+                keepRampUserOwner = get(),
+                keepRampMerchantOwner = get(),
+                getRampPersonHold = get(),
+                clearRampPersonHold = get(),
                 resolveRampOrder = get(),
                 getRampMerchantWithdrawals = get(),
                 getRampProviderFees = get(),
@@ -402,7 +470,12 @@ fun opsModule(config: Config): Module =
         single { GetPaymentOrder(get()) }
         single { CheckPaymentOrder(get(), get()) }
         single { PaymentOrdersService(get(), get(), get()) }
-        single { PaymentsService(get(), get(), get(), get(), get()) }
+        single { GetPartnerKyc(get(), get(), get()) }
+        single { PaymentsService(get(), get(), get(), get(), get(), get()) }
+        single { ListTopUpOrders(get()) }
+        single { GetTopUpOrder(get()) }
+        single { CheckTopUpOrder(get(), get()) }
+        single { TopUpOrdersService(get(), get(), get()) }
         single<StaffDirectory> { StaffDirectoryImpl(get()) }
         single<OpsRouteContributor>(named("ops.routes")) {
             val me = get<MeService>()
@@ -426,7 +499,9 @@ fun opsModule(config: Config): Module =
             val rampSecurity = get<RampSecurityService>()
             val payments = get<PaymentsService>()
             val paymentOrders = get<PaymentOrdersService>()
+            val topUpOrders = get<TopUpOrdersService>()
             val emailTemplates = get<EmailTemplateService>()
+            val approvals = get<ApprovalService>()
             OpsRouteContributor { root ->
                 // `?network=MAINNET|TESTNET` narrows any money read to one network; without it, both (2026-11-18).
                 root.networkFiltered {
@@ -450,7 +525,9 @@ fun opsModule(config: Config): Module =
                     route.rampSecurityController(rampSecurity)
                     route.paymentsController(payments)
                     route.paymentOrdersController(paymentOrders, settings)
+                    route.topUpOrdersController(topUpOrders, settings)
                     route.emailTemplateController(emailTemplates)
+                    route.approvalController(approvals, settings, clock)
                 }
             }
         }

@@ -3,12 +3,15 @@ package com.circaso.payments
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.NewPartnerOrder
+import com.circaso.integrations.api.PartnerCheckLevel
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PartnerVerification
+import com.circaso.integrations.api.PartnerVerificationAsk
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PayoutAsk
@@ -17,6 +20,8 @@ import com.circaso.integrations.api.PayoutRoute
 import com.circaso.payments.api.SharedDetail
 import com.circaso.payments.domain.support.PartnerWording
 import com.circaso.payments.domain.support.PartnerWordings
+import com.circaso.payments.domain.support.TopUpWording
+import com.circaso.payments.domain.support.TopUpWordings
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
@@ -32,6 +37,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * asked: [reads] are safe to repeat, and [posts] are the requests that must never be sent twice.
  */
 class FakePaymentPartner(private val networks: Set<Network> = Network.entries.toSet()) : PaymentPartner {
+    /** Null for a partner that only pays out. */
+    @Volatile
+    override var topUps: FakeTopUps? = null
+
     @Volatile
     var routes: Resource<List<PayoutRoute>> = Resource.success(listOf(route()))
 
@@ -80,6 +89,20 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
     override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> {
         reads += "quote $network"
         return pricing(ask)
+    }
+
+    /** What the partner says of a person; a test changes it. */
+    @Volatile
+    var verifying: suspend (PartnerVerificationAsk) -> Resource<PartnerVerification> = {
+        Resource.success(verification())
+    }
+
+    val verified = CopyOnWriteArrayList<PartnerVerificationAsk>()
+
+    override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
+        reads += "verification $network"
+        verified += ask
+        return verifying(ask)
     }
 
     /** What the partner was handed with each create. */
@@ -143,6 +166,16 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
     }
 
     companion object {
+        /** Nobody has done anything there yet, and nothing is needed. */
+        fun verification(
+            isOn: Boolean = true,
+            passed: PartnerCheckLevel? = null,
+            required: PartnerCheckLevel? = null,
+            isLimitReached: Boolean = false,
+            isInProgress: Boolean = false,
+            pageUrl: String? = "https://partner.test/page",
+        ) = PartnerVerification(isOn, passed, required, isLimitReached, isInProgress, pageUrl)
+
         const val USDC = "0xAbCdEf0000000000000000000000000000000001"
 
         fun route(
@@ -256,3 +289,11 @@ class FakePartners(private val all: Map<String, PaymentPartner>) : PaymentPartne
 
     override fun named(name: String): PaymentPartner? = all[name]
 }
+
+/** Words for topping up through each partner named, and whether they are approved. */
+fun topUpWordingsFor(vararg names: Pair<String, Boolean>): TopUpWordings =
+    TopUpWordings(
+        names.associate { (name, isApproved) ->
+            name to TopUpWording(checkNotNull(wordingsFor(name).of(name)), isApproved)
+        },
+    )

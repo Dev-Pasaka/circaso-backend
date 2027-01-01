@@ -6,12 +6,18 @@ import com.circaso.infrastructure.api.ScheduledJob
 import com.circaso.infrastructure.impl.config.EnvConfig
 import com.circaso.infrastructure.impl.config.EnvSecrets
 import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.CustodyDirection
+import com.circaso.integrations.api.CustodyNotifications
+import com.circaso.integrations.api.CustodyTransaction
+import com.circaso.integrations.api.CustodyTransactionState
 import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.SmsGateway
 import com.circaso.integrations.impl.dev.FakeSms
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
+import com.circaso.payments.api.OpsTopUp
 import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.payments.api.TopUpOrdersAdmin
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -36,6 +42,7 @@ import org.koin.ktor.ext.getKoin
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.utility.DockerImageName
 import java.security.KeyPairGenerator
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlin.test.Test
@@ -51,6 +58,9 @@ import kotlin.test.assertTrue
  */
 class PartnerCashOutWiringTest {
     private companion object {
+        const val TOP_UP_ASK =
+            """{"direction":"ON_RAMP","blockchain":"BASE-SEPOLIA","fiat":{"amount":"1000"},"acceptsPartner":true}"""
+        val CAN_BUY = Regex("\"onRamp\":\\{\"open\":true,\"canBuy\":true,\"route\":\"PARTNER\"")
         val redis: GenericContainer<*> =
             GenericContainer(DockerImageName.parse("valkey/valkey:8-alpine")).withExposedPorts(6379).also { it.start() }
 
@@ -251,6 +261,323 @@ class PartnerCashOutWiringTest {
             val page = assertNotNull(staff.orders(Network.TESTNET, emptySet(), 10, null).getOrNull())
             assertEquals(1, page.ordersAtRisk, "the one a person must look at")
             open(koin, "OFF", allowed = 0)
+            // Having agreed to cash out counts for nothing here.
+            openTopUps(koin, "ON")
+            agreeToTopUp(koin, buyer)
+            openTopUps(koin, "OFF", allowed = 0)
+        }
+
+    private suspend fun openTopUps(
+        koin: Koin,
+        state: String,
+        allowed: Int = 5,
+    ) {
+        val admin = koin.get<PaymentsAdmin>()
+        val now = assertNotNull(admin.settings(Network.TESTNET).getOrNull())
+        val update =
+            OpsPaymentSettingsUpdate(
+                network = Network.TESTNET,
+                offRampState = "OFF",
+                offRampPartners = listOf("local"),
+                version = now.version,
+                onRampState = state,
+                onRampPartners = listOf("local"),
+                onRampOrdersAllowed = allowed,
+            )
+        assertIs<Resource.Success<*>>(admin.updateSettings(update, UUID.randomUUID()))
+    }
+
+    /** A buyer with a wallet, once this server has followed the settings. */
+    private suspend fun ApplicationTestBuilder.readyBuyer(koin: Koin): Buyer {
+        val buyer = signUp(koin.get<SmsGateway>() as FakeSms)
+        client.post("/v1/wallet") { asBuyer(buyer, "{}") }
+        assertTrue("\"status\":\"ACTIVE\"" in read(buyer, "/v1/wallet"))
+        var status = ""
+        repeat(30) {
+            if (!CAN_BUY.containsMatchIn(status)) {
+                delay(500)
+                status = read(buyer, "/v1/ramp")
+            }
+        }
+        assertTrue(CAN_BUY.containsMatchIn(status), status)
+        return buyer
+    }
+
+    /** A request with [key] as its Idempotency-Key; a new one by itself. */
+    private suspend fun ApplicationTestBuilder.tap(
+        buyer: Buyer,
+        path: String,
+        body: String? = null,
+        key: String = UUID.randomUUID().toString(),
+    ): Pair<HttpStatusCode, String> {
+        val answer =
+            client.post(path) {
+                asBuyer(buyer)
+                header("Idempotency-Key", key)
+                body?.let {
+                    contentType(ContentType.Application.Json)
+                    setBody(it)
+                }
+            }
+        return answer.status to answer.bodyAsText()
+    }
+
+    private suspend fun ApplicationTestBuilder.topUpPrice(buyer: Buyer): String =
+        """{"quoteId":"${field(send(buyer, "/v1/ramp/quotes", TOP_UP_ASK), "quoteId")}"}"""
+
+    /**
+     * The gateway forgets an Idempotency-Key after a 500, so the repeat runs the whole request again: our own record
+     * of what was sent, and nothing else, keeps the person from being asked for the money twice.
+     */
+    @Test
+    fun `a top-up's request that ended in a 500 is never sent again, with the same key or a new one`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            val falling = FallingServer()
+            var started: Koin? = null
+            application {
+                falling.install(this)
+                circasoServe(AppConfig(), EnvConfig(env), EnvSecrets(env))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            val ramp = koin.get<RampAdmin>()
+            val unverified = ramp.settings(Network.TESTNET).copy(kycRequired = false)
+            assertIs<Resource.Success<*>>(ramp.updateSettings(unverified, UUID.randomUUID()))
+            openTopUps(koin, "ON")
+
+            val buyer = readyBuyer(koin)
+            val price = topUpPrice(buyer)
+            val order = send(buyer, "/v1/ramp/onramp/orders", price)
+            val path = "/v1/ramp/orders/${field(order, "orderId")}"
+            assertEquals("AWAITING_PAYMENT", field(order, "state"))
+            assertTrue("\"sendPrompt\":true" in order, order)
+
+            falling.fallsAfter += "prompt"
+            val promptKey = UUID.randomUUID().toString()
+            assertEquals(HttpStatusCode.InternalServerError, tap(buyer, "$path/prompt", key = promptKey).first)
+            for (key in listOf(promptKey, UUID.randomUUID().toString())) {
+                val (status, body) = tap(buyer, "$path/prompt", key = key)
+                assertEquals(HttpStatusCode.Conflict, status, body)
+                assertTrue("ramp.prompt_not_available" in body, body)
+            }
+            val waiting = read(buyer, path)
+            assertTrue("\"sendPrompt\":false" in waiting && "\"sendAgain\":false" in waiting, waiting)
+            assertEquals(1, falling.posts.count { it == "prompt" })
+
+            var now = waiting
+            repeat(80) {
+                if ("\"confirm\":true" !in now) {
+                    delay(500)
+                    now = read(buyer, path)
+                }
+            }
+            falling.fallsAfter += "confirm"
+            val confirmKey = UUID.randomUUID().toString()
+            assertEquals(HttpStatusCode.InternalServerError, tap(buyer, "$path/confirm", key = confirmKey).first)
+            for (key in listOf(confirmKey, UUID.randomUUID().toString())) {
+                val (status, body) = tap(buyer, "$path/confirm", key = key)
+                assertEquals(HttpStatusCode.OK, status, body)
+                assertEquals("CHECKING", field(body, "state"))
+            }
+            assertEquals(1, falling.posts.count { it == "confirm" })
+
+            val other = readyBuyer(koin)
+            val otherPrice = topUpPrice(other)
+            falling.fallsAfter += "create"
+            val createKey = UUID.randomUUID().toString()
+            val fallen = tap(other, "/v1/ramp/onramp/orders", otherPrice, createKey)
+            assertEquals(HttpStatusCode.InternalServerError, fallen.first, fallen.second)
+            val again =
+                listOf(createKey, UUID.randomUUID().toString()).map { key ->
+                    val (status, body) = tap(other, "/v1/ramp/onramp/orders", otherPrice, key)
+                    assertEquals(HttpStatusCode.OK, status, body)
+                    assertEquals("CREATING" to "UNKNOWN", field(body, "state") to field(body, "charge"))
+                    field(body, "orderId")
+                }
+            assertEquals(1, again.toSet().size, "the same order for the same price")
+            assertEquals(again.first(), field(read(other, "/v1/ramp"), "openOrderId"))
+            assertEquals(listOf("create", "prompt", "confirm", "create"), falling.posts.toList())
+            openTopUps(koin, "OFF")
+        }
+
+    /** Off and empty on both networks: what a deploy leaves, and what this test leaves behind. */
+    private suspend fun assertSwitchedOff(koin: Koin) {
+        for (network in Network.entries) {
+            val settings = assertNotNull(koin.get<PaymentsAdmin>().settings(network).getOrNull())
+            assertEquals("OFF" to "OFF", settings.offRampState to settings.onRampState, "$network")
+            assertEquals(0 to 0, settings.ordersAllowed to settings.onRampOrdersAllowed, "$network")
+        }
+    }
+
+    /**
+     * R11 with the local partner, which checks nobody: until the person agrees there is no price, whatever they agreed
+     * to for cashing out, and staff see where they stand.
+     */
+    private suspend fun ApplicationTestBuilder.agreeToTopUp(koin: Koin, buyer: Buyer) {
+        val (refused, why) = tap(buyer, "/v1/ramp/quotes", TOP_UP_ASK)
+        assertEquals(HttpStatusCode.Forbidden, refused, why)
+        assertTrue("ramp.partner_kyc_required" in why, why)
+
+        val shown = read(buyer, "/v1/ramp/partner-kyc")
+        assertEquals("CONSENT", field(shown, "state"), shown)
+        val agreed = send(buyer, "/v1/ramp/partner-kyc/consent", """{"version":"${field(shown, "version")}"}""")
+        assertEquals("NOT_NEEDED", field(agreed, "state"), agreed)
+        val buyerId = UserId(UUID.fromString(buyer.userId))
+        val standing =
+            koin
+                .get<PaymentsAdmin>()
+                .partnerKyc(buyerId, Network.TESTNET)
+                .getOrNull()
+                ?.single()
+        assertEquals("local" to "NOT_NEEDED", standing?.let { it.partner to it.state })
+    }
+
+    /** What the wallet hears from its custody when the partner's USDC lands; the local partner sends none. */
+    private suspend fun usdcLands(koin: Koin, order: OpsTopUp) {
+        val (walletId, circleUserId) =
+            TestPostgres.superuser { connection ->
+                connection
+                    .prepareStatement(
+                        "SELECT w.circle_wallet_id, c.circle_user_id::text FROM wallet.wallets w " +
+                            "JOIN wallet.circle_users c ON c.user_id = w.user_id AND c.network = w.network " +
+                            "WHERE w.user_id = ?::uuid AND w.blockchain = ?",
+                    ).use { statement ->
+                        statement.setString(1, order.userId.value.toString())
+                        statement.setString(2, order.blockchain)
+                        statement.executeQuery().use { rows ->
+                            assertTrue(rows.next(), "the buyer has a wallet")
+                            rows.getString(1) to rows.getString(2)
+                        }
+                    }
+            }
+        val landed =
+            CustodyTransaction(
+                circleTxId = "payout-${order.orderId}",
+                circleUserId = circleUserId,
+                walletId = walletId,
+                blockchain = order.blockchain,
+                direction = CustodyDirection.IN,
+                state = CustodyTransactionState.CONFIRMED,
+                amount = order.receive,
+                sourceAddress = "0x${"1".repeat(40)}",
+                destinationAddress = order.walletAddress,
+                refId = "",
+                txHash = assertNotNull(order.payoutTxHash),
+                failureReason = "",
+                updatedAt = Instant.now(),
+            )
+        assertIs<Resource.Success<*>>(koin.get<CustodyNotifications>().onTransaction(landed))
+    }
+
+    /**
+     * What staff see of the order once [isThere]; as it was last seen when that never comes. The job is run here, since
+     * waiting for its own times takes longer than a test may.
+     */
+    private suspend fun seenByStaff(
+        koin: Koin,
+        orderId: String,
+        isThere: (OpsTopUp) -> Boolean,
+    ): OpsTopUp {
+        val staff = koin.get<TopUpOrdersAdmin>()
+        val sweep = koin.getAll<ScheduledJob>().single { it.name == "payments.top-ups" }
+
+        suspend fun now() = assertNotNull(staff.order(UUID.fromString(orderId)).getOrNull()).order
+        var order = now()
+        repeat(20) {
+            if (isThere(order)) return order
+            delay(1_000)
+            // Refused once the order is over, and then the job has nothing to do either.
+            staff.checkNow(UUID.fromString(orderId))
+            sweep.job()
+            order = now()
+        }
+        return order
+    }
+
+    private suspend fun ApplicationTestBuilder.topUp(koin: Koin, buyer: Buyer) {
+        val order = send(buyer, "/v1/ramp/onramp/orders", topUpPrice(buyer))
+        val orderId = field(order, "orderId")
+        val path = "/v1/ramp/orders/$orderId"
+        assertEquals("AWAITING_PAYMENT" to "UNKNOWN", field(order, "state") to field(order, "charge"), order)
+
+        val (prompted, answer) = tap(buyer, "$path/prompt")
+        assertEquals(HttpStatusCode.OK, prompted, answer)
+        var waiting = read(buyer, path)
+        repeat(80) {
+            if ("\"confirm\":true" !in waiting) {
+                delay(500)
+                waiting = read(buyer, path)
+            }
+        }
+        val (confirmed, said) = tap(buyer, "$path/confirm")
+        assertEquals(HttpStatusCode.OK, confirmed, said)
+        // Saying so proves nothing: only the partner's word makes it paid.
+        assertEquals("CHECKING" to "UNKNOWN", field(said, "state") to field(said, "charge"), said)
+
+        val paid = seenByStaff(koin, orderId) { it.state != "CHECKING" }
+        assertEquals("PAID", paid.state)
+        val sent = seenByStaff(koin, orderId) { it.state != "PAID" }
+        assertEquals("COMPLETED", sent.state)
+        assertEquals(null, sent.walletTransferId, "only the partner's word so far")
+        usdcLands(koin, sent)
+        val seen = seenByStaff(koin, orderId) { it.walletTransferId != null }
+        assertEquals("COMPLETED" to null, seen.state to seen.failureReason)
+        val deposit = assertNotNull(seen.walletTransferId, "the USDC was found in the wallet").toString()
+        assertTrue(deposit in read(buyer, "/v1/wallet/transactions"), "the very payment the person sees")
+
+        val done = read(buyer, path)
+        assertEquals("COMPLETED" to "CHARGED", field(done, "state") to field(done, "charge"), done)
+        assertEquals(sent.payoutTxHash, field(done, "txHash"))
+        val calls = assertNotNull(koin.get<TopUpOrdersAdmin>().order(UUID.fromString(orderId)).getOrNull()).calls
+        assertEquals(
+            listOf("CONFIRM_TOP_UP", "CREATE_TOP_UP", "PROMPT_TOP_UP"),
+            calls.map { it.kind }.sorted(),
+            "each asked once",
+        )
+    }
+
+    /** As the app drives it: nothing until staff open it, a whole top-up, then the other way opened, then off. */
+    @Test
+    fun `a person tops up through the local partner once staff open it, and agrees to cashing out on its own`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            var started: Koin? = null
+            application {
+                circasoServe(AppConfig(), EnvConfig(env), EnvSecrets(env))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            assertSwitchedOff(koin)
+            val ramp = koin.get<RampAdmin>()
+            val unverified = ramp.settings(Network.TESTNET).copy(kycRequired = false)
+            assertIs<Resource.Success<*>>(ramp.updateSettings(unverified, UUID.randomUUID()))
+
+            openTopUps(koin, "ON")
+            val buyer = readyBuyer(koin)
+            agreeToTopUp(koin, buyer)
+            topUp(koin, buyer)
+            val after = assertNotNull(koin.get<PaymentsAdmin>().settings(Network.TESTNET).getOrNull())
+            assertEquals(4, after.onRampOrdersAllowed, "one of the five staff allowed is used")
+            openTopUps(koin, "OFF", allowed = 0)
+
+            open(koin, "ON", allowed = 1)
+            var status = ""
+            repeat(30) {
+                if ("\"merchantOnline\":true" !in status) {
+                    delay(500)
+                    status = read(buyer, "/v1/ramp")
+                }
+            }
+            // Agreeing to top up said nothing about cashing out.
+            assertTrue("\"canSell\":false" in status, status)
+            val version = field(read(buyer, "/v1/ramp/offramp/consent"), "version")
+            send(buyer, "/v1/ramp/offramp/consent", """{"version":"$version"}""")
+            assertTrue("\"canSell\":true" in read(buyer, "/v1/ramp"), "the sale itself is the test above")
+            open(koin, "OFF", allowed = 0)
+            assertSwitchedOff(koin)
         }
 
     /** What a deploy leaves: no staff member has touched payments, and Fonbnk's keys are already on the server. */
@@ -261,6 +588,9 @@ class PartnerCashOutWiringTest {
             assertEquals("OFF", settings.offRampState, "$network")
             assertEquals(emptyList(), settings.offRampPartners, "$network")
             assertEquals(0, settings.ordersAllowed, "$network")
+            assertEquals("OFF", settings.onRampState, "$network")
+            assertEquals(emptyList(), settings.onRampPartners, "$network")
+            assertEquals(0, settings.onRampOrdersAllowed, "$network")
             assertEquals(emptyList(), admin.previewAccess(network).getOrNull(), "$network")
         }
         val mainnet = assertNotNull(admin.settings(Network.MAINNET).getOrNull())
@@ -304,7 +634,7 @@ class PartnerCashOutWiringTest {
 
             openMainnet(koin, "OFF")
             val jobs = koin.getAll<ScheduledJob>().filter { it.name.startsWith("payments.") }
-            assertEquals(4, jobs.size, "${jobs.map { it.name }}")
+            assertEquals(5, jobs.size, "${jobs.map { it.name }}")
             jobs.forEach { it.job() }
             assertEquals(emptyList(), fonbnk.calls.toList())
 
@@ -346,6 +676,10 @@ class PartnerCashOutWiringTest {
                 asBuyer(seller, """{"version":"fonbnk-2026-12-31"}""", network)
             }
         assertTrue("ramp.offramp_unavailable" in agreed.bodyAsText(), agreed.bodyAsText())
+        val check = client.get("/v1/ramp/partner-kyc") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("\"state\":\"OFF\"" in check, check)
+        val page = client.get("/v1/ramp/partner-kyc/page") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("ramp.partner_kyc_closed" in page, page)
     }
 
     @Test

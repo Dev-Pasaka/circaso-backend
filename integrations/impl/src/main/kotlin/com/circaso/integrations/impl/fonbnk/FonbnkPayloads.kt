@@ -54,7 +54,11 @@ internal data class CreateOrderBody(
 
 /** The fields of both sides, in one flat object. [phoneNumber] is written `254712345678`. */
 @Serializable
-internal data class OrderFields(val phoneNumber: String, val blockchainWalletAddress: String? = null) {
+internal data class OrderFields(
+    val phoneNumber: String,
+    val blockchainWalletAddress: String? = null,
+    val carrierCode: String? = null,
+) {
     override fun toString(): String = "OrderFields(***)"
 }
 
@@ -113,6 +117,17 @@ internal data class CurrencyCarriers<C>(
 
 @Serializable
 internal data class ChannelCarriers<C>(val type: String = "", val carriers: List<C>? = null)
+
+/** And once more for how a payment is made, whose shape the docs don't show either. */
+@Serializable
+internal data class CurrencyWays(
+    val currencyType: String = "",
+    val currencyCode: String = "",
+    val paymentChannels: List<ChannelWays> = emptyList(),
+)
+
+@Serializable
+internal data class ChannelWays(val type: String = "", val transferTypes: List<String>? = null)
 
 /** A carrier written as an object, by whichever of these names its code has. */
 @Serializable
@@ -262,6 +277,41 @@ internal data class ReceiptTransaction(val meta: ReceiptMeta? = null)
 @Serializable
 internal data class ReceiptMeta(val paymentChannelAdditionalInfo: String? = null) {
     override fun toString(): String = "ReceiptMeta(***)"
+}
+
+// ---- The person's check --------------------------------------------------------------------------------------------
+
+/**
+ * `GET /api/v2/user/kyc`: where somebody stands with Fonbnk's own identity check. Their word on a rejection is not
+ * read. [kycDocuments] and [kycSettings] are read only for whether there are any: both are empty when the check is off.
+ */
+@Serializable
+internal data class KycReply(
+    val passedKycType: String? = null,
+    /** An explicit null is "nothing needed"; a reply without the field says nothing at all, so it reads as [ABSENT]. */
+    val requiredKycType: String? = ABSENT,
+    val reachedKycLimit: Boolean? = null,
+    val currentKycStatus: String? = null,
+    val kycDocuments: List<KycEntry>? = null,
+    val kycSettings: List<KycEntry>? = null,
+    val kycUrls: KycUrls? = null,
+    val message: String? = null,
+) {
+    override fun toString(): String = "KycReply(***)"
+
+    companion object {
+        /** No level: what a field that isn't there is read as. */
+        const val ABSENT = ""
+    }
+}
+
+@Serializable
+internal data class KycEntry(val type: String? = null)
+
+/** Signed links, one per level. */
+@Serializable
+internal data class KycUrls(val advanced: String? = null) {
+    override fun toString(): String = "KycUrls(***)"
 }
 
 // ---- The webhook ---------------------------------------------------------------------------------------------------

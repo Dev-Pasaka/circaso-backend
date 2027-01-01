@@ -2,13 +2,17 @@ package com.circaso.ops
 
 import com.circaso.payments.api.OpsOfferedPartner
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPartnerLimits
 import com.circaso.payments.api.OpsPartnerRoute
 import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsChange
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
+import com.circaso.payments.api.OpsTopUpCheck
+import com.circaso.payments.api.OpsTopUpRoute
 import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.payments.api.TopUpLimitsView
 import com.circaso.shared.Asset
 import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
@@ -64,6 +68,9 @@ class FakePaymentsAdmin : PaymentsAdmin {
                 offRampState = update.offRampState,
                 offRampPartners = update.offRampPartners,
                 ordersAllowed = update.ordersAllowed ?: before.ordersAllowed,
+                onRampState = update.onRampState ?: before.onRampState,
+                onRampPartners = update.onRampPartners ?: before.onRampPartners,
+                onRampOrdersAllowed = update.onRampOrdersAllowed ?: before.onRampOrdersAllowed,
                 version = before.version + 1,
                 updatedBy = by.toString(),
             )
@@ -85,6 +92,11 @@ class FakePaymentsAdmin : PaymentsAdmin {
         if (enabled) people += OpsPaymentPreviewAccess(userId, network, by.toString(), AT)
         return Resource.success(removed != enabled)
     }
+
+    val standings = CopyOnWriteArrayList<Triple<UserId, Network, OpsPartnerKyc>>()
+
+    override suspend fun partnerKyc(userId: UserId, network: Network): Resource<List<OpsPartnerKyc>> =
+        Resource.success(standings.filter { it.first == userId && it.second == network }.map { it.third })
 
     override suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck> {
         if (name != PARTNER) return Resource.Error(PaymentsRefusal("payments.partner_unknown", ErrorKind.NOT_FOUND))
@@ -114,7 +126,13 @@ class FakePaymentsAdmin : PaymentsAdmin {
             )
         val unknown =
             route.copy(operator = null, carrier = "new-code", contract = "MATCHES", closed = "OPERATOR_UNKNOWN")
-        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route, unknown)))
+        val topUp =
+            OpsTopUpRoute(
+                route.copy(contract = "MATCHES", closed = null, limits = null),
+                TopUpLimitsView(limits.receiveMin, limits.receiveMax, limits.receiveStep, limits.payMin, limits.payMax),
+            )
+        val topUps = OpsTopUpCheck(null, "POSSIBLE", listOf(topUp))
+        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route, unknown), topUps))
     }
 
     companion object {

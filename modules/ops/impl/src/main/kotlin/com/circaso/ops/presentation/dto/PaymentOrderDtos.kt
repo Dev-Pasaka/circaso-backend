@@ -68,7 +68,8 @@ data class PaymentOrderEventDto(
 )
 
 /**
- * A request that is never repeated. `kind`: `CREATE_ORDER`, `CONFIRM_DEPOSIT`, `CANCEL_ORDER`. `outcome`: `SENDING`,
+ * A request that is never repeated. `kind`: `CREATE_ORDER`, `CONFIRM_DEPOSIT`, `CANCEL_ORDER`, and for a top-up
+ * `CREATE_TOP_UP`, `PROMPT_TOP_UP` (`attempt` says which, from 1), `CONFIRM_TOP_UP`, `CANCEL_TOP_UP`. `outcome`: `SENDING`,
  * `UNKNOWN` (being read back), `ACCEPTED`, `REFUSED` with `refusal`, `NOT_SENT`, `ABSENT` or `NEEDS_STAFF`.
  */
 @Serializable
@@ -78,4 +79,5 @@ data class PartnerCallDto(
     val refusal: String? = null,
     val at: String,
     val settledAt: String? = null,
+    val attempt: Int? = null,
 )

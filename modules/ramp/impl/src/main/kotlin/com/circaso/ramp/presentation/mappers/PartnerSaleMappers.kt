@@ -6,9 +6,14 @@ import com.circaso.payments.api.CashOutLimits
 import com.circaso.payments.api.CashOutOffer
 import com.circaso.payments.api.CashOutOrder
 import com.circaso.payments.api.CashOutQuote
+import com.circaso.payments.api.PartnerKycPage
+import com.circaso.payments.api.PartnerKycView
+import com.circaso.payments.api.PartnerKycWording
 import com.circaso.ramp.api.RampAmount
 import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.OrderView
+import com.circaso.ramp.domain.models.PartnerPurchase
+import com.circaso.ramp.domain.models.PartnerPurchaseQuote
 import com.circaso.ramp.domain.models.PartnerQuote
 import com.circaso.ramp.domain.models.PartnerSale
 import com.circaso.ramp.domain.models.Quote
@@ -20,6 +25,9 @@ import com.circaso.ramp.presentation.dto.ConsentStateDto
 import com.circaso.ramp.presentation.dto.DepositDto
 import com.circaso.ramp.presentation.dto.OrderResponse
 import com.circaso.ramp.presentation.dto.PartnerDto
+import com.circaso.ramp.presentation.dto.PartnerKycConsentDto
+import com.circaso.ramp.presentation.dto.PartnerKycPageResponse
+import com.circaso.ramp.presentation.dto.PartnerKycResponse
 import com.circaso.ramp.presentation.dto.PartnerLimitsDto
 import com.circaso.ramp.presentation.dto.QuoteResponse
 import com.circaso.shared.FiatAmount
@@ -32,19 +40,21 @@ internal const val MERCHANT = "MERCHANT"
 internal const val PARTNER = "PARTNER"
 
 /** What the older `merchantName` says of a sale no merchant is in. */
-private const val NO_MERCHANT = "Circaso"
-private const val RATE_DECIMALS = 6
+internal const val NO_MERCHANT = "Circaso"
+internal const val RATE_DECIMALS = 6
 
 fun UserQuote.toAnyResponse(): QuoteResponse =
     when (this) {
         is Quote -> toResponse()
         is PartnerQuote -> quote.toResponse()
+        is PartnerPurchaseQuote -> quote.toResponse()
     }
 
 fun UserOrder.toAnyResponse(): OrderResponse =
     when (this) {
         is OrderView -> toResponse()
         is PartnerSale -> order.toResponse()
+        is PartnerPurchase -> order.toResponse()
     }
 
 /**
@@ -115,9 +125,9 @@ private fun rate(pay: Money, receive: FiatAmount): String =
         .stripTrailingZeros()
         .toPlainString()
 
-private fun CashOutFees.toLines(): List<RampAmount> = inFiat.map { Amounts.fiat(it) } + inCoin.map(::usdc)
+internal fun CashOutFees.toLines(): List<RampAmount> = inFiat.map { Amounts.fiat(it) } + inCoin.map(::usdc)
 
-private fun usdc(amount: Money): RampAmount = Amounts.usdc(amount.amountMinor.longValueExact())
+internal fun usdc(amount: Money): RampAmount = Amounts.usdc(amount.amountMinor.longValueExact())
 
 internal fun CashOutOffer.toDto() =
     PartnerDto(
@@ -147,3 +157,14 @@ fun CashOutConsent.toResponse() =
         text = text,
         shares = shares.map { it.name },
     )
+
+fun PartnerKycView.toResponse() =
+    PartnerKycResponse(
+        state = state.name,
+        partner = partnerName,
+        consent = consent?.toDto(),
+    )
+
+private fun PartnerKycWording.toDto() = PartnerKycConsentDto(version, title, text, shares.map { it.name })
+
+fun PartnerKycPage.toResponse() = PartnerKycPageResponse(state.name, url)

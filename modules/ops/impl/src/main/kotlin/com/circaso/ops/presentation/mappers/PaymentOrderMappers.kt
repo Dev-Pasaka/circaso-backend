@@ -16,7 +16,7 @@ import com.circaso.shared.Resource
 import java.time.Instant
 import java.util.UUID
 
-private const val SEPARATOR = "~"
+internal const val PAGE_SEPARATOR = "~"
 
 fun parsePaymentOrderId(raw: String?): Resource<UUID> =
     raw?.let(::uuidOrNull)?.let { Resource.success(it) } ?: malformed("orderId", "must be an order id")
@@ -24,8 +24,8 @@ fun parsePaymentOrderId(raw: String?): Resource<UUID> =
 /** A page's cursor: `<createdAt>~<orderId>` of its last order, as `nextCursor` gave it. */
 fun paymentOrderCursor(raw: String?): Resource<CashOutCursor?> {
     if (raw == null) return Resource.success(null)
-    val at = runCatching { Instant.parse(raw.substringBefore(SEPARATOR)) }.getOrNull()
-    val orderId = uuidOrNull(raw.substringAfter(SEPARATOR))
+    val at = runCatching { Instant.parse(raw.substringBefore(PAGE_SEPARATOR)) }.getOrNull()
+    val orderId = uuidOrNull(raw.substringAfter(PAGE_SEPARATOR))
     return if (at == null || orderId == null) {
         malformed("cursor", "must be a nextCursor of this list")
     } else {
@@ -45,7 +45,7 @@ fun OpsCashOutPage.toResponse(network: Network, limit: Int) =
             orders
                 .lastOrNull()
                 ?.takeIf { orders.size >= limit }
-                ?.let { "${it.createdAt}$SEPARATOR${it.orderId}" },
+                ?.let { "${it.createdAt}$PAGE_SEPARATOR${it.orderId}" },
     )
 
 fun OpsCashOut.toDto() =
@@ -83,7 +83,7 @@ fun OpsCashOutDetail.toResponse() =
         calls = calls.map { it.toDto() },
     )
 
-private fun OpsCashOutEvent.toDto() =
+internal fun OpsCashOutEvent.toDto() =
     PaymentOrderEventDto(
         from = from,
         to = to,
@@ -93,11 +93,12 @@ private fun OpsCashOutEvent.toDto() =
         at = at.toString(),
     )
 
-private fun OpsPartnerCall.toDto() =
+internal fun OpsPartnerCall.toDto() =
     PartnerCallDto(
         kind = kind,
         outcome = outcome,
         refusal = refusal,
         at = at.toString(),
         settledAt = settledAt?.toString(),
+        attempt = attempt,
     )

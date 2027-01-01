@@ -9,8 +9,12 @@ data class RampMerchantWalletDto(val network: String, val blockchain: String, va
  * An identity verification in one provider environment (`environment`: SANDBOX | LIVE; a network's settings name the
  * one it trusts). `status`: PENDING | IN_REVIEW | VERIFIED | DECLINED | EXPIRED. `reason` is the ramp's own code
  * (`document`, `document_expired`, `document_unreadable`, `liveness`, `face_match`, `not_approved`, `declined`,
- * `identity_in_use`, `blocked`, `session_expired`, `resubmission_requested`). `hasIdentity` says an identity key is
- * held (a live approval); no document, name or key is ever shown.
+ * `identity_in_use`, `blocked`, `identity_unconfirmed`, `identity_changed`, `session_expired`,
+ * `resubmission_requested`). `hasIdentity` says an identity key is held (a live approval); no document,
+ * name or key is ever shown. `canKeepOwner`: somebody was approved on this account who isn't known to be the person it
+ * was verified as; `keep-owner` is accepted now and a reset is refused. `resetNeedsApproval`: somebody was verified on
+ * this account, so a reset takes two ADMINs, or a wait where there is only one (`reset-request`). `finishedChecks`:
+ * checks Didit decided; after five live ones the person can't start another until a reset.
  */
 @Serializable
 data class RampVerificationDto(
@@ -23,6 +27,9 @@ data class RampVerificationDto(
     val startedAt: String? = null,
     val verifiedAt: String? = null,
     val updatedAt: String,
+    val canKeepOwner: Boolean,
+    val resetNeedsApproval: Boolean,
+    val finishedChecks: Int,
 )
 
 /** A user barred from the ramp. `reason`: OPS | REVERSAL | IDENTITY (they verified as a barred identity). */
@@ -55,6 +62,73 @@ data class RampBlockRequest(val userId: String = "", val reason: String = "")
 /** Resetting a verification: which environment (SANDBOX | LIVE) and why. */
 @Serializable
 data class RampVerificationResetRequest(val environment: String = "", val reason: String = "")
+
+/**
+ * Keeping the owner of a verification whose `canKeepOwner` is true: which environment (SANDBOX | LIVE), its `updatedAt`
+ * exactly as it was read, and why.
+ */
+@Serializable
+data class RampVerificationKeepOwnerRequest(
+    val environment: String = "",
+    val updatedAt: String = "",
+    val reason: String = "",
+)
+
+/**
+ * An account of ours a held person was matched with. `type`: USER | MERCHANT. `recovery`: in a check to recover that
+ * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't. `blocked`: barred, or refused
+ * as a barred person. `suspended`: a merchant staff suspended; it can still be cleared.
+ */
+@Serializable
+data class RampOtherAccountDto(
+    val type: String,
+    val id: String,
+    val recovery: Boolean,
+    val verifiedAt: String? = null,
+    val blocked: Boolean,
+    val suspended: Boolean,
+)
+
+/**
+ * One thing that holds a person back. `kind`: DUPLICATE | OTHER_IDENTITY | BLOCKLIST | ATTACK | ATTACK_SIGN | AGE |
+ * SCREENING | SUSPICIOUS | UNKNOWN. `check`, where it was seen: DOCUMENT | SELFIE | FACE_MATCH | DEVICE | SCREENING.
+ * `hidden`: Didit may mean somebody it doesn't name. `other`: null when no account of ours is behind it.
+ */
+@Serializable
+data class RampHoldCauseDto(
+    val kind: String,
+    val check: String,
+    val clearable: Boolean,
+    val hidden: Boolean,
+    val other: RampOtherAccountDto? = null,
+)
+
+@Serializable
+data class RampPersonClearanceDto(val by: String, val at: String)
+
+/**
+ * Why a verified person is held back from a payment partner, as Didit says now. `problem`: `seen_elsewhere` |
+ * `suspect`, null when nothing is found. `held` is false once it was cleared. `version` names these causes of this
+ * approval. `objection`: the code `clear` would answer this staff member with now, null when they can clear it.
+ * `ownAccount`: it is about the staff member themselves. `clearance`: the last one for this approval.
+ */
+@Serializable
+data class RampPersonHoldResponse(
+    val userId: String,
+    val held: Boolean,
+    val problem: String? = null,
+    val version: String,
+    val approvedAt: String? = null,
+    val readAt: String,
+    val causes: List<RampHoldCauseDto>,
+    val ownAccount: Boolean,
+    val objection: String? = null,
+    val clearance: RampPersonClearanceDto? = null,
+)
+
+/** Clearing a held person: the `version` exactly as it was read, and why (3 to 500 characters; audited). */
+@Serializable
+data class RampPersonHoldClearRequest(val version: String = "", val reason: String = "")
 
 @Serializable
 data class RampVerificationResetResponse(val removed: Boolean)
@@ -106,7 +180,8 @@ data class RampMerchantsResponse(val merchants: List<RampMerchantDto>, val nextC
  * Identity: `kycRequired` (never false on MAINNET), `kycProvider` (one of `kycProviders`, read-only: what this server
  * offers), `kycEnvironment` (SANDBOX | LIVE: which side of the provider this network's checks run in and whose
  * approvals it trusts), `kycWorkflowUser` and `kycWorkflowMerchant` (the provider's workflow ids; empty: that kind
- * can't be verified here yet), `merchantPortalUrl` (where the provider's hosted page sends a merchant back to),
+ * can't be verified here yet), `kycWorkflowRecovery` (the same for an account-recovery check, live only; empty: none
+ * can be started), `merchantPortalUrl` (where the provider's hosted page sends a merchant back to),
  * `kycAttemptsPerDay` (1 to 20) and `kycPendingHours` (1 to 672: how long a started check may stay unfinished).
  */
 @Serializable
@@ -136,6 +211,7 @@ data class RampSettingsDto(
     val kycEnvironment: String = "",
     val kycWorkflowUser: String = "",
     val kycWorkflowMerchant: String = "",
+    val kycWorkflowRecovery: String = "",
     val merchantPortalUrl: String = "",
     val kycAttemptsPerDay: Int = 0,
     val kycPendingHours: Int = 0,
@@ -236,8 +312,8 @@ data class RampProviderFeeBandDto(
 /**
  * `PUT /ops/ramp/settings?network=`: the settings and why they change. Read-only fields are ignored when sent.
  * `providerFeeFloorMinor` and each identity setting (`kycProvider`, `kycEnvironment`, `kycWorkflowUser`,
- * `kycWorkflowMerchant`, `merchantPortalUrl`, `kycAttemptsPerDay`, `kycPendingHours`) left out keeps that one as it
- * is (a form from before the setting existed).
+ * `kycWorkflowMerchant`, `kycWorkflowRecovery`, `merchantPortalUrl`, `kycAttemptsPerDay`, `kycPendingHours`) left out
+ * keeps that one as it is (a form from before the setting existed).
  */
 @Serializable
 data class UpdateRampSettingsRequest(
@@ -267,6 +343,7 @@ data class UpdateRampSettingsRequest(
     val kycEnvironment: String? = null,
     val kycWorkflowUser: String? = null,
     val kycWorkflowMerchant: String? = null,
+    val kycWorkflowRecovery: String? = null,
     val merchantPortalUrl: String? = null,
     val kycAttemptsPerDay: Int? = null,
     val kycPendingHours: Int? = null,

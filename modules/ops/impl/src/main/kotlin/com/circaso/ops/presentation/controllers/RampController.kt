@@ -13,6 +13,8 @@ import com.circaso.ops.presentation.dto.RampMerchantWithdrawalsResponse
 import com.circaso.ops.presentation.dto.RampMerchantsResponse
 import com.circaso.ops.presentation.dto.RampOrdersResponse
 import com.circaso.ops.presentation.dto.RampOverviewResponse
+import com.circaso.ops.presentation.dto.RampPersonHoldClearRequest
+import com.circaso.ops.presentation.dto.RampPersonHoldResponse
 import com.circaso.ops.presentation.dto.RampPreviewAccessRequest
 import com.circaso.ops.presentation.dto.RampPreviewAccessResponse
 import com.circaso.ops.presentation.dto.RampProviderFeesResponse
@@ -20,6 +22,8 @@ import com.circaso.ops.presentation.dto.RampResolveRequest
 import com.circaso.ops.presentation.dto.RampResolveResponse
 import com.circaso.ops.presentation.dto.RampSettingsDto
 import com.circaso.ops.presentation.dto.RampUserVerificationResponse
+import com.circaso.ops.presentation.dto.RampVerificationDto
+import com.circaso.ops.presentation.dto.RampVerificationKeepOwnerRequest
 import com.circaso.ops.presentation.dto.RampVerificationResetRequest
 import com.circaso.ops.presentation.dto.RampVerificationResetResponse
 import com.circaso.ops.presentation.dto.ReasonRequest
@@ -44,6 +48,7 @@ import com.circaso.ops.presentation.mappers.rampOrderState
 import com.circaso.ops.presentation.mappers.rampPeriod
 import com.circaso.ops.presentation.mappers.roles
 import com.circaso.ops.presentation.mappers.toBlocksResponse
+import com.circaso.ops.presentation.mappers.toDecision
 import com.circaso.ops.presentation.mappers.toDto
 import com.circaso.ops.presentation.mappers.toMerchantOrdersResponse
 import com.circaso.ops.presentation.mappers.toResponse
@@ -72,6 +77,25 @@ import java.time.Clock
 
 private const val REASON = "ops.reason_required"
 private const val MERCHANT_NOT_FOUND = "ramp.merchant_not_found"
+private const val VERIFICATION_HELD = "ramp.verification_held"
+private const val RESET_NEEDS_APPROVAL = "ramp.verification_reset_needs_approval"
+private const val VERIFICATION_NOT_HELD = "ramp.verification_not_held"
+private const val VERIFICATION_CHANGED = "ramp.verification_changed"
+private const val USER_NOT_FOUND = "ops.user_not_found"
+private const val PERSON_NOT_VERIFIED = "ramp.person_not_verified"
+private const val KYC_UNAVAILABLE = "ramp.kyc_unavailable"
+private const val RESET_LIMITS =
+    "Refused while `canKeepOwner` is true (`ramp.verification_held`: keep the owner first) and while " +
+        "`resetNeedsApproval` is true (`ramp.verification_reset_needs_approval`: ask with `reset-request`). A " +
+        "reset hands the account to whoever verifies next."
+private const val KEEP_OWNER =
+    "Audited with the reason. Only while `canKeepOwner` is true: the account was verified before, and somebody was " +
+        "approved on it since with another ID number (`identity_changed`) or none (`identity_unconfirmed`). " +
+        "Drops that approval and gives the account back to " +
+        "its owner, `VERIFIED` or `EXPIRED` as the owner's own approval is at the provider now; an owner whose " +
+        "approval no longer stands there is `EXPIRED` `session_expired` and verifies again, and only the same " +
+        "person can. The provider is read, never changed. `updatedAt` is the verification's own, sent back exactly " +
+        "as it was read: when it moved since, the answer is `ramp.verification_changed`. No block is made or lifted."
 private const val NETWORK_REQUIRED = "is required: MAINNET or TESTNET"
 private const val REVIEW = "REVIEW"
 
@@ -309,8 +333,6 @@ private suspend fun ApplicationCall.merchantOrdersQuery(): Resource<RampMerchant
         }
     }
 
-private const val USER_NOT_FOUND = "ops.user_not_found"
-
 private const val IDENTITY =
     "A verification belongs to a provider environment (SANDBOX: simulated checks; LIVE: real people), and each " +
         "network's settings name the one it trusts. No document, name, picture or identity key is ever shown: " +
@@ -360,8 +382,9 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
             notes =
                 "${roles("ADMIN")} Audited with the reason, which is kept on the block. The identity they verified " +
                     "with is barred too, so the same person can't come back on a new account: an account that " +
-                    "verifies as it is refused and barred at once. Barring someone already barred changes nothing " +
-                    "and answers the block there is. Their quotes and orders answer `ramp.blocked` from now on; " +
+                    "verifies as it is refused and barred at once. Barring someone already barred " +
+                    "answers the block there is, and reads again who they are when Didit couldn't say the " +
+                    "first time. Their quotes and orders answer `ramp.blocked` from now on; " +
                     "an order already open still finishes.",
         )
 
@@ -391,13 +414,13 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampUserVerificationResponse>(
         "OPS · Reset a user's ramp identity verification",
         TAG_RAMP,
-        listOf(REASON, MALFORMED, FORBIDDEN),
+        listOf(REASON, VERIFICATION_HELD, RESET_NEEDS_APPROVAL, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the user's verification in `environment` " +
                 "(SANDBOX or LIVE) and frees the identity it held, so the person can verify again, on this " +
                 "account or another. The way out when someone lost an account that holds their identity " +
                 "(`identity_in_use` on the new one), or was declined for a reason trying again can't fix. It " +
-                "never lifts a block.",
+                "never lifts a block. $RESET_LIMITS",
     )
 
     post("merchants/{merchantId}/verification/reset") {
@@ -410,12 +433,108 @@ private fun Route.rampIdentityWrites(ramp: RampService) {
     }.docs<RampVerificationResetRequest, RampVerificationResetResponse>(
         "OPS · Reset a ramp merchant's identity verification",
         TAG_RAMP,
-        listOf(REASON, MERCHANT_NOT_FOUND, MALFORMED, FORBIDDEN),
+        listOf(REASON, MERCHANT_NOT_FOUND, VERIFICATION_HELD, RESET_NEEDS_APPROVAL, MALFORMED, FORBIDDEN),
         notes =
             "${roles("ADMIN")} Audited with the reason. Removes the merchant's verification in `environment` " +
                 "(SANDBOX or LIVE), so they can verify again on the portal. `removed` is false when there was " +
                 "none. A merchant already approved keeps their state, but can't go online on a network that " +
-                "requires KYC until they are verified again.",
+                "requires KYC until they are verified again. $RESET_LIMITS",
+    )
+    rampHeldIdentityWrites(ramp)
+    rampPersonHolds(ramp)
+}
+
+/**
+ * A verified person held back from a payment partner: why, and an admin's word that it is all right. Both are for who
+ * manages verifications, as the answer says which accounts may be one person's.
+ */
+private fun Route.rampPersonHolds(ramp: RampService) {
+    route("users/{userId}/person-hold") {
+        get {
+            val result = parseUserId(call.parameters["userId"]).flatMap { ramp.personHold(call.actor(), it) }
+            call.respondDefault(result.toDefaultResponse { it.toResponse() })
+        }.docs<NoBody, RampPersonHoldResponse>(
+            "OPS · Why a verified user is held back from a payment partner",
+            TAG_RAMP,
+            listOf(USER_NOT_FOUND, PERSON_NOT_VERIFIED, KYC_UNAVAILABLE, MALFORMED, FORBIDDEN),
+            notes =
+                "${roles("ADMIN")} Asks Didit now and changes nothing; audited. Kinds, times and our own account ids " +
+                    "only: never a name, a number, a photo or Didit's words. Compare the two checks in Didit's console.",
+        )
+
+        post("clear") {
+            val request = call.receive<RampPersonHoldClearRequest>()
+            val result =
+                parseUserId(call.parameters["userId"]).flatMap {
+                    ramp.clearPersonHold(call.actor(), it, request.version, request.reason)
+                }
+            call.respondDefault(result.toDefaultResponse { it.toResponse() })
+        }.docs<RampPersonHoldClearRequest, RampPersonHoldResponse>(
+            "OPS · Clear what holds a verified user back from a payment partner",
+            TAG_RAMP,
+            listOf(
+                REASON,
+                USER_NOT_FOUND,
+                PERSON_NOT_VERIFIED,
+                "ramp.person_not_held",
+                "ramp.person_hold_changed",
+                "ramp.person_barred",
+                "ramp.person_not_clearable",
+                "ops.own_account",
+                "ops.admins_changed_recently",
+                KYC_UNAVAILABLE,
+                MALFORMED,
+                FORBIDDEN,
+            ),
+            notes =
+                "${roles(
+                    "ADMIN",
+                )} Audited with the reason. For this approval and the causes in `version` only: a new " +
+                    "check, another cause or another match holds them again. It lets the partner be asked, and " +
+                    "changes no verification, badge or block. Never for a blocklist, a sign of an attack, a " +
+                    "screening hit, an age, an unknown risk or a match whose session or account isn't known. " +
+                    "One admin is enough; not on your " +
+                    "own account unless you are the only admin. The app follows within 30 seconds.",
+        )
+    }
+}
+
+/** Settling a verification held from its owner: who was approved on it may be somebody else. */
+private fun Route.rampHeldIdentityWrites(ramp: RampService) {
+    post("users/{userId}/verification/keep-owner") {
+        val request = call.receive<RampVerificationKeepOwnerRequest>()
+        val result =
+            parseUserId(call.parameters["userId"]).flatMap { userId ->
+                request.toDecision().flatMap { ramp.keepUserOwner(call.actor(), userId, it) }
+            }
+        call.respondDefault(result.toDefaultResponse { it.toResponse() })
+    }.docs<RampVerificationKeepOwnerRequest, RampUserVerificationResponse>(
+        "OPS · Keep the owner of a held user account",
+        TAG_RAMP,
+        listOf(REASON, VERIFICATION_NOT_HELD, VERIFICATION_CHANGED, KYC_UNAVAILABLE, MALFORMED, FORBIDDEN),
+        notes = "${roles("ADMIN")} $KEEP_OWNER Answers the user as they stand afterwards.",
+    )
+
+    post("merchants/{merchantId}/verification/keep-owner") {
+        val request = call.receive<RampVerificationKeepOwnerRequest>()
+        val result =
+            parseMerchantId(call.parameters["merchantId"]).flatMap { merchantId ->
+                request.toDecision().flatMap { ramp.keepMerchantOwner(call.actor(), merchantId, it) }
+            }
+        call.respondDefault(result.toDefaultResponse { it.toDto() })
+    }.docs<RampVerificationKeepOwnerRequest, RampVerificationDto>(
+        "OPS · Keep the owner of a held merchant account",
+        TAG_RAMP,
+        listOf(
+            REASON,
+            MERCHANT_NOT_FOUND,
+            VERIFICATION_NOT_HELD,
+            VERIFICATION_CHANGED,
+            KYC_UNAVAILABLE,
+            MALFORMED,
+            FORBIDDEN,
+        ),
+        notes = "${roles("ADMIN")} $KEEP_OWNER Answers the verification as it stands afterwards.",
     )
 }
 

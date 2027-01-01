@@ -6,6 +6,8 @@ import com.circaso.payments.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.payments.data.repositories.SettingsRepositoryImpl
 import com.circaso.payments.di.paymentsDatabaseSpec
 import com.circaso.payments.domain.models.OffRampState
+import com.circaso.payments.domain.models.OnRampChange
+import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.shared.Network
@@ -51,6 +53,19 @@ class SettingsDataTest {
         }
 
     @Test
+    fun `topping up changes only as asked, and starts off`() =
+        runBlocking {
+            settings.seed(PaymentSettings.closed(Network.TESTNET, now))
+            val row = settings.load().getValue(Network.TESTNET)
+            assertEquals(OnRampState.OFF to emptyList(), row.onRampState to row.onRampPartners)
+            val change = OnRampChange(OnRampState.PREVIEW, listOf("b", "a"))
+            val opened = assertNotNull(settings.update(row, null, "staff", now, change))
+            assertEquals(OnRampState.PREVIEW to listOf("b", "a"), opened.onRampState to opened.onRampPartners)
+            val closed = PaymentSettings.closed(Network.TESTNET, now).copy(version = 1)
+            assertEquals(opened.copy(version = 2), settings.update(closed, null, "staff", now))
+        }
+
+    @Test
     fun `of two staff saving at once one is told the settings changed`() =
         runBlocking {
             val row = PaymentSettings.closed(Network.MAINNET, now)
@@ -72,6 +87,19 @@ class SettingsDataTest {
             // Orders made since staff read the settings don't stand in the way of a stop.
             val stopped = settings.update(opened.copy(offRampState = OffRampState.OFF), null, "staff", now)
             assertEquals(0, stopped?.ordersAllowed)
+        }
+
+    @Test
+    fun `top-ups have an allowance of their own, and taking one leaves cash-out's alone`() =
+        runBlocking {
+            settings.seed(PaymentSettings.closed(Network.TESTNET, now))
+            val row = settings.load().getValue(Network.TESTNET)
+            assertFalse(settings.takeOnRampAllowance(Network.TESTNET), "nobody may start before staff allow it")
+            assertNotNull(settings.update(row, 1, "staff", now, OnRampChange(OnRampState.ON, listOf("a"), 2)))
+            val taken = List(5) { async { settings.takeOnRampAllowance(Network.TESTNET) } }.awaitAll()
+            assertEquals(2, taken.count { it })
+            val left = settings.load().getValue(Network.TESTNET)
+            assertEquals(1 to 0, left.ordersAllowed to left.onRampOrdersAllowed)
         }
 
     @Test

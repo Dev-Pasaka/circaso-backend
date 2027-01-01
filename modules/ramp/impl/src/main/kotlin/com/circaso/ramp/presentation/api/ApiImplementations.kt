@@ -7,9 +7,13 @@ import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycNotifications
 import com.circaso.integrations.api.ProviderFees
 import com.circaso.ramp.api.MerchantId
+import com.circaso.ramp.api.OpsHoldCause
 import com.circaso.ramp.api.OpsMerchant
 import com.circaso.ramp.api.OpsMerchantWallet
+import com.circaso.ramp.api.OpsOtherAccount
 import com.circaso.ramp.api.OpsPayoutFeeBand
+import com.circaso.ramp.api.OpsPersonClearance
+import com.circaso.ramp.api.OpsPersonHold
 import com.circaso.ramp.api.OpsProviderFeeTable
 import com.circaso.ramp.api.OpsProviderFeeTableBand
 import com.circaso.ramp.api.OpsProviderFeeTables
@@ -51,6 +55,7 @@ import com.circaso.ramp.api.RampResolutions
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.Block
 import com.circaso.ramp.domain.models.Direction
+import com.circaso.ramp.domain.models.HeldCause
 import com.circaso.ramp.domain.models.MerchantFigures
 import com.circaso.ramp.domain.models.MerchantRecord
 import com.circaso.ramp.domain.models.MerchantSummary
@@ -59,6 +64,7 @@ import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.PayoutFee
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.ProviderWalletView
 import com.circaso.ramp.domain.models.RampFeeBand
 import com.circaso.ramp.domain.models.RampOverview
@@ -70,6 +76,7 @@ import com.circaso.ramp.domain.models.StaffFeeBand
 import com.circaso.ramp.domain.models.StaffOrder
 import com.circaso.ramp.domain.models.StaffOrderFilter
 import com.circaso.ramp.domain.models.StatementTotals
+import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.support.Amounts
 import com.circaso.ramp.domain.support.WithdrawalExplorer
@@ -137,6 +144,8 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
             .getOrNull()
             .orEmpty()
             .map { it.toOps() }
+
+    override suspend fun merchantEmail(merchantId: MerchantId): String? = admin.merchantEmail(merchantId).getOrNull()
 
     override suspend fun approve(merchantId: MerchantId, by: UUID): Resource<OpsMerchant> =
         admin.decide(merchantId, approve = true, by = by.toString()).map { it.toOps() }
@@ -341,6 +350,61 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
         by: UUID,
     ): Resource<Boolean> = environmentOf(environment).flatMap { admin.resetMerchantVerification(merchantId, it) }
 
+    override suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.user(userId), environment, updatedAt)
+
+    override suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.merchant(merchantId), environment, updatedAt)
+
+    override suspend fun personHold(userId: UserId): Resource<OpsPersonHold> =
+        admin.personHold(userId).map { it.toOps() }
+
+    override suspend fun clearPersonHold(
+        userId: UserId,
+        version: String,
+        by: UUID,
+    ): Resource<OpsPersonHold> = admin.clearPerson(userId, version, by.toString()).map { it.toOps() }
+
+    override suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.merchant(merchantId), it, updatedAt) }
+
+    override suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> = environmentOf(environment).flatMap { admin.checkReset(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> =
+        environmentOf(environment).flatMap { admin.checkReset(Subject.merchant(merchantId), it, updatedAt) }
+
+    private suspend fun keepOwner(
+        subject: Subject,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        environmentOf(environment).flatMap { admin.keepOwner(subject, it, updatedAt) }.map { it.toOps() }
+
     override suspend fun resolve(
         orderId: RampOrderId,
         resolution: String,
@@ -374,6 +438,42 @@ internal fun Verification.toOps() =
         startedAt = startedAt,
         verifiedAt = verifiedAt,
         updatedAt = updatedAt,
+        canKeepOwner = isHeldFromOwner,
+        resetNeedsApproval = isResetByTwo && !isHeldFromOwner,
+        finishedChecks = finishedChecks,
+    )
+
+/** A hold for staff: kinds, places and our own ids, never the provider's words, its session or a key. */
+private fun PersonHold.toOps() =
+    OpsPersonHold(
+        userId = userId,
+        isHeld = isHeld,
+        problem = problem?.code,
+        version = version,
+        approvedAt = approvedAt,
+        readAt = readAt,
+        causes = causes.map { it.toOps() },
+        obstacle = obstacle?.code,
+        clearance = clearance?.let { OpsPersonClearance(it.clearedBy, it.clearedAt) },
+    )
+
+private fun HeldCause.toOps() =
+    OpsHoldCause(
+        kind = cause.kind.name,
+        check = cause.check.name,
+        isClearable = isClearable,
+        isHidden = !cause.isWhole,
+        other =
+            other?.let {
+                OpsOtherAccount(
+                    type = it.subject.kind.name,
+                    id = it.subject.id,
+                    isRecovery = it.isRecovery,
+                    verifiedAt = it.verifiedAt,
+                    isBlocked = it.isBarred,
+                    isSuspended = it.isSuspended,
+                )
+            },
     )
 
 /** A user's block for staff; an identity's own row is never listed. */
@@ -460,6 +560,7 @@ private fun RampSettings.toOps(offered: List<String>, offeredKyc: List<String>) 
         kycEnvironment = kycEnvironment.name,
         kycWorkflowUser = kycWorkflowUser,
         kycWorkflowMerchant = kycWorkflowMerchant,
+        kycWorkflowRecovery = kycWorkflowRecovery,
         merchantPortalUrl = merchantPortalUrl,
         kycAttemptsPerDay = kycAttemptsPerDay,
         kycPendingHours = kycPendingHours,
@@ -535,6 +636,7 @@ private fun OpsRampSettings.toDomain(current: RampSettings): Resource<RampSettin
             kycEnvironment = environment ?: current.kycEnvironment,
             kycWorkflowUser = kycWorkflowUser?.trim() ?: current.kycWorkflowUser,
             kycWorkflowMerchant = kycWorkflowMerchant?.trim() ?: current.kycWorkflowMerchant,
+            kycWorkflowRecovery = kycWorkflowRecovery?.trim() ?: current.kycWorkflowRecovery,
             merchantPortalUrl = merchantPortalUrl?.trim() ?: current.merchantPortalUrl,
             kycAttemptsPerDay = kycAttemptsPerDay ?: current.kycAttemptsPerDay,
             kycPendingHours = kycPendingHours ?: current.kycPendingHours,

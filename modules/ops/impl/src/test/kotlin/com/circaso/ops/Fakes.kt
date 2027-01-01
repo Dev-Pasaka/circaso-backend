@@ -93,7 +93,13 @@ class FakeAccounts : AccountAdmin {
 
     override suspend fun findByPhone(phone: PhoneNumber): UserId? = accounts.keys.firstOrNull()
 
-    override suspend fun findByEmail(email: String): List<UserId> = emptyList()
+    /** The sign-in address of each account that has one. */
+    val emails = ConcurrentHashMap<UserId, String>()
+
+    override suspend fun signInEmail(userId: UserId): String? = emails[userId]
+
+    override suspend fun findByEmail(email: String): List<UserId> =
+        emails.filterValues { it.equals(email, ignoreCase = true) }.keys.toList()
 
     override suspend fun newest(
         cursor: String?,

@@ -286,6 +286,8 @@ class Harness(
                 .FindDepositAddress(wallets),
             com.circaso.wallet.domain.usecases
                 .FindTransferForOrder(transfers),
+            com.circaso.wallet.domain.usecases
+                .FindIncoming(transactions),
         )
 
     suspend fun wallet(userId: UserId, currency: String? = null) = getWallet(WalletQuery(userId, currency))

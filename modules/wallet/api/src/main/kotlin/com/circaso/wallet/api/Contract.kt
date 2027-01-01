@@ -21,6 +21,16 @@ interface Wallets {
     suspend fun transferForOrder(orderId: UUID): TransferSummary? = null
 
     /**
+     * The payments that reached [userId]'s own wallet on [blockchain] in the transaction [txHash], confirmed on chain
+     * (2027-01-01), for payments: a partner's payout is believed once it shows here. Usually one; empty until it lands.
+     */
+    suspend fun incoming(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<IncomingTransfer> = emptyList()
+
+    /**
      * The group's own wallet (decision 2026-11-03, Spaces phase 2), for chama: a target and a payout need one. Null
      * when the group never set one up.
      */
@@ -44,6 +54,9 @@ interface Wallets {
      */
     suspend fun depositAddress(userId: UserId, blockchain: String): String? = null
 }
+
+/** One payment into a wallet; [id] is its row in the history. */
+data class IncomingTransfer(val id: UUID, val amount: WalletAmount, val at: Instant)
 
 /** A space's wallet as spaces needs it: `SETTING_UP` until its owner's PIN and Circle made it, then `ACTIVE`. */
 data class SpaceWalletSummary(

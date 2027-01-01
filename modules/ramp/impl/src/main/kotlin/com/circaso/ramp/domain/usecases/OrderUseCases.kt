@@ -13,6 +13,7 @@ import com.circaso.ramp.domain.models.OffRampStatus
 import com.circaso.ramp.domain.models.OrderState
 import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PartnerPurchase
 import com.circaso.ramp.domain.models.PartnerSale
 import com.circaso.ramp.domain.models.Priced
 import com.circaso.ramp.domain.models.Quote
@@ -69,9 +70,11 @@ class GetRampStatus(
         val buying = gates.isOpen(userId, settings, Direction.ON_RAMP)
         val offer = partners.cashOut?.offer(userId, network)
         val selling = offer != null || gates.isOpen(userId, settings, Direction.OFF_RAMP)
-        if (!buying && !selling) return Resource.error(RampError.Unavailable)
+        val topUps = partners.topUps?.offer(userId, network)
+        if (!buying && !selling && topUps == null) return Resource.error(RampError.Unavailable)
         val blocked = gates.isBlocked(userId, settings)
         val verification = verifications.view(Subject.user(userId), settings)
+        val openOrderId = orders.openOf(userId)?.orderId ?: partners.openOrderId(userId)
         return Resource.success(
             RampStatus(
                 network = network,
@@ -79,7 +82,7 @@ class GetRampStatus(
                 accountActive = accounts.status(userId) == AccountStatus.ACTIVE,
                 blockchains = settings.chains,
                 merchantOnline = buying && settings.chains.any { engine.anyoneOnline(network, it, settings) },
-                openOrderId = orders.openOf(userId)?.orderId ?: partners.openOrderId(userId),
+                openOrderId = openOrderId,
                 limits = settings.limits,
                 feeBps = settings.feeBps,
                 // Someone barred has nothing to start: a check wouldn't let them trade.
@@ -88,6 +91,8 @@ class GetRampStatus(
                 onRampOpen = buying,
                 offRamp = offer?.let(::throughPartner) ?: throughMerchants(selling, settings),
                 feeBands = settings.feeBandsOf(Direction.ON_RAMP),
+                topUps = topUps,
+                unsettledTopUp = if (openOrderId == null) partners.topUps?.unsettled(userId, network) else null,
             ),
         )
     }
@@ -307,7 +312,11 @@ class ListOrders(
         val page = orders.list(userId, network, size, after)
         val names = page.map { it.merchantId }.distinct().associateWith { merchants.find(it)?.displayName.orEmpty() }
         val sales = partners.cashOut?.orders(userId, network, size, after?.let { CashOutCursor(it.at, it.id) })
-        val all = page.map { OrderView(it, names.getValue(it.merchantId)) } + sales.orEmpty().map(::PartnerSale)
+        val bought = partners.topUps?.orders(userId, network, size, after?.let { CashOutCursor(it.at, it.id) })
+        val all =
+            page.map { OrderView(it, names.getValue(it.merchantId)) } +
+                sales.orEmpty().map(::PartnerSale) +
+                bought.orEmpty().map(::PartnerPurchase)
         return Resource.success(all.sortedWith(NEWEST_FIRST).take(size))
     }
 

@@ -31,7 +31,9 @@ enum class AuditTarget(val wire: String) {
     RAMP_SECURITY_SETTINGS("ramp_security_settings"),
     PAYMENTS_SETTINGS("payments_settings"),
     PAYMENTS_ORDER("payments_order"),
+    PAYMENTS_TOP_UP("payments_top_up"),
     EMAIL_TEMPLATE("email_template"),
+    APPROVAL("approval"),
     ;
 
     companion object {
@@ -73,6 +75,10 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     RAMP_UNBLOCK("user.ramp_unblock", AuditTarget.USER),
     RAMP_VERIFICATION_RESET("user.ramp_verification_reset", AuditTarget.USER),
     RAMP_MERCHANT_VERIFICATION_RESET("ramp_merchant.verification_reset", AuditTarget.RAMP_MERCHANT),
+    RAMP_VERIFICATION_KEEP_OWNER("user.ramp_verification_keep_owner", AuditTarget.USER),
+    RAMP_MERCHANT_VERIFICATION_KEEP_OWNER("ramp_merchant.verification_keep_owner", AuditTarget.RAMP_MERCHANT),
+    RAMP_PERSON_HOLD_READ("user.ramp_person_hold_read", AuditTarget.USER),
+    RAMP_PERSON_HOLD_CLEAR("user.ramp_person_hold_clear", AuditTarget.USER),
     RAMP_ENGINE_SETTINGS_UPDATE("ramp_engine_settings.update", AuditTarget.RAMP_ENGINE_SETTINGS),
     RAMP_PRICING_UPDATE("ramp_pricing.update", AuditTarget.RAMP_PRICING),
     RAMP_MERCHANT_TIER("ramp_merchant.tier", AuditTarget.RAMP_MERCHANT),
@@ -81,8 +87,14 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     RAMP_SECURITY_SETTINGS_UPDATE("ramp_security_settings.update", AuditTarget.RAMP_SECURITY_SETTINGS),
     PAYMENTS_SETTINGS_UPDATE("payments_settings.update", AuditTarget.PAYMENTS_SETTINGS),
     PAYMENTS_ORDER_CHECK("payments_order.check", AuditTarget.PAYMENTS_ORDER),
+    PAYMENTS_TOP_UP_CHECK("payments_top_up.check", AuditTarget.PAYMENTS_TOP_UP),
     PAYMENTS_PREVIEW_ACCESS("user.payments_preview_access", AuditTarget.USER),
+    PAYMENTS_PARTNER_KYC_READ("user.partner_kyc_read", AuditTarget.USER),
     EMAIL_TEMPLATE_SET("email_template.set", AuditTarget.EMAIL_TEMPLATE),
+    APPROVAL_REQUEST("approval.request", AuditTarget.APPROVAL),
+    APPROVAL_CONFIRM("approval.confirm", AuditTarget.APPROVAL),
+    APPROVAL_REFUSE("approval.refuse", AuditTarget.APPROVAL),
+    APPROVAL_WITHDRAW("approval.withdraw", AuditTarget.APPROVAL),
     ;
 
     companion object {

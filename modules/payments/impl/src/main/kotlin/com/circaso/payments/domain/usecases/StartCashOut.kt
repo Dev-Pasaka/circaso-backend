@@ -123,7 +123,7 @@ class StartCashOut(
         if (operator != price.ask.route.operator) return Resource.error(PaymentsError.PhoneUnsupported)
         if (!hasAgreed(price)) return Resource.error(PaymentsError.ConsentRequired)
         val email = emails.of(command.userId) ?: return Resource.error(PaymentsError.EmailUnconfirmed)
-        if (rows.orders.openOf(command.userId) != null || gate.hasOtherOrder(command.userId)) {
+        if (rows.orders.openIdOf(command.userId) != null || gate.hasOtherOrder(command.userId)) {
             return Resource.error(PaymentsError.OrderInProgress)
         }
         val address =

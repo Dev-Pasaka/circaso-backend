@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.didit
 
 import com.circaso.infrastructure.api.CircuitOpenException
 import com.circaso.infrastructure.api.operation
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
@@ -93,7 +94,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                     header(API_KEY_HEADER, account.apiKey)
                 }
             }.flatMapBody("session_decision", environment) { text ->
-                diditJson.decodeFromString(DecisionReply.serializer(), text).takeIf { statusOf(it.status) != null }
+                decisionIn(text).takeIf { statusOf(it.status) != null }
             }
         val reply =
             when (read) {
@@ -101,15 +102,58 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 is Resource.Success -> read.data
             }
         val status = statusOf(reply.status) ?: return Resource.error(IntegrationError.Unavailable(VENDOR))
+        if (status == KycStatus.APPROVED || status == KycStatus.DECLINED) logUnknowns(reply, environment)
+        if (status == KycStatus.DECLINED) {
+            val reason = declineReasonOf(reply)
+            log.info("didit declined: environment={} reason={} kinds={}", environment, reason, endingKindsOf(reply))
+        }
         return Resource.success(
             KycDecision(
                 status = status,
                 subject = reply.vendorData?.takeIf { it.isNotEmpty() },
-                document = if (status == KycStatus.APPROVED) documentOf(reply) else null,
+                document = if (status in WITH_DOCUMENT) documentOf(reply) else null,
                 declineReason = if (status == KycStatus.DECLINED) declineReasonOf(reply) else null,
                 isSubmitted = isSubmitted(account, environment, sessionId, reply.status),
+                proofs = if (status == KycStatus.APPROVED) DiditPersonRules.proofsOf(reply) else null,
+                sharing = if (status == KycStatus.APPROVED) DiditPersonRules.sharingOf(reply) else null,
+                causes = if (status == KycStatus.APPROVED) DiditPersonRules.causesIn(reply) else emptyList(),
             ),
         )
+    }
+
+    /** For the people on call: until a new code is in [DiditWarnings], approvals with it aren't handed to a partner. */
+    private fun logUnknowns(reply: DecisionReply, environment: KycEnvironment) {
+        val unreadable = matchesOf(reply).count { !it.isReadable }
+        if (unreadable > 0) {
+            log.error("didit matches not readable, look them up: environment={} matches={}", environment, unreadable)
+        }
+        val unknown = DiditWarnings.unknownIn(warningsOf(reply))
+        if (unknown.isEmpty) return
+        log.error(
+            "didit risk not known to us, look it up: environment={} risks={} withheld={}",
+            environment,
+            unknown.codes,
+            unknown.withheld,
+        )
+    }
+
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
+        val account = accounts[environment] ?: return notConfigured(environment)
+        if (runCatching { UUID.fromString(sessionId) }.isFailure) return rejected("That isn't a session id.")
+        return call("session_person", environment) {
+            account.http.get("/v3/session/$sessionId/decision/") {
+                operation("session_person")
+                header(API_KEY_HEADER, account.apiKey)
+            }
+        }.flatMapBody("session_person", environment) { text ->
+            val reply = personIn(text)
+            DiditPersonRules.personOf(reply).also { person ->
+                if (person is ApprovedPerson.Unclear) {
+                    val subtypes = reply.idVerifications.orEmpty().map { it.documentSubtype }
+                    log.info("didit person unclear: reason={} subtypes={}", person.reason, subtypes)
+                }
+            }
+        }
     }
 
     /**
@@ -225,6 +269,9 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
         private const val MIN_VALIDITY_SECONDS = 3_600L
         private const val MAX_VALIDITY_SECONDS = 2_419_200L
         private val SUCCESS = 200..299
+
+        /** A session that was approved, its document's own expiry since then or not. */
+        private val WITH_DOCUMENT = setOf(KycStatus.APPROVED, KycStatus.DOCUMENT_EXPIRED)
         private const val UNAUTHORIZED = 401
         private const val FORBIDDEN = 403
         private const val TOO_MANY = 429
@@ -258,22 +305,60 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                     val country = check.issuingState?.takeIf { it.isNotBlank() }
                     val type = check.documentType?.takeIf { it.isNotBlank() }
                     val number = check.documentNumber?.takeIf { it.isNotBlank() }
-                    if (country == null || type == null || number == null) null else KycDocument(country, type, number)
+                    if (country == null || type == null || number == null) {
+                        null
+                    } else {
+                        val idNumber = DiditPersonRules.nationalIdNumberOf(reply.idVerifications.orEmpty())
+                        KycDocument(country, type, number, idNumber)
+                    }
                 }
 
-        /** Which check declined the session, as far as a person may be told; never Didit's own wording. */
+        /**
+         * Why the session was declined, as far as a person may be told; never Didit's own wording. What ends it comes
+         * before what another try may settle, so that a screening hit or an attack isn't hidden behind a bad picture.
+         */
         private fun declineReasonOf(reply: DecisionReply): KycDeclineReason {
             val documents = reply.idVerifications.orEmpty()
             val isExpired = documents.any { check -> check.warnings.orEmpty().any { it.risk == DOCUMENT_EXPIRED } }
             return when {
+                reply.amlScreenings.orEmpty().any { isHit(it) } -> KycDeclineReason.SCREENING
+                isRefused(reply) -> KycDeclineReason.REFUSED
                 isExpired -> KycDeclineReason.DOCUMENT_EXPIRED
                 documents.any { it.status == DECLINED } -> KycDeclineReason.DOCUMENT
                 reply.livenessChecks.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.LIVENESS
                 reply.faceMatches.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.FACE_MATCH
-                reply.amlScreenings.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.SCREENING
                 else -> KycDeclineReason.OTHER
             }
         }
+
+        /** Whether [screening] may be what declined the session: one that passed, or a hit only noted, isn't. */
+        private fun isHit(screening: FeatureResult): Boolean {
+            if (screening.status == DECLINED) return true
+            val hits = screening.warnings.orEmpty().filter { DiditWarnings.riskOf(it.risk) == DiditRisk.SCREENING }
+            return screening.status != APPROVED && hits.any { !DiditWarnings.isNoted(it) }
+        }
+
+        private fun isRefused(reply: DecisionReply): Boolean = endingKindsOf(reply).isNotEmpty()
+
+        /** What ends a declined session for good, by kind: nothing in it is about the person. */
+        private fun endingKindsOf(reply: DecisionReply): Set<DiditRisk> {
+            val isListed = matchesOf(reply).any { it.isBlocklisted == true }
+            val listed = setOf(DiditRisk.BLOCKLIST).takeIf { isListed }.orEmpty()
+            return listed + warningsOf(reply).filter { DiditWarnings.isFinal(it) }.map { DiditWarnings.riskOf(it.risk) }
+        }
+
+        private fun matchesOf(reply: DecisionReply): List<PersonMatch> =
+            reply.idVerifications.orEmpty().flatMap { it.matches.orEmpty() } +
+                reply.livenessChecks.orEmpty().flatMap { it.matches.orEmpty() }
+
+        private fun warningsOf(reply: DecisionReply): List<Warning> =
+            (
+                reply.idVerifications.orEmpty().map { it.warnings } +
+                    reply.livenessChecks.orEmpty().map { it.warnings } +
+                    reply.faceMatches.orEmpty().map { it.warnings } +
+                    reply.amlScreenings.orEmpty().map { it.warnings } +
+                    reply.ipAnalyses.orEmpty().map { it.warnings }
+            ).flatMap { it.orEmpty() }
 
         /**
          * The names of the fields a `400` complains about (`workflow_id`, `vendor_data`, `callback`, `detail`), for

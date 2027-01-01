@@ -49,6 +49,30 @@
     "variables": []
   },
   {
+    "template": "RESET_REQUESTED_OWNER",
+    "file": "reset-requested-owner.html",
+    "subject": "A change to your Circaso ID check was requested",
+    "variables": [
+      "CONFIRMABLE_FROM"
+    ]
+  },
+  {
+    "template": "RESET_REQUESTED_OWNER_NOW",
+    "file": "reset-requested-owner-now.html",
+    "subject": "A change to your Circaso ID check was requested",
+    "variables": []
+  },
+  {
+    "template": "RESET_REQUESTED_ADMIN",
+    "file": "reset-requested-admin.html",
+    "subject": "A reset was requested for a verified Circaso account",
+    "variables": [
+      "REQUESTED_BY",
+      "CONFIRMABLE_FROM",
+      "EXPIRES_AT"
+    ]
+  },
+  {
     "template": "MERCHANT_SECURITY_CODE",
     "file": "merchant-security-code.html",
     "subject": "Your Circaso Merchants security code",

@@ -8,6 +8,7 @@ import com.circaso.integrations.api.CustodyTransactionState
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.MobileCollections
+import com.circaso.payments.api.PartnerKycScreen
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.data.cache.RedisCeremonies
 import com.circaso.ramp.data.cache.RedisOnlineSessionCopies
@@ -51,6 +52,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
@@ -59,12 +61,16 @@ import com.circaso.ramp.domain.support.MerchantStatsBook
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
+import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
+import com.circaso.ramp.domain.support.PersonHolds
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
 import com.circaso.ramp.domain.support.ProviderBalancesReader
 import com.circaso.ramp.domain.support.PurchaseRouting
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.Releases
 import com.circaso.ramp.domain.support.RoutingSimulator
 import com.circaso.ramp.domain.support.SaleFlow
@@ -82,13 +88,21 @@ import com.circaso.ramp.domain.support.WithdrawalLock
 import com.circaso.ramp.domain.support.WithdrawalSends
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AgreeToPartner
+import com.circaso.ramp.domain.usecases.AgreeToPartnerKyc
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
+import com.circaso.ramp.domain.usecases.AskWhetherPaid
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
+import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
+import com.circaso.ramp.domain.usecases.CancelPartnerPurchase
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ConfirmPartnerKycStanding
+import com.circaso.ramp.domain.usecases.ConfirmPartnerPurchase
+import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -98,20 +112,25 @@ import com.circaso.ramp.domain.usecases.GetCashOutStanding
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
 import com.circaso.ramp.domain.usecases.GetKesWithdrawal
+import com.circaso.ramp.domain.usecases.GetKnownPartnerKycStanding
 import com.circaso.ramp.domain.usecases.GetMerchant
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerKyc
+import com.circaso.ramp.domain.usecases.GetPartnerPurchase
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
+import com.circaso.ramp.domain.usecases.GetRecoveryResult
 import com.circaso.ramp.domain.usecases.GetRoutingDecision
 import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetStatement
 import com.circaso.ramp.domain.usecases.GetUserKyc
 import com.circaso.ramp.domain.usecases.GetUserVerifications
+import com.circaso.ramp.domain.usecases.GivePurchaseMpesaCode
 import com.circaso.ramp.domain.usecases.GoOffline
 import com.circaso.ramp.domain.usecases.GoOnline
 import com.circaso.ramp.domain.usecases.HandleKycNotification
@@ -119,6 +138,7 @@ import com.circaso.ramp.domain.usecases.HandlePaymentCallback
 import com.circaso.ramp.domain.usecases.HandlePayoutCallback
 import com.circaso.ramp.domain.usecases.HandleSaleTransfer
 import com.circaso.ramp.domain.usecases.HasOpenOrder
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListKesWithdrawals
 import com.circaso.ramp.domain.usecases.ListMerchantOrders
@@ -131,7 +151,10 @@ import com.circaso.ramp.domain.usecases.ListRoutingDecisions
 import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
 import com.circaso.ramp.domain.usecases.ListStaffWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.OpenPartnerKycPage
+import com.circaso.ramp.domain.usecases.PromptPartnerPurchase
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
+import com.circaso.ramp.domain.usecases.QuotePartnerPurchase
 import com.circaso.ramp.domain.usecases.QuotePartnerSale
 import com.circaso.ramp.domain.usecases.ReleaseOrders
 import com.circaso.ramp.domain.usecases.RemovePasskey
@@ -139,6 +162,7 @@ import com.circaso.ramp.domain.usecases.RemovePayoutNumber
 import com.circaso.ramp.domain.usecases.RequestSecurityCode
 import com.circaso.ramp.domain.usecases.RequestSignInCode
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.ResolveSession
 import com.circaso.ramp.domain.usecases.RestoreSessions
@@ -156,23 +180,33 @@ import com.circaso.ramp.domain.usecases.SimulateRouting
 import com.circaso.ramp.domain.usecases.StartMerchantKyc
 import com.circaso.ramp.domain.usecases.StartOffRamp
 import com.circaso.ramp.domain.usecases.StartOnRamp
+import com.circaso.ramp.domain.usecases.StartPartnerPurchase
 import com.circaso.ramp.domain.usecases.StartPartnerSale
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
+import com.circaso.ramp.domain.usecases.StartRecoveryCheck
 import com.circaso.ramp.domain.usecases.StartStepUp
 import com.circaso.ramp.domain.usecases.StartUserKyc
 import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
+import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerKycMoved
+import com.circaso.ramp.domain.usecases.TellPartnerPurchaseMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
 import com.circaso.ramp.domain.usecases.UpdateEngineSettings
 import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.ramp.domain.usecases.VerifySignInCode
 import com.circaso.ramp.domain.usecases.WithdrawKes
+import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.services.KesWithdrawalService
+import com.circaso.ramp.presentation.services.PartnerKycService
+import com.circaso.ramp.presentation.services.PartnerPurchaseService
 import com.circaso.ramp.presentation.services.PartnerSaleService
+import com.circaso.ramp.presentation.services.RampService
+import com.circaso.ramp.presentation.services.RecoveryCheckService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.shared.Asset
 import com.circaso.shared.Money
@@ -221,7 +255,7 @@ class Harness {
     val accounts = FakeAccounts()
     val wallets = FakeWallets()
     val verificationRows = MemoryVerifications()
-    val blocks = MemoryBlocks()
+    val blocks = MemoryBlocks(verificationRows)
     val didit = FakeKycProvider(clock)
     val kycProviders = FakeKycProviders(linkedMapOf(DIDIT to didit, INSTANT to InstantKycProvider()))
     val pricing = FixedPricing()
@@ -373,7 +407,8 @@ class Harness {
 
     /** Selling through a payment partner (E3): null, as in a process without payments, until a test sets it. */
     var cashOut: FakeCashOut? = null
-    val partnerRoute = PartnerRoute { cashOut }
+    var partnerTopUps: FakeTopUps? = null
+    val partnerRoute = PartnerRoute(findTopUps = { partnerTopUps }, find = { cashOut })
 
     // Selling (2026-11-23).
     val saleFlow =
@@ -463,13 +498,54 @@ class Harness {
     val startKyc = StartUserKyc(gates, accounts, verifications)
     val getKyc = GetUserKyc(gates, verificationRows, verifications)
     val startMerchantKyc = StartMerchantKyc(merchants, book, verifications)
-    val kycNotification = HandleKycNotification(verificationRows, verifications, alerts)
+    val recoveryRows = MemoryRecoveryChecks()
+    val recoveryBook =
+        RecoveryCheckBook(recoveryRows, verificationRows, kycProviders, identities, book, alerts, clock)
+    val startRecovery = StartRecoveryCheck(recoveryBook, recoveryRows, kycProviders, identities, alerts, clock)
+    val recoveryResult = GetRecoveryResult(recoveryBook, recoveryRows, blocks)
+    val confirmRecovery = ConfirmRecoveryMatch(recoveryBook, recoveryRows)
+    val sweepRecoveries = SweepRecoveryChecks(recoveryBook, recoveryRows, clock)
+
+    /** Recovery as identity sees it. */
+    val recoveryChecks =
+        RecoveryChecksImpl(
+            RecoveryCheckService(
+                CanCheckRecovery(recoveryBook),
+                startRecovery,
+                recoveryResult,
+                confirmRecovery,
+            ),
+        )
+    val kycNotification =
+        HandleKycNotification(verificationRows, verifications, alerts, recoveryRows, recoveryBook)
     val sweepVerifications = SweepVerifications(verificationRows, verifications, book, clock)
     val userVerifications = GetUserVerifications(verificationRows, blocks)
     val listBlocks = ListBlocks(blocks)
-    val blockUser = BlockUser(verificationRows, blocks, transactor, clock)
-    val unblockUser = UnblockUser(blocks)
-    val resetVerification = ResetVerification(verificationRows, verifications, transactor, outbox, bus, clock)
+    val blockUser = BlockUser(verificationRows, blocks, kycProviders, identities, transactor, alerts, clock)
+    val unblockUser = UnblockUser(verificationRows, blocks, transactor)
+    val resetVerification = ResetVerification(verifications)
+    val resetVerified = ResetVerifiedAccount(merchants, verifications)
+    val checkVerifiedReset = CheckVerifiedReset(merchants, verifications)
+
+    /** The reset two ADMINs agreed on, of the live row as it stands. */
+    suspend fun resetByTwo(subject: Subject): Resource<Boolean> {
+        val row = verificationRows.rows.getValue(subject to KycEnvironment.LIVE)
+        return resetVerified(subject, KycEnvironment.LIVE, row.updatedAt)
+    }
+
+    val heldIdentities =
+        HeldIdentities(
+            verificationRows,
+            kycProviders,
+            identities,
+            verifications,
+            transactor,
+            outbox,
+            alerts,
+            bus,
+            clock,
+        )
+    val keepOwner = KeepVerifiedOwner(merchants, heldIdentities)
     val announceVerifications = AnnounceVerifications(verificationRows, verifications, outbox, bus, clock)
     val createQuote = CreateQuote(gates, accounts, pricing, quotes, clock, payoutFees, collectionFees)
     val purchases = PurchaseRouting(engine, flow, counters, clock)
@@ -482,6 +558,14 @@ class Harness {
     val startPartnerSale = StartPartnerSale(partnerRoute, orders, quotes, clock)
     val getPartnerSale = GetPartnerSale(partnerRoute)
     val cancelPartnerSale = CancelPartnerSale(partnerRoute)
+    val partnerPurchaseService =
+        PartnerPurchaseService(
+            PromptPartnerPurchase(partnerRoute),
+            ConfirmPartnerPurchase(partnerRoute),
+            GivePurchaseMpesaCode(partnerRoute),
+            TellPartnerPurchaseMoved(frames),
+            AskWhetherPaid(frames),
+        )
     val partnerSaleService =
         PartnerSaleService(
             GetPartnerConsent(partnerRoute),
@@ -609,6 +693,34 @@ class Harness {
     val decideMerchant =
         DecideMerchant(merchants, merchantWallets, credentials, presence, book, verificationRows, clock)
     val getSettings = GetSettings(settingsRows, book)
+
+    val clearances = MemoryPersonClearances()
+    val personHolds =
+        PersonHolds(verificationRows, blocks, recoveryRows, merchants, clearances, kycProviders, transactor, clock)
+    private val personKeys = PersonKeys(verificationRows, blocks, identities, transactor, kycProviders)
+
+    /** What payments answers on R11; null is a process without it. */
+    var partnerKycScreen: PartnerKycScreen? = null
+    val partnerKycService =
+        PartnerKycStandings(
+            gates,
+            verificationRows,
+            kycProviders,
+            verifications,
+            personKeys,
+            personHolds,
+            alerts,
+            clock,
+        ).let { standings ->
+            PartnerKycService(
+                GetPartnerKyc { partnerKycScreen },
+                AgreeToPartnerKyc { partnerKycScreen },
+                OpenPartnerKycPage { partnerKycScreen },
+                GetKnownPartnerKycStanding(standings),
+                ConfirmPartnerKycStanding(standings),
+                TellPartnerKycMoved(frames),
+            )
+        }
     val updateSettings = UpdateSettings(settingsRows, book, providers, kycProviders, clock)
 
     /**
@@ -760,7 +872,10 @@ class Harness {
         kycNotification(environment, sessionId)
 
     /** [userId] starts a check and the provider approves it: verified in the testnet's environment. */
-    suspend fun verified(userId: UserId, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) {
+    suspend fun verified(
+        userId: UserId,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678", "12345678"),
+    ) {
         startKyc(userId, TESTNET)
         val session = sessionOf(Subject.user(userId))
         didit.approve(session, document)
@@ -768,7 +883,7 @@ class Harness {
     }
 
     /** [merchant] passes the merchant check on the portal: verified in the testnet's environment. */
-    suspend fun verified(merchant: Merchant, document: KycDocument? = KycDocument("KEN", "Passport", "M0001")) {
+    suspend fun verified(merchant: Merchant, document: KycDocument? = KycDocument("KEN", "Passport", "M0001", "0001")) {
         startMerchantKyc(merchant.merchantId, TESTNET)
         val session = sessionOf(Subject.merchant(merchant.merchantId))
         didit.approve(session, document)
@@ -812,6 +927,28 @@ class Harness {
     // ---- selling (2026-11-23) ----
 
     private var transfers = 0
+
+    /** The app's routes over this harness. */
+    fun rampService() =
+        RampService(
+            getStatus = status,
+            createQuote = createQuote,
+            startOnRamp = startOnRamp,
+            getOrder = getOrder,
+            listOrders = listOrders,
+            cancelOrder = cancelOrder,
+            startUserKyc = startKyc,
+            getUserKyc = getKyc,
+            startOffRamp = startOffRamp,
+            quotePartnerSale = quotePartnerSale,
+            startPartnerSale = startPartnerSale,
+            getPartnerSale = getPartnerSale,
+            cancelPartnerSale = cancelPartnerSale,
+            quotePartnerPurchase = QuotePartnerPurchase(partnerRoute),
+            startPartnerPurchase = StartPartnerPurchase(partnerRoute, orders, quotes, clock),
+            getPartnerPurchase = GetPartnerPurchase(partnerRoute),
+            cancelPartnerPurchase = CancelPartnerPurchase(partnerRoute),
+        )
 
     /**
      * Opens selling on the testnet (round-robin, as buying) with staff's fallback fee table empty, and makes [merchant]

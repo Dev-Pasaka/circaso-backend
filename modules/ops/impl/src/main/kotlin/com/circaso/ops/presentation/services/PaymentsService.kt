@@ -2,11 +2,13 @@ package com.circaso.ops.presentation.services
 
 import com.circaso.ops.domain.models.Actor
 import com.circaso.ops.domain.usecases.CheckPaymentPartner
+import com.circaso.ops.domain.usecases.GetPartnerKyc
 import com.circaso.ops.domain.usecases.GetPaymentPreviewAccess
 import com.circaso.ops.domain.usecases.GetPaymentSettings
 import com.circaso.ops.domain.usecases.SetPaymentPreviewAccess
 import com.circaso.ops.domain.usecases.UpdatePaymentSettings
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsChange
@@ -22,6 +24,7 @@ class PaymentsService(
     private val getPreviewAccess: GetPaymentPreviewAccess,
     private val setPreviewAccess: SetPaymentPreviewAccess,
     private val checkPartner: CheckPaymentPartner,
+    private val getPartnerKyc: GetPartnerKyc,
 ) {
     suspend fun settings(network: Network): Resource<OpsPaymentSettings> = getSettings(network)
 
@@ -40,6 +43,12 @@ class PaymentsService(
         enabled: Boolean,
         reason: String,
     ): Resource<List<OpsPaymentPreviewAccess>> = setPreviewAccess.invoke(actor, userId, network, enabled, reason)
+
+    suspend fun partnerKyc(
+        actor: Actor,
+        userId: UserId,
+        network: Network,
+    ): Resource<List<OpsPartnerKyc>> = getPartnerKyc(actor, userId, network)
 
     suspend fun check(name: String, network: Network): Resource<OpsPartnerCheck> = checkPartner(name, network)
 }

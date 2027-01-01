@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.didit
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 // Didit's request and response bodies, as Didit names them (docs.didit.me, read 2026-11-22). They never leave this
@@ -42,7 +43,7 @@ internal data class CreateSessionReply(
 /**
  * `GET /v3/session/{id}/decision/`, the V3 shape: every feature's result is a plural array (never the V2 singular
  * fields). Only what a verification rests on is read: the session's status, our reference, and for the document its
- * issuing state, type and number. Names, dates of birth and images are never decoded.
+ * issuing state, type and number. Names and dates of birth are decoded only by [PersonReply]; images never are.
  */
 @Serializable
 internal data class DecisionReply(
@@ -51,9 +52,11 @@ internal data class DecisionReply(
     val status: String = "",
     @SerialName("vendor_data") val vendorData: String? = null,
     @SerialName("id_verifications") val idVerifications: List<IdVerification>? = null,
-    @SerialName("liveness_checks") val livenessChecks: List<FeatureResult>? = null,
+    @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
     @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
+    /** The network and device the session came from, filled in by [decisionIn]. */
+    @Transient val ipAnalyses: List<FeatureResult>? = null,
 ) {
     override fun toString(): String = "DecisionReply(***)"
 }
@@ -65,14 +68,125 @@ internal data class IdVerification(
     @SerialName("document_number") val documentNumber: String? = null,
     /** ISO 3166-1 alpha-3 (`KEN`). */
     @SerialName("issuing_state") val issuingState: String? = null,
-    val warnings: List<Warning>? = null,
+    @SerialName("document_subtype") val documentSubtype: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    @Serializable(with = ZoneNumbersIfRead::class) val mrz: ZoneNumbers? = null,
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+    /** Sessions with the same document: whose they are, never what they show. */
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
 ) {
     override fun toString(): String = "IdVerification(***)"
 }
 
-/** One feature's result, of which only its own status is read. */
+/** Of a passport's machine-readable zone, only the personal number and the check digit over it. */
 @Serializable
-internal data class FeatureResult(val status: String = "")
+internal data class ZoneNumbers(
+    @SerialName("personal_number") val personalNumber: String? = null,
+    @SerialName("optional_data_hash") val optionalDataHash: String? = null,
+) {
+    override fun toString(): String = "ZoneNumbers(***)"
+}
+
+/**
+ * The same decision, read for the person's own details ([DiditPersonRules]). Apart from [DecisionReply] so that the
+ * everyday read of a decision still never decodes a name or a date of birth.
+ */
+@Serializable
+internal data class PersonReply(
+    val status: String = "",
+    /** Our own reference for the person the session is about. */
+    @SerialName("vendor_data") val vendorData: String? = null,
+    @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
+    @SerialName("id_verifications") val idVerifications: List<PersonDocument>? = null,
+    @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
+    @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
+    /** As on [DecisionReply], filled in by [personIn]. */
+    @Transient val ipAnalyses: List<FeatureResult>? = null,
+) {
+    override fun toString(): String = "PersonReply(***)"
+}
+
+@Serializable
+internal data class PersonDocument(
+    val status: String = "",
+    @SerialName("document_type") val documentType: String? = null,
+    @SerialName("document_subtype") val documentSubtype: String? = null,
+    @SerialName("issuing_state") val issuingState: String? = null,
+    @SerialName("document_number") val documentNumber: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    @SerialName("first_name") val firstName: String? = null,
+    @SerialName("last_name") val lastName: String? = null,
+    /** `YYYY-MM-DD`. */
+    @SerialName("date_of_birth") val dateOfBirth: String? = null,
+    @Serializable(with = PersonMrzIfRead::class) val mrz: PersonMrz? = null,
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
+) {
+    override fun toString(): String = "PersonDocument(***)"
+}
+
+/** The selfie's result, read for the other sessions the same face was seen in. */
+@Serializable
+internal data class PersonLiveness(
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+    @Serializable(with = Matches::class) val matches: List<PersonMatch>? = null,
+    val status: String = "",
+)
+
+/**
+ * Another session Didit thinks is the same person, by whose it is: [vendorData] is our own reference. That a match
+ * names its [sessionId] was seen in two live answers (2027-01-01); without it no face is ever linked to a session.
+ */
+@Serializable
+internal data class PersonMatch(
+    @SerialName("vendor_data") val vendorData: String? = null,
+    @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+) {
+    /** It says whose it is and in which session, or there is nobody to look up. */
+    val isReadable: Boolean get() = vendorData != null || sessionId != null
+}
+
+/** The machine-readable zone. [personalNumber] and [optionalDataHash] are a passport's. */
+@Serializable
+internal data class PersonMrz(
+    @SerialName("document_number") val documentNumber: String? = null,
+    @SerialName("personal_number") val personalNumber: String? = null,
+    /** The check digit over the passport's personal number. */
+    @SerialName("optional_data_hash") val optionalDataHash: String? = null,
+    /** `YYMMDD`. */
+    @SerialName("birth_date") val birthDate: String? = null,
+) {
+    override fun toString(): String = "PersonMrz(***)"
+}
+
+/** One feature's result, of which only its own status and its warnings are read. */
+@Serializable
+internal data class FeatureResult(
+    val status: String = "",
+    @Serializable(with = Warnings::class) val warnings: List<Warning>? = null,
+)
+
+/** The same decision, read for the device and network it came from and nothing else ([deviceResultsIn]). */
+@Serializable
+private data class DeviceReply(
+    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
+)
+
+/**
+ * The device and network results in a decision's [text]. They are read apart from the checks: a shape we don't know must
+ * not make the whole decision unreadable, or nobody could be approved. Then there is one result with a risk nobody
+ * knows, which the people on call hear of and which hands nobody to a partner.
+ */
+private fun deviceResultsIn(text: String): List<FeatureResult>? =
+    runCatching { diditJson.decodeFromString(DeviceReply.serializer(), text).ipAnalyses }
+        .getOrDefault(listOf(FeatureResult(warnings = listOf(Warning()))))
+
+internal fun decisionIn(text: String): DecisionReply =
+    diditJson.decodeFromString(DecisionReply.serializer(), text).copy(ipAnalyses = deviceResultsIn(text))
+
+internal fun personIn(text: String): PersonReply =
+    diditJson.decodeFromString(PersonReply.serializer(), text).copy(ipAnalyses = deviceResultsIn(text))
 
 /**
  * `GET /v3/session/{id}/features/overrides/`, of which only where the person is in the flow is read (docs.didit.me →
@@ -86,9 +200,15 @@ internal data class FlowReply(
     @SerialName("flow_finished_at") val flowFinishedAt: String? = null,
 )
 
-/** A risk signal on a feature: `risk` is Didit's stable code (`DOCUMENT_EXPIRED`). */
+/**
+ * A risk signal on a feature: [risk] is Didit's stable code (`DOCUMENT_EXPIRED`), [logType] what the workflow did with
+ * it: `error` (declined for it), `warning` (sent to review) or `information` (only noted).
+ */
 @Serializable
-internal data class Warning(val risk: String = "")
+internal data class Warning(
+    val risk: String = "",
+    @SerialName("log_type") val logType: String? = null,
+)
 
 /**
  * A webhook delivery's envelope: who sent what about which session. The `decision` it may carry is never read: the
@@ -108,3 +228,31 @@ internal data class WebhookEnvelope(
 ) {
     override fun toString(): String = "WebhookEnvelope($webhookType)"
 }
+
+// An item we can't read is never taken as good: it hands nobody to a partner and sends a recovery to staff.
+
+/** An unread warning keeps its risk where that can be read, else it is a risk nobody knows. */
+internal object Warnings : TolerantList<Warning, RiskAlone>(
+    item = Warning.serializer(),
+    part = RiskAlone.serializer(),
+    unread = { Warning(it?.risk.orEmpty()) },
+)
+
+/** An unread match is somebody nobody can name, never the person's own; a blocklist it does say is kept. */
+internal object Matches : TolerantList<PersonMatch, BlocklistAlone>(
+    item = PersonMatch.serializer(),
+    part = BlocklistAlone.serializer(),
+    unread = { PersonMatch(isBlocklisted = it?.isBlocklisted) },
+)
+
+internal object ZoneNumbersIfRead : TolerantValue<ZoneNumbers>(ZoneNumbers.serializer())
+
+internal object PersonMrzIfRead : TolerantValue<PersonMrz>(PersonMrz.serializer())
+
+@Serializable
+internal data class RiskAlone(val risk: String = "")
+
+@Serializable
+internal data class BlocklistAlone(
+    @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
+)

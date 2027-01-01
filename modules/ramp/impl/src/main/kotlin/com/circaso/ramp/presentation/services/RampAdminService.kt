@@ -10,6 +10,7 @@ import com.circaso.ramp.domain.models.MerchantSummary
 import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.RampOverview
 import com.circaso.ramp.domain.models.RampSettings
@@ -23,12 +24,17 @@ import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.usecases.BlockUser
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ClearPersonHold
 import com.circaso.ramp.domain.usecases.DecideMerchant
+import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
 import com.circaso.ramp.domain.usecases.GetMerchantVerification
+import com.circaso.ramp.domain.usecases.GetPersonHold
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetSettings
 import com.circaso.ramp.domain.usecases.GetUserVerifications
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKycProviders
@@ -39,6 +45,7 @@ import com.circaso.ramp.domain.usecases.ListStaffMerchantOrders
 import com.circaso.ramp.domain.usecases.ListStaffWithdrawals
 import com.circaso.ramp.domain.usecases.ResetMerchantVerification
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.SetPreviewAccess
 import com.circaso.ramp.domain.usecases.UnblockUser
@@ -46,10 +53,12 @@ import com.circaso.ramp.domain.usecases.UpdateSettings
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import java.time.Instant
 
 /** What staff ask the ramp, behind `ramp:api`'s `RampAdmin`. No logic of its own: each method is one use case. */
 class RampAdminService(
     private val listMerchants: ListMerchants,
+    private val getMerchantEmail: GetMerchantEmail,
     private val decideMerchant: DecideMerchant,
     private val getSettings: GetSettings,
     private val updateSettingsUseCase: UpdateSettings,
@@ -68,6 +77,11 @@ class RampAdminService(
     private val unblockUser: UnblockUser,
     private val resetVerification: ResetVerification,
     private val resetMerchantVerificationUseCase: ResetMerchantVerification,
+    private val keepVerifiedOwner: KeepVerifiedOwner,
+    private val resetVerifiedAccount: ResetVerifiedAccount,
+    private val checkVerifiedReset: CheckVerifiedReset,
+    private val getPersonHold: GetPersonHold,
+    private val clearPersonHold: ClearPersonHold,
     private val resolveOrder: ResolveOrder,
     private val listStaffWithdrawals: ListStaffWithdrawals,
 ) {
@@ -102,6 +116,32 @@ class RampAdminService(
     suspend fun resetMerchantVerification(merchantId: MerchantId, environment: KycEnvironment): Resource<Boolean> =
         resetMerchantVerificationUseCase(merchantId, environment)
 
+    suspend fun keepOwner(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Verification> = keepVerifiedOwner(subject, environment, readAt)
+
+    suspend fun resetVerified(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Boolean> = resetVerifiedAccount(subject, environment, readAt)
+
+    suspend fun checkReset(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Unit> = checkVerifiedReset(subject, environment, readAt)
+
+    suspend fun personHold(userId: UserId): Resource<PersonHold> = getPersonHold(userId)
+
+    suspend fun clearPerson(
+        userId: UserId,
+        version: String,
+        by: String,
+    ): Resource<PersonHold> = clearPersonHold(userId, version, by)
+
     suspend fun overview(network: Network, period: Period?): Resource<RampOverview> = getRampOverview(network, period)
 
     suspend fun merchantSummary(
@@ -118,6 +158,8 @@ class RampAdminService(
 
     suspend fun merchants(before: MerchantId?, limit: Int): Resource<List<MerchantRecord>> =
         listMerchants(before, limit)
+
+    suspend fun merchantEmail(merchantId: MerchantId): Resource<String?> = getMerchantEmail(merchantId)
 
     suspend fun decide(
         merchantId: MerchantId,

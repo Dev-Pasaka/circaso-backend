@@ -7,6 +7,7 @@ import com.circaso.ops.domain.models.AuditAction
 import com.circaso.ops.domain.support.AuditTrail
 import com.circaso.ops.domain.support.Reasons
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsChange
@@ -35,7 +36,7 @@ class UpdatePaymentSettings(private val payments: PaymentsAdmin, private val tra
             AuditAction.PAYMENTS_SETTINGS_UPDATE,
             update.network.name,
             reason = why,
-            detail = "offRampState ${update.offRampState}",
+            detail = "offRampState ${update.offRampState}" + update.onRampState?.let { "; onRampState $it" }.orEmpty(),
             outcome = { describe(it) },
         ) { payments.updateSettings(update, actor.staffId) }
     }
@@ -52,6 +53,15 @@ class UpdatePaymentSettings(private val payments: PaymentsAdmin, private val tra
         }
         if (before.ordersAllowed != after.ordersAllowed) {
             parts += "ordersAllowed ${before.ordersAllowed}→${after.ordersAllowed}"
+        }
+        if (before.onRampState != after.onRampState) {
+            parts += "onRampState ${before.onRampState}→${after.onRampState}"
+        }
+        if (before.onRampPartners != after.onRampPartners) {
+            parts += "onRampPartners ${names(before.onRampPartners)}→${names(after.onRampPartners)}"
+        }
+        if (before.onRampOrdersAllowed != after.onRampOrdersAllowed) {
+            parts += "onRampOrdersAllowed ${before.onRampOrdersAllowed}→${after.onRampOrdersAllowed}"
         }
         return parts.joinToString("; ")
     }
@@ -89,6 +99,30 @@ class SetPaymentPreviewAccess(
                 detail = "${if (enabled) "grant" else "revoke"} $network",
             ) { payments.setPreviewAccess(userId, network, enabled, actor.staffId) }
             .flatMap { payments.previewAccess(network) }
+    }
+}
+
+/**
+ * Where one person stood with the payment partners' identity checks when they were last read. Nobody is asked about
+ * them, and the look is audited, as it is about one person.
+ */
+class GetPartnerKyc(
+    private val accounts: AccountAdmin,
+    private val payments: PaymentsAdmin,
+    private val trail: AuditTrail,
+) {
+    suspend operator fun invoke(
+        actor: Actor,
+        userId: UserId,
+        network: Network,
+    ): Resource<List<OpsPartnerKyc>> {
+        accounts.account(userId) ?: return Resource.error(OpsError.UserNotFound)
+        return trail.record<List<OpsPartnerKyc>>(
+            actor,
+            AuditAction.PAYMENTS_PARTNER_KYC_READ,
+            userId.toString(),
+            detail = network.name,
+        ) { payments.partnerKyc(userId, network) }
     }
 }
 

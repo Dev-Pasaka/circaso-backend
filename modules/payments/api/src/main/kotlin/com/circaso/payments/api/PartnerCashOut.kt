@@ -82,7 +82,7 @@ fun interface CashOutOrderListener {
     suspend fun orderMoved(order: CashOutOrder)
 }
 
-/** The codes of cash-out's refusals; the ramp turns each into its own. */
+/** The codes of cash-out's refusals and the partner's identity check's; the ramp turns each into its own. */
 object PaymentErrorCodes {
     const val UNAVAILABLE = "payments.unavailable"
     const val PARTNER_UNAVAILABLE = "payments.partner_unavailable"
@@ -104,6 +104,14 @@ object PaymentErrorCodes {
     const val ORDER_IN_PROGRESS = "payments.order_in_progress"
     const val ORDER_NOT_FOUND = "payments.order_not_found"
     const val ORDER_NOT_CANCELLABLE = "payments.order_not_cancellable"
+    const val PARTNER_KYC_REQUIRED = "payments.partner_kyc_required"
+    const val PARTNER_KYC_REFUSED = "payments.partner_kyc_refused"
+    const val PROMPT_NOT_AVAILABLE = "payments.prompt_not_available"
+    const val CONFIRM_NOT_AVAILABLE = "payments.confirm_not_available"
+    const val MPESA_CODE_INVALID = "payments.mpesa_code_invalid"
+    const val MPESA_CODE_NOT_NEEDED = "payments.mpesa_code_not_needed"
+    const val PARTNER_KYC_CLOSED = "payments.partner_kyc_closed"
+    const val PARTNER_KYC_UNAVAILABLE = "payments.partner_kyc_unavailable"
 }
 
 /**

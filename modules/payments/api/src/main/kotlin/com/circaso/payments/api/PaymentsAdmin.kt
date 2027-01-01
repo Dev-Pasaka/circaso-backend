@@ -35,6 +35,9 @@ interface PaymentsAdmin {
         by: UUID,
     ): Resource<Boolean>
 
+    /** Where [userId] stood with each partner's identity check when it was last read. It asks no partner. */
+    suspend fun partnerKyc(userId: UserId, network: Network): Resource<List<OpsPartnerKyc>>
+
     /** Asks the partner now for its routes and limits. Reads only: never a quote or an order, and nobody is named. */
     suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck>
 }
@@ -54,6 +57,11 @@ data class OpsPaymentSettings(
     val updatedBy: String?,
     val updatedAt: Instant,
     val offered: List<OpsOfferedPartner>,
+    /** Topping up's own switch, with the same words and the same preview list as [offRampState]. */
+    val onRampState: String = "OFF",
+    val onRampPartners: List<String> = emptyList(),
+    /** [ordersAllowed] for top-ups, each counted on its own. */
+    val onRampOrdersAllowed: Int = 0,
 )
 
 /** [isAvailable]: the server that answered has the partner's keys and the partner works on the network. */
@@ -67,6 +75,10 @@ data class OpsPaymentSettingsUpdate(
     val version: Long,
     /** Null leaves the number as it is now, which orders use up between reading the settings and saving them. */
     val ordersAllowed: Int? = null,
+    /** Null leaves topping up's switch, or its partners, as they are. */
+    val onRampState: String? = null,
+    val onRampPartners: List<String>? = null,
+    val onRampOrdersAllowed: Int? = null,
 )
 
 data class OpsPaymentSettingsChange(val before: OpsPaymentSettings, val after: OpsPaymentSettings)
@@ -79,6 +91,19 @@ data class OpsPaymentPreviewAccess(
 )
 
 /**
+ * [state] is a [PartnerKycState] the partner gave: `NOT_NEEDED`, `NEEDS_PAGE`, `PENDING`, `PASSED` or `LIMIT`; null when
+ * it was asked ([checkedAt]) and hasn't answered. [passedAt] is when we first saw it passed.
+ */
+data class OpsPartnerKyc(
+    val partner: String,
+    val state: String?,
+    val agreedAt: Instant,
+    val consentVersion: String,
+    val checkedAt: Instant,
+    val passedAt: Instant?,
+)
+
+/**
  * What a partner answered just now. Without its keys ([isAvailable] false) nothing was asked. [problem] is a code
  * saying why the routes couldn't be read; null when they were.
  */
@@ -88,7 +113,19 @@ data class OpsPartnerCheck(
     val isAvailable: Boolean,
     val problem: String?,
     val routes: List<OpsPartnerRoute>,
+    /** The same for topping up; null when the partner doesn't do it, or nothing was asked. */
+    val topUps: OpsTopUpCheck? = null,
 )
+
+/**
+ * The ways in at the partner. [oneTimeCode]: whether it lists a code the payer must type before the M-Pesa prompt,
+ * which we don't offer: `NOT_LISTED`, `POSSIBLE` (listed beside the plain prompt, and only a price tells which),
+ * `REQUIRED` (the only way) or `UNKNOWN`. Its list includes what is switched off, so only a price is proof.
+ */
+data class OpsTopUpCheck(val problem: String?, val oneTimeCode: String, val routes: List<OpsTopUpRoute>)
+
+/** [route] as in [OpsPartnerRoute], with its limits empty: a top-up's are the other way round, in [limits]. */
+data class OpsTopUpRoute(val route: OpsPartnerRoute, val limits: TopUpLimitsView?)
 
 /**
  * One way out at the partner. [contract] compares its USDC contract with our custody settings: `MATCHES`, `DIFFERS` or
@@ -96,7 +133,8 @@ data class OpsPartnerCheck(
  * pays to, null when we don't know the partner's [carrier] code. [closed] says why the route is never used, null when
  * it can be: `NOT_USDC_TO_KES` (another coin, currency or country), `CHAIN_NOT_USED` (we pay out from one chain a
  * network), `OPERATOR_UNKNOWN`, `CONTRACT_DIFFERS`, `CONTRACT_NOT_SET`, `LISTED_TWICE` (the partner lists it more than
- * once, and which one would pay is a guess) or `LIMITS_UNUSABLE` (limits in other money). [limits] are the partner's now, or
+ * once, and which one would pay is a guess) `LIMITS_UNUSABLE` (limits in other money), or for a
+ * top-up `OPERATOR_NOT_USED` (only Safaricom's M-Pesa pays one). [limits] are the partner's now, or
  * null with [problem] saying why they couldn't be read.
  */
 data class OpsPartnerRoute(

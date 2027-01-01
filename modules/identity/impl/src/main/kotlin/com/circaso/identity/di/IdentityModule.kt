@@ -8,6 +8,7 @@ import com.circaso.identity.api.PushRegistrations
 import com.circaso.identity.api.SignInEmails
 import com.circaso.identity.api.SupportAccounts
 import com.circaso.identity.api.TokenVerifier
+import com.circaso.identity.api.VerifiedPhones
 import com.circaso.identity.data.cache.RedisIdentityCache
 import com.circaso.identity.data.logging.LoggedRefreshLog
 import com.circaso.identity.data.logging.LoggedReleaseLog
@@ -87,6 +88,7 @@ import com.circaso.identity.domain.usecases.GetSecurityOverview
 import com.circaso.identity.domain.usecases.GetSecuritySummary
 import com.circaso.identity.domain.usecases.GetSignInEmail
 import com.circaso.identity.domain.usecases.GetVaultStatus
+import com.circaso.identity.domain.usecases.GetVerifiedPhone
 import com.circaso.identity.domain.usecases.IssueNonce
 import com.circaso.identity.domain.usecases.LinkProvider
 import com.circaso.identity.domain.usecases.ListAccountDevices
@@ -132,6 +134,7 @@ import com.circaso.identity.presentation.api.PushRegistrationsImpl
 import com.circaso.identity.presentation.api.SignInEmailsImpl
 import com.circaso.identity.presentation.api.SupportAccountsImpl
 import com.circaso.identity.presentation.api.TokenVerifierImpl
+import com.circaso.identity.presentation.api.VerifiedPhonesImpl
 import com.circaso.identity.presentation.controllers.accountController
 import com.circaso.identity.presentation.controllers.authController
 import com.circaso.identity.presentation.controllers.deviceController
@@ -360,6 +363,7 @@ fun identityModule(config: Config): Module =
         single { GetAccountKind(get()) }
         single { GetAccountCreatedAt(get()) }
         single { GetSignInEmail(get(), get()) }
+        single { GetVerifiedPhone(get()) }
         // SupportProfiles is users' (bound in its module, wired by `app`): identity never depends on users.
         single { CreateSupportAccount(get(), get(), get(), get(), get(), clock) }
         single { ListSupportAccounts(get(), get()) }
@@ -403,7 +407,7 @@ fun identityModule(config: Config): Module =
         single { AccountService(get(), get(), get(), get(), get()) }
         single { IdentityAgentService(get()) }
         single { RecoveryService(get(), get()) }
-        single { DirectoryService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { DirectoryService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SupportAccountService(get(), get()) }
         single { MaintenanceService(get(), get()) }
         single { RampEventsService(get()) }
@@ -475,6 +479,7 @@ fun identityModule(config: Config): Module =
         single<DeviceSignatures> { DeviceSignaturesImpl(get()) }
         single<PushRegistrations> { PushRegistrationsImpl(get()) }
         single<SignInEmails> { SignInEmailsImpl(get()) }
+        single<VerifiedPhones> { VerifiedPhonesImpl(get()) }
 
         // identity:api's staff contracts, for the ops module behind the ops gateway; never mounted on the app gateway
         // (decision 2026-11-08). OPS1 and OPS2 moved there from the app's routes.

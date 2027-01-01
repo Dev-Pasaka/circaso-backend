@@ -107,6 +107,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
         this[SettingsTable.kycEnvironment] = settings.kycEnvironment.name
         this[SettingsTable.kycWorkflowUser] = settings.kycWorkflowUser
         this[SettingsTable.kycWorkflowMerchant] = settings.kycWorkflowMerchant
+        this[SettingsTable.kycWorkflowRecovery] = settings.kycWorkflowRecovery
         this[SettingsTable.merchantPortalUrl] = settings.merchantPortalUrl
         this[SettingsTable.kycAttemptsPerDay] = settings.kycAttemptsPerDay
         this[SettingsTable.kycPendingHours] = settings.kycPendingHours
@@ -155,6 +156,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 KycEnvironment.parse(this[SettingsTable.kycEnvironment]) ?: RampSettings.environmentOf(network),
             kycWorkflowUser = this[SettingsTable.kycWorkflowUser],
             kycWorkflowMerchant = this[SettingsTable.kycWorkflowMerchant],
+            kycWorkflowRecovery = this[SettingsTable.kycWorkflowRecovery],
             merchantPortalUrl = this[SettingsTable.merchantPortalUrl],
             kycAttemptsPerDay = this[SettingsTable.kycAttemptsPerDay],
             kycPendingHours = this[SettingsTable.kycPendingHours],

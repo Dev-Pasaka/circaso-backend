@@ -2,8 +2,10 @@ package com.circaso.payments.domain.support
 
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CashOut
+import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.ports.OrderAlert
 import com.circaso.payments.domain.ports.PaymentAlerts
+import com.circaso.payments.domain.ports.TopUpAlert
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -14,7 +16,8 @@ import java.util.concurrent.ConcurrentHashMap
  * and one that was restarted, says it for itself, so nothing is lost when the first stops before it could.
  */
 class OrderAlerts(private val alerts: PaymentAlerts, private val clock: Clock) {
-    private data class About(val orderId: PaymentOrderId, val what: OrderAlert)
+    /** [what] is an [OrderAlert] or a [TopUpAlert]. */
+    private data class About(val orderId: PaymentOrderId, val what: Enum<*>)
 
     /** [seenAt]: when it was last found wrong. */
     private data class Said(val detail: String, val seenAt: Instant)
@@ -28,17 +31,33 @@ class OrderAlerts(private val alerts: PaymentAlerts, private val clock: Clock) {
         what: OrderAlert,
         order: CashOut,
         detail: String? = null,
+    ) = once(About(order.orderId, what), detail) { alerts.order(what, order, detail) }
+
+    fun once(
+        what: TopUpAlert,
+        order: TopUp,
+        detail: String? = null,
+    ) = once(About(order.orderId, what), detail) { alerts.topUp(what, order, detail) }
+
+    private fun once(
+        about: About,
+        detail: String?,
+        say: () -> Unit,
     ) {
         val now = clock.instant()
-        val before = said.put(About(order.orderId, what), Said(detail.orEmpty(), now))
+        val before = said.put(about, Said(detail.orEmpty(), now))
         if (before?.detail == detail.orEmpty()) return
         // Only something new makes the list longer, so that is when it is tidied.
         said.values.removeIf { it.seenAt.isBefore(now.minus(KEPT)) }
-        alerts.order(what, order, detail)
+        say()
     }
 
     /** It is over: should it come back, it is said again. */
     fun over(what: OrderAlert, orderId: PaymentOrderId) {
+        said -= About(orderId, what)
+    }
+
+    fun over(what: TopUpAlert, orderId: PaymentOrderId) {
         said -= About(orderId, what)
     }
 

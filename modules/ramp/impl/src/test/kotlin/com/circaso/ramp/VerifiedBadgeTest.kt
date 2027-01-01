@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
 class VerifiedBadgeTest {
     private val ramp = Harness()
     private val amina get() = ramp.amina
-    private val id = KycDocument("KEN", "Identity Card", "12345678")
+    private val id = KycDocument("KEN", "Identity Card", "12345678", "12345678")
 
     private fun session() = ramp.sessionOf(Subject.user(amina))
 
@@ -102,7 +102,7 @@ class VerifiedBadgeTest {
             ramp.webhook(session(), KycEnvironment.LIVE)
             ramp.clock.now = ramp.clock.now.plusSeconds(60)
 
-            assertTrue((ramp.resetVerification(Subject.user(amina), KycEnvironment.LIVE) as Resource.Success).data)
+            assertTrue((ramp.resetByTwo(Subject.user(amina)) as Resource.Success).data)
 
             val event = announced().last()
             assertFalse(event.verified)

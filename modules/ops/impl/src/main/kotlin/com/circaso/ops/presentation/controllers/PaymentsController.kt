@@ -2,6 +2,7 @@ package com.circaso.ops.presentation.controllers
 
 import com.circaso.ops.domain.models.Permission
 import com.circaso.ops.presentation.dto.PartnerCheckResponse
+import com.circaso.ops.presentation.dto.PartnerKycStandingsResponse
 import com.circaso.ops.presentation.dto.PaymentPreviewRequest
 import com.circaso.ops.presentation.dto.PaymentPreviewResponse
 import com.circaso.ops.presentation.dto.PaymentSettingsResponse
@@ -15,6 +16,7 @@ import com.circaso.ops.presentation.mappers.parseUserId
 import com.circaso.ops.presentation.mappers.roles
 import com.circaso.ops.presentation.mappers.toPaymentPreview
 import com.circaso.ops.presentation.mappers.toResponse
+import com.circaso.ops.presentation.mappers.toStandings
 import com.circaso.ops.presentation.mappers.toUpdate
 import com.circaso.ops.presentation.services.PaymentsService
 import com.circaso.shared.Network
@@ -62,7 +64,8 @@ private fun Route.paymentsReads(payments: PaymentsService) {
             "${roles("FINANCE", "ADMIN")} $NETWORK `offRampState`: `OFF` (nobody starts a payout), `PREVIEW` (only " +
                 "the preview list) or `ON`. A network starts `OFF` with no partner. There are no limits to set: " +
                 "the partner's live ones apply. " +
-                "`ordersAllowed` is how many more orders may be made, whatever the state.",
+                "`ordersAllowed` is how many more orders may be made, whatever the state. `onRampState` and " +
+                "`onRampPartners` are the same switch for topping up, with the same preview list.",
     )
 
     get("preview") {
@@ -73,6 +76,23 @@ private fun Route.paymentsReads(payments: PaymentsService) {
         TAG_PAYMENTS,
         listOf(MALFORMED, FORBIDDEN),
         notes = "${roles("FINANCE", "ADMIN")} $NETWORK Newest first.",
+    )
+
+    get("partner-kyc/{userId}") {
+        val result =
+            paymentsNetwork().flatMap { network ->
+                parseUserId(call.parameters["userId"]).flatMap { userId ->
+                    payments.partnerKyc(call.actor(), userId, network).map { it.toStandings(userId, network) }
+                }
+            }
+        call.respondDefault(result.toDefaultResponse { it })
+    }.docs<NoBody, PartnerKycStandingsResponse>(
+        "OPS · Where someone stands with the payment partners' identity checks",
+        TAG_PAYMENTS,
+        listOf("ops.user_not_found", MALFORMED, FORBIDDEN),
+        notes =
+            "${roles("FINANCE", "ADMIN")} $NETWORK As it was last read: it asks no partner. Empty for someone who " +
+                "never agreed to one. Audited.",
     )
 
     get("partners/{name}/check") {
@@ -103,6 +123,7 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
             "ops.reason_required",
             "payments.settings_invalid",
             "payments.settings_changed",
+            "payments.top_up_wording_not_approved",
             MALFORMED,
             FORBIDDEN,
         ),
@@ -112,7 +133,9 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
                 "longer the one in force is `payments.settings_changed`. In force everywhere within about ten " +
                 "seconds. Switching off stops new payouts only: those already started are finished. Turning " +
                 "payments `OFF` is accepted even when a partner is no longer in `offered`. `ordersAllowed` left out " +
-                "stays as it is; each order takes one.",
+                "stays as it is; each order takes one. `onRampState` and `onRampPartners` left out stay as they are. " +
+                "`ON` needs a partner that is ready with an approved wording, else " +
+                "`payments.top_up_wording_not_approved`; use `PREVIEW` until then.",
     )
 
     put("preview/{userId}") {

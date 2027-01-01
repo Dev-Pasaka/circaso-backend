@@ -31,6 +31,83 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
+    /** Staff settle only an account held from its owner; this one isn't, or somebody just settled it. */
+    data object VerificationNotHeld : RampError(
+        "ramp.verification_not_held",
+        "There is no owner to keep on this account. Reload it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The held verification moved since staff read it: what they decided on may be another check. */
+    data object VerificationChanged : RampError(
+        "ramp.verification_changed",
+        "This verification changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** A reset would erase the owner's keys and the session their face is known from. */
+    data object VerificationHeld : RampError(
+        "ramp.verification_held",
+        "This account is held because somebody else may have verified it. Keep the owner instead of resetting it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Somebody was verified on this account; one ADMIN can't reset it alone. */
+    data object VerificationResetNeedsApproval : RampError(
+        "ramp.verification_reset_needs_approval",
+        "This account was verified before, so its reset has to be asked for and confirmed. Ask for it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Asked for with a second ADMIN though one is enough. */
+    data object VerificationApprovalNotNeeded : RampError(
+        "ramp.verification_approval_not_needed",
+        "Nobody was verified on this account. You can reset it yourself.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Only an approval that stands can be held back from a payment partner. */
+    data object PersonNotVerified : RampError(
+        "ramp.person_not_verified",
+        "This person isn't verified, so there is nothing to clear.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Nothing holds them, or it was cleared already. */
+    data object PersonNotHeld : RampError(
+        "ramp.person_not_held",
+        "Nothing holds this person back. Reload them.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Another check, or another cause, than staff read: what they decided on isn't what there is now. */
+    data object PersonHoldChanged : RampError(
+        "ramp.person_hold_changed",
+        "What holds this person changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The person, or an account they were matched with, is barred; only lifting that block changes it. */
+    data object PersonBarred : RampError(
+        "ramp.person_barred",
+        "This person, or an account they were matched with, is blocked. Clearing never goes around a block.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** A blocklist, a sign of an attack, a screening hit, an age, or a match whose session or account isn't known. */
+    data object PersonNotClearable : RampError(
+        "ramp.person_not_clearable",
+        "One of the causes can't be cleared by staff.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The same code as [KycUnavailable], worded for staff: nothing was changed. */
+    data object VerificationUnreadable : RampError(
+        "ramp.kyc_unavailable",
+        "The identity provider can't be asked right now, so nothing was changed. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
     /** The identity provider can't be reached right now. */
     data object KycUnavailable : RampError(
         "ramp.kyc_unavailable",
@@ -46,6 +123,27 @@ sealed class RampError(
         "ramp.kyc_not_configured",
         "Identity verification isn't available yet. Try again later.",
         ErrorKind.UNAVAILABLE,
+    )
+
+    /** A recovery check of an account that was never verified for real, or whose verification staff have reset. */
+    data object RecoveryNothingToCompare : RampError(
+        "ramp.recovery_nothing_to_compare",
+        "This account was never verified, so we can't check that it's yours.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The person has done their part of the recovery check, or it is answered: there is nothing to start. */
+    data object RecoveryCheckClosed : RampError(
+        "ramp.recovery_check_closed",
+        "This check is finished. There's nothing more to do for now.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Every attempt of the recovery case is used. */
+    data object RecoveryAttemptsExceeded : RampError(
+        "ramp.recovery_attempts_exceeded",
+        "You've used every try for this request.",
+        ErrorKind.RATE_LIMITED,
     )
 
     class KycAttemptsExceeded(retryAfterSeconds: Long) :
@@ -117,6 +215,18 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
+    data object PartnerKycClosed : RampError(
+        "ramp.partner_kyc_closed",
+        "Topping up this way isn't open to you yet.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycUnavailable : RampError(
+        "ramp.partner_kyc_unavailable",
+        "We couldn't check your verification. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
     data object PriceChanged : RampError(
         "ramp.price_changed",
         "The price changed. Nothing was taken. Ask for a new one.",
@@ -127,6 +237,56 @@ sealed class RampError(
         "ramp.partner_unavailable",
         "Cashing out isn't available right now. Nothing left your wallet.",
         ErrorKind.UPSTREAM,
+    )
+
+    /** [PartnerUnavailable] for somebody buying: the same code, and what they need to hear. */
+    data object PurchasePartnerUnavailable : RampError(
+        "ramp.partner_unavailable",
+        "Buying isn't available right now. Nothing was taken. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
+    data object PurchasePhoneUnsupported : RampError(
+        "ramp.phone_unsupported",
+        "Buying works when your account's number is a Safaricom M-Pesa number.",
+        ErrorKind.INVALID,
+    )
+
+    /** The partner wants to check the person's identity itself, on its own page. */
+    data object PartnerKycRequired : RampError(
+        "ramp.partner_kyc_required",
+        "Our payment partner needs to check your identity first.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycRefused : RampError(
+        "ramp.partner_kyc_refused",
+        "Our payment partner can't take this amount from you right now.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PromptNotAvailable : RampError(
+        "ramp.prompt_not_available",
+        "Another M-Pesa request can't be sent now.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object ConfirmNotAvailable : RampError(
+        "ramp.confirm_not_available",
+        "This payment can't be confirmed yet.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object MpesaCodeInvalid : RampError(
+        "ramp.mpesa_code_invalid",
+        "Enter the 10 letters and digits from your M-Pesa message.",
+        ErrorKind.INVALID,
+    )
+
+    data object MpesaCodeNotNeeded : RampError(
+        "ramp.mpesa_code_not_needed",
+        "This order doesn't need an M-Pesa code.",
+        ErrorKind.CONFLICT,
     )
 
     data object QuoteNotFound : RampError("ramp.quote_not_found", "We couldn't find that quote.", ErrorKind.NOT_FOUND)

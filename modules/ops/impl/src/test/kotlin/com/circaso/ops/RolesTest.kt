@@ -42,6 +42,7 @@ class RolesTest {
     private val feeDestination = Uuid7.generate()
     private val merchant = harness.ramp.add()
     private val paymentOrder = harness.paymentOrders.add("FUNDED", 0).orderId
+    private val topUpOrder = harness.topUpOrders.add("PAID", 0).orderId
 
     init {
         harness.groups.groups[chat] = OpsGroup(chat, 3, user, EPOCH)
@@ -146,9 +147,13 @@ class RolesTest {
             Call("GET", "/v1/ops/payments/settings?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/preview?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/partners/acme/check?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/partner-kyc/$user?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/orders?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/orders/$paymentOrder", Permission.PAYMENTS_READ),
             Call("POST", "/v1/ops/payments/orders/$paymentOrder/check", Permission.PAYMENTS_MANAGE),
+            Call("GET", "/v1/ops/payments/top-ups?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/top-ups/$topUpOrder", Permission.PAYMENTS_READ),
+            Call("POST", "/v1/ops/payments/top-ups/$topUpOrder/check", Permission.PAYMENTS_MANAGE),
             Call(
                 "PUT",
                 "/v1/ops/payments/settings?network=TESTNET",

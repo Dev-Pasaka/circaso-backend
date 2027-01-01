@@ -1,6 +1,7 @@
 package com.circaso.ops
 
 import com.circaso.ops.domain.models.AuditOutcome
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.shared.Network
 import com.circaso.shared.StaffRole
 import com.circaso.shared.UserId
@@ -52,7 +53,7 @@ class PaymentsRoutesTest {
     fun `finance reads and never changes, support sees nothing, and the network must be named`() =
         testApplication {
             application { harness.install(this) }
-            for (path in listOf("/settings", "/preview", "/partners/acme/check")) {
+            for (path in listOf("/settings", "/preview", "/partners/acme/check", "/partner-kyc/$user")) {
                 assertEquals(HttpStatusCode.OK, read("$path?network=TESTNET").status, path)
                 assertEquals(HttpStatusCode.Forbidden, read("$path?network=TESTNET", StaffRole.SUPPORT).status, path)
                 val noNetwork = read(path)
@@ -63,7 +64,38 @@ class PaymentsRoutesTest {
                 assertEquals(HttpStatusCode.Forbidden, put(SETTINGS, OPEN, role).status)
                 assertEquals(HttpStatusCode.Forbidden, put("/preview/$user?network=TESTNET", GRANT, role).status)
             }
-            assertTrue(payments.updates.isEmpty() && payments.people.isEmpty() && harness.audit.entries.isEmpty())
+            assertTrue(payments.updates.isEmpty() && payments.people.isEmpty())
+            assertEquals(
+                setOf("user.partner_kyc_read"),
+                harness.audit.entries
+                    .map { it.action }
+                    .toSet(),
+            )
+        }
+
+    @Test
+    fun `where a person stands with a partner's check is read as it was stored, and the look is audited`() =
+        testApplication {
+            application { harness.install(this) }
+            val path = "/partner-kyc/$user?network=TESTNET"
+            assertTrue(""""network":"TESTNET","partners":[]""" in read(path).bodyAsText())
+            val at = FakePaymentsAdmin.AT
+            val asked = OpsPartnerKyc("acme", null, at, "acme-v1", at, null)
+            val passed = asked.copy(partner = "zeta", state = "PASSED", passedAt = at)
+            payments.standings += listOf(asked, passed).map { Triple(user, Network.TESTNET, it) }
+            val body = read(path).bodyAsText()
+            val times = """"agreedAt":"$at","consentVersion":"acme-v1","checkedAt":"$at""""
+            assertTrue("""{"partner":"acme","state":null,$times,"passedAt":null}""" in body, body)
+            assertTrue("""{"partner":"zeta","state":"PASSED",$times,"passedAt":"$at"}""" in body, body)
+            assertTrue(""""partners":[]""" in read("/partner-kyc/$user?network=MAINNET").bodyAsText())
+
+            val line = harness.audit.entries.first()
+            assertEquals("user" to user.toString(), line.targetType to line.targetId)
+            assertEquals("TESTNET", line.detail)
+            val looks = harness.audit.entries.size
+            assertEquals(HttpStatusCode.NotFound, read("/partner-kyc/${UserId.new()}?network=TESTNET").status)
+            assertEquals(HttpStatusCode.BadRequest, read("/partner-kyc/nobody?network=TESTNET").status)
+            assertEquals(looks, harness.audit.entries.size)
         }
 
     @Test
@@ -102,6 +134,30 @@ class PaymentsRoutesTest {
             assertEquals(HttpStatusCode.Conflict, clash.status)
             assertTrue("payments.settings_changed" in clash.bodyAsText())
             assertEquals(listOf(null, 1), payments.updates.map { it.ordersAllowed })
+        }
+
+    @Test
+    fun `topping up has its own switch, and a page that doesn't know of it changes nothing of it`() =
+        testApplication {
+            application { harness.install(this) }
+            val closed = read("/settings?network=TESTNET").bodyAsText()
+            assertTrue(""""onRampState":"OFF","onRampPartners":[]""" in closed, closed)
+            val both =
+                OPEN.replace(
+                    """"version":0""",
+                    """"version":0,"onRampState":"on","onRampPartners":[" acme"],"onRampOrdersAllowed":2""",
+                )
+            val opened = """"onRampState":"ON","onRampPartners":["acme"],"onRampOrdersAllowed":2"""
+            assertTrue(opened in put(SETTINGS, both).bodyAsText())
+            assertEquals(
+                "v0→v1; offRampState OFF→PREVIEW; offRampPartners none→acme; " +
+                    "onRampState OFF→ON; onRampPartners none→acme; onRampOrdersAllowed 0→2",
+                harness.audit.entries
+                    .single()
+                    .detail,
+            )
+            assertTrue(opened in put(SETTINGS, OPEN.replace(""""version":0""", """"version":1""")).bodyAsText())
+            assertEquals(listOf("ON", null), payments.updates.map { it.onRampState })
         }
 
     @Test
@@ -145,6 +201,15 @@ class PaymentsRoutesTest {
             assertTrue(
                 """"limits":{"payMinMinor":"1000000","payMaxMinor":"500000000","receiveMinMinor":"10000",""" +
                     """"receiveMaxMinor":"6000000","receiveStepMinor":"100"}""" in body,
+                body,
+            )
+            assertTrue(
+                """"topUps":{"problem":null,"oneTimeCode":"POSSIBLE","routes":[{"blockchain":"BASE"""" in body,
+                body,
+            )
+            assertTrue(
+                """"limits":{"payMinMinor":"10000","payMaxMinor":"6000000","payStepMinor":"100",""" +
+                    """"receiveMinMinor":"1000000","receiveMaxMinor":"500000000"}""" in body,
                 body,
             )
             assertEquals(listOf("acme" to Network.MAINNET), payments.checks.toList())

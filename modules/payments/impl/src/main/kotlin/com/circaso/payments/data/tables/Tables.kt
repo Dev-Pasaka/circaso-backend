@@ -10,6 +10,9 @@ object SettingsTable : Table("payments.settings") {
     val offRampState = text("off_ramp_state")
     val offRampPartners = text("off_ramp_partners")
     val ordersAllowed = integer("orders_allowed").default(0)
+    val onRampState = text("on_ramp_state").default("OFF")
+    val onRampPartners = text("on_ramp_partners").default("")
+    val onRampOrdersAllowed = integer("on_ramp_orders_allowed").default(0)
     val updatedBy = text("updated_by").nullable()
     val updatedAt = timestamp("updated_at")
     val version = long("version").default(0)
@@ -25,7 +28,7 @@ object PreviewAccessTable : Table("payments.preview_access") {
     override val primaryKey = PrimaryKey(userId, network)
 }
 
-/** One row per request that must never be sent twice; the unique (order, kind) is the right to send it. */
+/** One row per request that must never be sent twice; the unique (order, kind, attempt) is the right to send it. */
 object PartnerCallsTable : Table("payments.partner_calls") {
     val callId = javaUUID("call_id")
     val orderId = javaUUID("order_id")
@@ -39,10 +42,11 @@ object PartnerCallsTable : Table("payments.partner_calls") {
     val claimedAt = timestamp("claimed_at")
     val firstClaimedAt = timestamp("first_claimed_at")
     val settledAt = timestamp("settled_at").nullable()
+    val attempt = integer("attempt").default(0)
     override val primaryKey = PrimaryKey(callId)
 
     init {
-        uniqueIndex("partner_calls_once_key", orderId, kind)
+        uniqueIndex("partner_calls_once_key", orderId, kind, attempt)
     }
 }
 
@@ -69,11 +73,17 @@ object QuotesTable : Table("payments.quotes") {
     val validUntil = timestamp("valid_until")
     val createdAt = timestamp("created_at")
     val expiresAt = timestamp("expires_at")
+    val direction = text("direction").default("CASH_OUT")
+    val depositUsd = text("deposit_usd").nullable()
+    val payoutUsd = text("payout_usd").nullable()
     override val primaryKey = PrimaryKey(quoteId)
 }
 
-/** One cash-out; the rules that must hold whatever the code does are its constraints. */
+/** One cash-out or top-up, told apart by its direction; the rules that must hold whatever the code does are its constraints. */
 object OrdersTable : Table("payments.orders") {
+    /** One incoming payment settles one top-up. */
+    const val WALLET_DEPOSIT_KEY = "orders_wallet_deposit_key"
+
     val orderId = javaUUID("order_id")
     val quoteId = javaUUID("quote_id")
     val userId = javaUUID("user_id")
@@ -107,6 +117,25 @@ object OrdersTable : Table("payments.orders") {
     val nextCheckAt = timestamp("next_check_at").nullable()
     val createdAt = timestamp("created_at")
     val updatedAt = timestamp("updated_at")
+    val direction = text("direction").default("CASH_OUT")
+
+    // A top-up's own.
+    val stateSince = timestamp("state_since").nullable()
+    val promptAttempts = integer("prompt_attempts").nullable()
+    val promptMost = integer("prompt_most").nullable()
+    val promptOpen = bool("prompt_open").nullable()
+    val promptExecuted = bool("prompt_executed").nullable()
+    val promptNextAt = timestamp("prompt_next_at").nullable()
+    val promptTimeoutMs = long("prompt_timeout_ms").nullable()
+    val promptedAt = timestamp("prompted_at").nullable()
+    val noneWentAt = timestamp("none_went_at").nullable()
+    val saidPaidAt = timestamp("said_paid_at").nullable()
+    val remindedAt = timestamp("reminded_at").nullable()
+    val moneySeenAt = timestamp("money_seen_at").nullable()
+    val mpesaCode = text("mpesa_code").nullable()
+    val payoutTxHash = text("payout_tx_hash").nullable()
+    val walletDepositId = javaUUID("wallet_deposit_id").nullable()
+    val walletDepositAt = timestamp("wallet_deposit_at").nullable()
     override val primaryKey = PrimaryKey(orderId)
 }
 
@@ -130,4 +159,25 @@ object ConsentsTable : Table("payments.consents") {
     val version = text("version")
     val agreedAt = timestamp("agreed_at")
     override val primaryKey = PrimaryKey(userId, partner, version)
+}
+
+/** What `orders.direction` and `quotes.direction` say. */
+internal object Directions {
+    const val CASH_OUT = "CASH_OUT"
+    const val TOP_UP = "TOP_UP"
+}
+
+/** Where a person stands with a partner's own identity check, as the partner last said. Deleted with the account. */
+object PartnerKycTable : Table("payments.partner_kyc") {
+    val userId = javaUUID("user_id")
+    val partner = text("partner")
+    val network = text("network")
+    val state = text("state").nullable()
+    val consentVersion = text("consent_version")
+    val consentedAt = timestamp("consented_at")
+    val checkedAt = timestamp("checked_at")
+    val passedAt = timestamp("passed_at").nullable()
+    val createdAt = timestamp("created_at")
+    val updatedAt = timestamp("updated_at")
+    override val primaryKey = PrimaryKey(userId, partner, network)
 }

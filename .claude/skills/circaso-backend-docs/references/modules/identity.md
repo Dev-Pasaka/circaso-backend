@@ -58,9 +58,26 @@ interface SupportProfiles {
 interface GroupMembership {
     suspend fun isMember(chatId: UUID, userId: UserId): Boolean   // false for a chat that doesn't exist
 }
+
+// Implemented by the ramp, wired in app (account recovery, 2026-12-31; nothing calls it yet). Who an account was
+// verified as is the ramp's, which sits above identity. Rules: ramp.md, "Recovery checks".
+interface RecoveryChecks {
+    suspend fun canBeChecked(account: UserId): Boolean                    // verified live, and a key is held
+    suspend fun start(caseId: UUID, account: UserId): Resource<RecoveryCheckLink>   // token, url: never stored; ramp.* codes
+    suspend fun result(caseId: UUID): RecoveryCheckResult?                // PENDING | SAME | DIFFERENT | UNSURE | FAILED, reason, flags
+    suspend fun stillMatches(caseId: UUID): Boolean                       // asked again just before the swap; false when unsure
+}
 ```
 
-The contract never hands out a user's phone number, and events carry only `phoneHmac`: HMAC-SHA256 of the E.164 number under the phone-HMAC key in `Secrets`, the same key users uses for waiting contacts. A module can match a number it already holds, but never learns one it doesn't.
+```kotlin
+// The number an ACTIVE PERSON's account was verified with, only for payments (2027-01-01): a payment partner sends its
+// M-Pesa prompt there. Never logged, stored in the clear by the caller or put on an event; toString hides it.
+interface VerifiedPhones {
+    suspend fun of(userId: UserId): VerifiedPhone?
+}
+```
+
+Apart from `VerifiedPhones`, the contract never hands out a user's phone number, and events carry only `phoneHmac`: HMAC-SHA256 of the E.164 number under the phone-HMAC key in `Secrets`, the same key users uses for waiting contacts. A module can match a number it already holds, but never learns one it doesn't.
 
 ### Integrations used
 
@@ -146,6 +163,7 @@ Decision 2026-11-08. Staff reach identity only through these two `identity:api` 
 | --- | --- | --- |
 | `account`, `accounts(ids)` | `GetAccountRecords` | Any status and kind, with the Google/Apple sign-ins; two reads for any number of ids (at most 500) |
 | `findByPhone` | `FindAccountByPhone` | The unique index on the number; any status (unlike contact sync) |
+| `signInEmail` | `GetAccountRecords` | The sign-in's email, whole: only for the server to send a security notice to (ops' reset emails, 2027-01-01). Never shown to staff, never logged |
 | `findByEmail` | `FindAccountsByEmail` | `lower(email)` on `provider_links` (`provider_links_email_idx`) |
 | `newest(cursor, limit)` | `ListNewestAccounts` | Keyset on `(created_at, user_id) DESC` (`accounts_newest_idx`), opaque base64url cursor; `request.malformed` for a bad one |
 | `devices` | `ListAccountDevices` | Newest first, the active one marked |

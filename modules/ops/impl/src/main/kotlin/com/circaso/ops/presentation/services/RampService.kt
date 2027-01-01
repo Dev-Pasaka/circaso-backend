@@ -1,8 +1,11 @@
 package com.circaso.ops.presentation.services
 
 import com.circaso.ops.domain.models.Actor
+import com.circaso.ops.domain.models.HeldVerificationDecision
+import com.circaso.ops.domain.models.PersonHoldView
 import com.circaso.ops.domain.models.RampMerchantOrdersQuery
 import com.circaso.ops.domain.usecases.BlockRampUser
+import com.circaso.ops.domain.usecases.ClearRampPersonHold
 import com.circaso.ops.domain.usecases.DecideRampMerchant
 import com.circaso.ops.domain.usecases.GetRampBlocks
 import com.circaso.ops.domain.usecases.GetRampMerchantOrders
@@ -10,11 +13,14 @@ import com.circaso.ops.domain.usecases.GetRampMerchantSummary
 import com.circaso.ops.domain.usecases.GetRampMerchantWithdrawals
 import com.circaso.ops.domain.usecases.GetRampMerchants
 import com.circaso.ops.domain.usecases.GetRampOverview
+import com.circaso.ops.domain.usecases.GetRampPersonHold
 import com.circaso.ops.domain.usecases.GetRampPreviewAccess
 import com.circaso.ops.domain.usecases.GetRampProviderFees
 import com.circaso.ops.domain.usecases.GetRampReviewOrders
 import com.circaso.ops.domain.usecases.GetRampSettings
 import com.circaso.ops.domain.usecases.GetRampUserVerification
+import com.circaso.ops.domain.usecases.KeepRampMerchantOwner
+import com.circaso.ops.domain.usecases.KeepRampUserOwner
 import com.circaso.ops.domain.usecases.ResetRampMerchantVerification
 import com.circaso.ops.domain.usecases.ResetRampUserVerification
 import com.circaso.ops.domain.usecases.ResolveRampOrder
@@ -36,6 +42,7 @@ import com.circaso.ramp.api.OpsRampResolved
 import com.circaso.ramp.api.OpsRampSettings
 import com.circaso.ramp.api.OpsRampSettingsChange
 import com.circaso.ramp.api.OpsRampUserVerification
+import com.circaso.ramp.api.OpsRampVerification
 import com.circaso.ramp.api.OpsRampWithdrawals
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.shared.Network
@@ -60,6 +67,10 @@ class RampService(
     private val unblockRampUser: UnblockRampUser,
     private val resetRampUserVerification: ResetRampUserVerification,
     private val resetRampMerchantVerification: ResetRampMerchantVerification,
+    private val keepRampUserOwner: KeepRampUserOwner,
+    private val keepRampMerchantOwner: KeepRampMerchantOwner,
+    private val getRampPersonHold: GetRampPersonHold,
+    private val clearRampPersonHold: ClearRampPersonHold,
     private val resolveRampOrder: ResolveRampOrder,
     private val getRampMerchantWithdrawals: GetRampMerchantWithdrawals,
     private val getRampProviderFees: GetRampProviderFees,
@@ -110,6 +121,27 @@ class RampService(
         environment: String,
         reason: String,
     ): Resource<Boolean> = resetRampMerchantVerification(actor, merchantId, environment, reason)
+
+    suspend fun keepUserOwner(
+        actor: Actor,
+        userId: UserId,
+        decision: HeldVerificationDecision,
+    ): Resource<OpsRampUserVerification> = keepRampUserOwner(actor, userId, decision)
+
+    suspend fun keepMerchantOwner(
+        actor: Actor,
+        merchantId: MerchantId,
+        decision: HeldVerificationDecision,
+    ): Resource<OpsRampVerification> = keepRampMerchantOwner(actor, merchantId, decision)
+
+    suspend fun personHold(actor: Actor, userId: UserId): Resource<PersonHoldView> = getRampPersonHold(actor, userId)
+
+    suspend fun clearPersonHold(
+        actor: Actor,
+        userId: UserId,
+        version: String,
+        reason: String,
+    ): Resource<PersonHoldView> = clearRampPersonHold(actor, userId, version, reason)
 
     suspend fun overview(network: Network, period: OpsRampPeriod?): Resource<OpsRampOverview> =
         getRampOverview(network, period)

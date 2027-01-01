@@ -1,14 +1,18 @@
 package com.circaso.integrations.impl.dev
 
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
+import com.circaso.integrations.api.UnclearPerson
 import com.circaso.shared.Resource
 import org.slf4j.LoggerFactory
 import java.time.Clock
@@ -45,7 +49,10 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
     /** The session last started for [subject]. */
     fun sessionOf(subject: String): KycSession = sessions.last { it.request.subject == subject }.session
 
-    fun approve(sessionId: String, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) {
+    fun approve(
+        sessionId: String,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "S12345678", "12345678"),
+    ) {
         set(sessionId, KycStatus.APPROVED, document = document)
     }
 
@@ -69,9 +76,11 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
         declineReason: KycDeclineReason? = null,
         subject: String? = kept(sessionId)?.request?.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
+        proofs: KycProofs? = null,
+        sharing: KycSharing? = KycSharing.CLEAR.takeIf { status == KycStatus.APPROVED },
     ) {
         checkNotNull(kept(sessionId)) { "no such session" }.decision =
-            KycDecision(status, subject, document, declineReason, isSubmitted)
+            KycDecision(status, subject, document, declineReason, isSubmitted, proofs, sharing)
     }
 
     override fun isAvailable(environment: KycEnvironment): Boolean = environment in available
@@ -97,6 +106,23 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
         return kept?.let { Resource.success(it.decision) }
             ?: Resource.error(IntegrationError.Rejected("No such session."))
     }
+
+    /** What [approvedPerson] answers for a session; an approved one with nothing here is a document we can't use. */
+    val people: MutableMap<String, ApprovedPerson> = ConcurrentHashMap()
+
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
+        failure?.let { return Resource.error(it) }
+        if (environment !in available) return notConfigured(environment)
+        val kept = kept(sessionId)?.takeIf { it.request.environment == environment }
+        return when {
+            kept == null -> Resource.error(IntegrationError.Rejected("No such session."))
+            kept.decision.status != KycStatus.APPROVED -> unclear(UnclearPerson.NOT_APPROVED)
+            else -> people[sessionId]?.let { Resource.success(it) } ?: unclear(UnclearPerson.DOCUMENT_NOT_PROVEN)
+        }
+    }
+
+    private fun unclear(reason: UnclearPerson): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(reason))
 
     private fun kept(sessionId: String): Kept? = sessions.firstOrNull { it.session.sessionId == sessionId }
 
@@ -143,11 +169,23 @@ class LogKyc : KycProvider {
             KycDecision(
                 status = KycStatus.APPROVED,
                 subject = null,
-                document = KycDocument(COUNTRY, DOCUMENT_TYPE, sessionId.filter { it.isLetterOrDigit() }.uppercase()),
+                document = madeUpDocument(sessionId),
+                sharing = KycSharing.CLEAR,
             ),
         )
 
+    /** Its document is made up, so there is nobody whose details could be handed on. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
+
+    /** Its "ID number" is the session id's digits read as one number, so two people never share one. */
+    private fun madeUpDocument(sessionId: String): KycDocument {
+        val id = sessionId.filter { it.isLetterOrDigit() }.uppercase()
+        return KycDocument(COUNTRY, DOCUMENT_TYPE, id, id.toBigInteger(HEX).toString())
+    }
+
     private companion object {
+        const val HEX = 16
         const val COUNTRY = "KEN"
         const val DOCUMENT_TYPE = "Local stand-in"
     }

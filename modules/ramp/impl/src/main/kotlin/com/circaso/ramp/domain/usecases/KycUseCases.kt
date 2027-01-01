@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.usecases
 import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.AccountStatus
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProviders
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.errors.RampError
 import com.circaso.ramp.domain.models.Block
@@ -10,17 +11,25 @@ import com.circaso.ramp.domain.models.BlockReason
 import com.circaso.ramp.domain.models.KycView
 import com.circaso.ramp.domain.models.MerchantState
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PersonHold
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.SubjectKind
 import com.circaso.ramp.domain.models.UserVerifications
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationStatus
+import com.circaso.ramp.domain.ports.IdentityKeys
 import com.circaso.ramp.domain.ports.RampAlerts
 import com.circaso.ramp.domain.ports.RampOutbox
 import com.circaso.ramp.domain.ports.Transactor
 import com.circaso.ramp.domain.repositories.BlockRepository
 import com.circaso.ramp.domain.repositories.MerchantRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.VerificationRepository
+import com.circaso.ramp.domain.support.ApprovedDocuments
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
+import com.circaso.ramp.domain.support.PersonHolds
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.shared.EventBus
@@ -30,6 +39,7 @@ import com.circaso.shared.UserId
 import com.circaso.shared.Uuid7
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -99,15 +109,18 @@ class StartMerchantKyc(
  * The provider's webhook rang for [sessionId] in [environment]. It carries no decision we trust: a session the ramp
  * never started is ignored, and so is one whose row belongs to the other environment (a delivery signed with one
  * environment's secret can't speak for the other). For one that is ours the provider itself is asked. When it can't
- * be reached the answer is an error, so the provider delivers again.
+ * be reached the answer is an error, so the provider delivers again. A recovery check's session is told apart from a
+ * verification's by which table knows it, and only ever answers its own case.
  */
 class HandleKycNotification(
     private val rows: VerificationRepository,
     private val verifications: Verifications,
     private val alerts: RampAlerts,
+    private val recoveries: RecoveryCheckRepository,
+    private val recoveryBook: RecoveryCheckBook,
 ) {
     suspend operator fun invoke(environment: KycEnvironment, sessionId: String): Resource<Unit> {
-        val row = rows.bySession(sessionId) ?: return Resource.success(Unit)
+        val row = rows.bySession(sessionId) ?: return recovery(environment, sessionId)
         if (row.environment != environment) {
             alerts.stuck("kyc.webhook", "wrong_environment")
             return Resource.success(Unit)
@@ -115,6 +128,16 @@ class HandleKycNotification(
         val refreshed = verifications.refresh(row)
         val isDown = refreshed.asked == Verifications.Asked.DOWN
         return if (isDown) Resource.error(RampError.KycUnavailable) else Resource.success(Unit)
+    }
+
+    private suspend fun recovery(environment: KycEnvironment, sessionId: String): Resource<Unit> {
+        val check = recoveries.bySession(sessionId) ?: return Resource.success(Unit)
+        if (environment != RecoveryCheckBook.LIVE) {
+            alerts.stuck("kyc.webhook", "wrong_environment")
+            return Resource.success(Unit)
+        }
+        val isAnswered = recoveryBook.refresh(check).isAnswered
+        return if (isAnswered) Resource.success(Unit) else Resource.error(RampError.KycUnavailable)
     }
 }
 
@@ -192,15 +215,24 @@ class ListBlocks(private val blocks: BlockRepository) {
 
 /**
  * RO3: bars a user from the ramp. The identity they verified with is barred with them (in every environment they
- * have one), so the same person can't come back on a new account. Barring someone already barred changes nothing
- * and answers the block there is.
+ * have one), so the same person can't come back on a new account. Barring someone already barred answers the block
+ * there is.
+ *
+ * Somebody verified before the person key is known by their document only. The block is written first, whatever the
+ * provider does; then their own approval is read for who they are. While that fails nobody can tell another document
+ * of theirs from a stranger's: staff are told, and barring them again tries again.
  */
 class BlockUser(
     private val rows: VerificationRepository,
     private val blocks: BlockRepository,
+    providers: KycProviders,
+    private val identities: IdentityKeys,
     private val transactor: Transactor,
+    private val alerts: RampAlerts,
     private val clock: Clock,
 ) {
+    private val documents = ApprovedDocuments(providers, identities)
+
     suspend operator fun invoke(
         userId: UserId,
         reason: BlockReason,
@@ -209,13 +241,49 @@ class BlockUser(
     ): Resource<Block> {
         val now = clock.instant()
         val block = Block(Uuid7.generate(now), userId, null, reason, note.trim().take(MAX_NOTE), null, by, now)
-        transactor.run("blocks.block-user") {
-            blocks.add(block)
-            rows.ofSubject(Subject.user(userId)).mapNotNull { it.identityKey }.distinct().forEach { identityKey ->
-                blocks.add(Block(Uuid7.generate(now), null, identityKey, reason, "", userId, by, now))
+        val barred =
+            transactor.run("blocks.block-user") {
+                // Locked first: an approval under way ends before their keys are read, or sees this block
+                // (`Verifications`).
+                val verifications = rows.lock(Subject.user(userId))
+                blocks.add(block)
+                verifications.forEach { row ->
+                    barKeys(block, row.identityKey, row.personKey, now)
+                }
+                verifications
+            }
+        barred.filter { it.identityKey != null && it.personKey == null }.forEach { barPerson(userId, it, now) }
+        return Resource.success(blocks.ofUser(userId) ?: block)
+    }
+
+    /** Bars who the approval behind [row] is about, unless the block was lifted or the row changed meanwhile. */
+    private suspend fun barPerson(
+        userId: UserId,
+        row: Verification,
+        now: Instant,
+    ) {
+        val read = documents.of(row) as? ApprovedDocuments.Read.Found
+        val personKey = read?.let { identities.ofPerson(it.document) }
+        if (personKey == null) return alerts.stuck("blocks.block-user", "person_unknown")
+        transactor.run("blocks.block-person") {
+            val isSame =
+                rows.lock(row.subject).any { it.environment == row.environment && it.identityKey == row.identityKey }
+            val block = blocks.ofUser(userId)
+            if (isSame && block != null) {
+                barKeys(block, row.identityKey, personKey, now)
             }
         }
-        return Resource.success(blocks.ofUser(userId) ?: block)
+    }
+
+    /** The document is the account's own; the person may be barred through another account too, which then stays. */
+    private suspend fun barKeys(
+        block: Block,
+        identityKey: String?,
+        personKey: String?,
+        now: Instant,
+    ) {
+        identityKey?.let { blocks.addOwn(block.onKey(it, now, personKey)) }
+        personKey?.let { blocks.add(block.onKey(it, now, personKey)) }
     }
 
     private companion object {
@@ -224,34 +292,93 @@ class BlockUser(
 }
 
 /** RO3: lifts a user's block, and the identity blocks that came from it; whether anything was lifted. */
-class UnblockUser(private val blocks: BlockRepository) {
-    suspend operator fun invoke(userId: UserId): Resource<Boolean> = Resource.success(blocks.removeUser(userId) > 0)
+class UnblockUser(
+    private val rows: VerificationRepository,
+    private val blocks: BlockRepository,
+    private val transactor: Transactor,
+) {
+    suspend operator fun invoke(userId: UserId): Resource<Boolean> {
+        val removed =
+            transactor.run("blocks.unblock-user") {
+                // The lock [BlockUser] bars their identities under: none is written once their block is gone.
+                rows.lock(Subject.user(userId))
+                blocks.removeUser(userId)
+            }
+        return Resource.success(removed > 0)
+    }
 }
 
 /**
  * Staff's way out of a dead end: removes a subject's verification in one environment, which frees the identity it
- * holds, so the person can verify again (on this account or another). Whether there was one to remove.
+ * holds, so the person can verify again (on this account or another). Whether there was one to remove. Refused while
+ * the account is held from its owner ([KeepVerifiedOwner] is the way out of that), and where somebody was verified
+ * before ([ResetVerifiedAccount]).
  */
-class ResetVerification(
-    private val rows: VerificationRepository,
-    private val verifications: Verifications,
-    private val transactor: Transactor,
-    private val outbox: RampOutbox,
-    private val bus: EventBus,
-    private val clock: Clock,
-) {
-    suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> {
-        val now = clock.instant()
-        // A user's live verification going away takes their verified badge with it (`ramp.UserVerificationChanged`).
-        val (removed, event) =
-            transactor.run("kyc.reset") {
-                val removed = rows.delete(subject, environment)
-                removed to removed?.let { verifications.removal(it, now) }?.also { outbox.write(it) }
-            }
-        event?.let { bus.publish(it) }
-        return Resource.success(removed != null)
+class ResetVerification(private val verifications: Verifications) {
+    suspend operator fun invoke(subject: Subject, environment: KycEnvironment): Resource<Boolean> =
+        verifications.reset(subject, environment)
+}
+
+/**
+ * Staff decided that somebody else verified a held account: the new approval is dropped and the owner keeps it.
+ * [readAt] is the `updatedAt` staff decided on. A merchant must exist.
+ */
+class KeepVerifiedOwner(private val merchants: MerchantRepository, private val held: HeldIdentities) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Verification> {
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
+        return held.keepOwner(subject, environment, readAt)
     }
 }
+
+/** Why a verified user is held back from a payment partner, as their provider says now, and what staff cleared. */
+class GetPersonHold(private val holds: PersonHolds) {
+    suspend operator fun invoke(userId: UserId): Resource<PersonHold> = holds.read(userId)
+}
+
+/** An admin looked at [version] of it, the causes of one approval, and found nothing wrong. */
+class ClearPersonHold(private val holds: PersonHolds) {
+    suspend operator fun invoke(
+        userId: UserId,
+        version: String,
+        by: String,
+    ): Resource<PersonHold> = holds.clear(userId, version, by)
+}
+
+/**
+ * The reset two ADMINs agreed on, of an account that was verified before, as it stood when they read it. The ops
+ * module holds the agreement; here it is done to that reading and no other. False when there was nothing left. A
+ * merchant must exist.
+ */
+class ResetVerifiedAccount(private val merchants: MerchantRepository, private val verifications: Verifications) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Boolean> {
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
+        return verifications.resetVerified(subject, environment, readAt)
+    }
+}
+
+/** What [ResetVerifiedAccount] would answer now, for the ADMIN who asks for it; nothing is changed. */
+class CheckVerifiedReset(private val merchants: MerchantRepository, private val verifications: Verifications) {
+    suspend operator fun invoke(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+    ): Resource<Unit> {
+        if (merchants.isUnknown(subject)) return Resource.error(RampError.MerchantNotFound)
+        val objection = verifications.objectionToReset(subject, environment, readAt) ?: return Resource.success(Unit)
+        return Resource.error(objection)
+    }
+}
+
+private suspend fun MerchantRepository.isUnknown(subject: Subject): Boolean =
+    subject.kind == SubjectKind.MERCHANT && find(MerchantId(subject.id)) == null
 
 /**
  * `ramp.announce-verifications` (the verified badge, 2026-11-24): says `ramp.UserVerificationChanged` again for every
@@ -297,9 +424,9 @@ class GetMerchantVerification(private val rows: VerificationRepository, private 
 }
 
 /** Staff resetting a merchant's verification: the merchant must exist. */
-class ResetMerchantVerification(private val merchants: MerchantRepository, private val rows: VerificationRepository) {
+class ResetMerchantVerification(private val merchants: MerchantRepository, private val verifications: Verifications) {
     suspend operator fun invoke(merchantId: MerchantId, environment: KycEnvironment): Resource<Boolean> {
         merchants.find(merchantId) ?: return Resource.error(RampError.MerchantNotFound)
-        return Resource.success(rows.delete(Subject.merchant(merchantId), environment) != null)
+        return verifications.reset(Subject.merchant(merchantId), environment)
     }
 }

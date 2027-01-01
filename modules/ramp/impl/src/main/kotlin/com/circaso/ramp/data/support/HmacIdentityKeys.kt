@@ -17,6 +17,10 @@ import javax.crypto.spec.SecretKeySpec
  *   inner whitespace collapsed in the country and the type, and everything but letters and digits removed from the
  *   number (`a 123-456/7` and `A1234567` are one document).
  *
+ * **The person key** (decision 2026-12-31) is made the same way from `COUNTRY | NATIONAL ID NUMBER`, under the label
+ * `ramp:person-key:v1`. An ID card's own number is its serial, so the key above changes with the document; this one
+ * is the same on every document a person holds.
+ *
  * **The master key must never change.** Every identity key ever stored was made with it: under another key the same
  * document gives another key, so "one identity, one account" and every block by identity silently stop matching.
  *
@@ -26,10 +30,13 @@ import javax.crypto.spec.SecretKeySpec
 class HmacIdentityKeys(private val masterKey: () -> ByteArray?) : IdentityKeys {
     override val isAvailable: Boolean get() = masterKey() != null
 
-    override fun of(document: KycDocument): String? {
+    override fun of(document: KycDocument): String? = key(LABEL, message(document))
+
+    override fun ofPerson(document: KycDocument): String? = personMessage(document)?.let { key(PERSON_LABEL, it) }
+
+    private fun key(label: String, message: String): String? {
         val master = masterKey() ?: return null
-        val secret = hmac(master, LABEL.toByteArray())
-        return hmac(secret, message(document).toByteArray()).joinToString("") { "%02x".format(it) }
+        return hmac(hmac(master, label.toByteArray()), message.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
     private fun hmac(key: ByteArray, message: ByteArray): ByteArray =
@@ -41,6 +48,7 @@ class HmacIdentityKeys(private val masterKey: () -> ByteArray?) : IdentityKeys {
     internal companion object {
         private const val HMAC = "HmacSHA256"
         private const val LABEL = "ramp:identity-key:v1"
+        private const val PERSON_LABEL = "ramp:person-key:v1"
         private const val SEPARATOR = "|"
         private val WHITESPACE = Regex("""\s+""")
         private val NOT_LETTER_OR_DIGIT = Regex("""[^\p{L}\p{N}]""")
@@ -52,6 +60,14 @@ class HmacIdentityKeys(private val masterKey: () -> ByteArray?) : IdentityKeys {
                 words(document.type),
                 document.number.uppercase().replace(NOT_LETTER_OR_DIGIT, ""),
             ).joinToString(SEPARATOR)
+
+        /** What is signed for the person: `COUNTRY|ID NUMBER`, its leading zeros dropped; null without a number. */
+        internal fun personMessage(document: KycDocument): String? =
+            document.nationalIdNumber
+                ?.replace(NOT_LETTER_OR_DIGIT, "")
+                ?.trimStart('0')
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { words(document.issuingCountry) + SEPARATOR + it.uppercase() }
 
         private fun words(text: String): String = text.trim().uppercase().replace(WHITESPACE, " ")
     }

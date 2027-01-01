@@ -2,7 +2,6 @@ package com.circaso.ramp
 
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.presentation.controllers.rampController
-import com.circaso.ramp.presentation.services.RampService
 import com.circaso.shared.DeviceId
 import com.circaso.shared.Scope
 import com.circaso.web.CallPrincipal
@@ -44,22 +43,7 @@ import kotlin.test.assertTrue
  */
 class OffRampRoutesTest {
     private val ramp = Harness()
-    private val service =
-        RampService(
-            ramp.status,
-            ramp.createQuote,
-            ramp.startOnRamp,
-            ramp.getOrder,
-            ramp.listOrders,
-            ramp.cancelOrder,
-            ramp.startKyc,
-            ramp.getKyc,
-            ramp.startOffRamp,
-            ramp.quotePartnerSale,
-            ramp.startPartnerSale,
-            ramp.getPartnerSale,
-            ramp.cancelPartnerSale,
-        )
+    private val service = ramp.rampService()
 
     private fun ApplicationTestBuilder.serve() {
         application {

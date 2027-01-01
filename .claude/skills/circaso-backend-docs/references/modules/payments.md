@@ -2,7 +2,7 @@
 
 How does a user's USDC become shillings through a company that pays out for us? Schema `payments`, Redis prefix `pay:` (nothing stored yet), stream `events:payments`.
 
-**Status (2026-12-31):** E2 and E3 are built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, people's cash-outs, and the staff routes. No real order has been made. The app's routes are the ramp's. There is no identity check for partners yet (E4). Everything starts `OFF`, with no partner, no orders allowed and an empty preview list.
+**Status (2026-12-31):** E2 and E3 are built: settings and the switch, the choice of partner, the record of requests that must never be sent twice, people's cash-outs, and the staff routes. No real order has been made. The app's routes are the ramp's. The partner's own identity check is read, and done on its own page (E4, 2027-01-01); no person has been through it. Everything starts `OFF`, with no partner, no orders allowed and an empty preview list.
 
 ## Overview
 
@@ -21,7 +21,11 @@ It never holds USDC and never signs for it. It knows no partner's name in code.
 - `PartnerCashOut`: offer, consent, quote, order, list and cancel, for the ramp's routes.
 - `CashOutPolicy` (may this person trade; do they have a merchant's order open) and `CashOutOrderListener` (an order moved): declared here, **bound by the ramp**, looked up when needed. Without a ramp everybody is refused.
 - `PaymentsAdmin`: settings, preview list and the partner check, for ops only. `PaymentOrdersAdmin`: the orders, for ops only.
-- `CashOutMoved` on `events:payments`: ids and state, no amount.
+- `PartnerTopUps` (offer, quote, order, prompt, confirm, cancel, M-Pesa code) and `TopUpListener` (**bound by the ramp**): the same for topping up.
+- `TopUpOrdersAdmin`: the top-ups, for ops only.
+- `PartnerKyc`: may this person top up through this partner for these amounts. For the top-up orders. `PartnerKycScreen`: the person's own screen, for the ramp's R11.
+- `PartnerKycPolicy` (do we stand behind this person) and `PartnerKycListener` (their state moved): declared here, **bound by the ramp**, like `CashOutPolicy`. An answer and no detail of the person. Without a ramp nobody is named to a partner.
+- `CashOutMoved` and `TopUpMoved` on `events:payments`: ids and state, no amount.
 
 ### Integrations used
 
@@ -31,9 +35,9 @@ It never holds USDC and never signs for it. It knows no partner's name in code.
 
 ### Depends on
 
-- `identity:api`: `AccountDirectory` (the number is the account's own) and `SignInEmails` (the email for the partner).
-- `wallet:api`: `Wallets` (the proof of a payment), and `RampSaleDeposits`, bound here as `payments.sale-deposits`.
-- It hears `wallet.transfer.confirmed` as group `payments`.
+- `identity:api`: `AccountDirectory` (the number is the account's own), `SignInEmails` (the email for the partner) and `VerifiedPhones` (the number that pays for a top-up).
+- `wallet:api`: `Wallets` (the proof of a payment, and the USDC a top-up brought), and `RampSaleDeposits`, bound here as `payments.sale-deposits`.
+- It hears `wallet.transfer.confirmed` and `identity.AccountDeleted` as group `payments`.
 
 Ramp calls `payments:api`; payments never depends on ramp.
 
@@ -44,6 +48,8 @@ Ramp calls `payments:api`; payments never depends on ramp.
 `PaymentGate.open(userId, network)` is asked before a **new** quote or order: `OFF` refuses everyone, `PREVIEW` lets the list through, `ON` everyone. A refusal is `payments.unavailable`. The switch never stops an order already made: reading back and the doorbell don't look at it.
 
 `orders_allowed` is how many more orders may be made on the network, whatever the state. Each takes one, in the transaction that writes the order, and it isn't given back. At 0 nobody can start, and R1 says so. Taking one doesn't change the row's version, so an order never makes a staff change fail.
+
+**Topping up has its own switch and partners** (2027-01-01): `on_ramp_state` and `on_ramp_partners`, `OFF` and empty until staff open them, with the same preview list. `PaymentGate.openOnRamp(userId, network)` answers as `open` does. A staff change that leaves them out leaves them as they are, so an older admin page can't change them by not knowing them. What is wrong with the partners of one never stops the other from being turned `OFF`. **`ON` needs a partner that can let people in:** one that is available on the network, takes top-ups and has an approved wording (`TopUpWordings`). Otherwise a save that changes the top-up part is `payments.top_up_wording_not_approved`, because `ON` also closes the merchants to everybody. `PREVIEW` and `OFF` are always allowed.
 
 **Turning payments `OFF` is always accepted**, even when a chosen partner is no longer offered. `PREVIEW` and `ON` refuse a partner this server doesn't offer.
 
@@ -64,13 +70,15 @@ When only the amount stands in the way, the answer is `payments.limit_exceeded` 
 
 `PartnerReads` keeps routes and limits for 60 seconds in memory. A failed read isn't kept, and an old answer never replaces it.
 
+A price that asks the person for a **one-time code** (Fonbnk's "End-user OTP", which it can turn off for us) is no price: the app has no step for it. The person reads `payments.partner_unavailable`, and staff are alerted with the partner and the network (`PartnerRefusal.ONE_TIME_CODE`). The staff partner check asks for no price, so it only says what the partner lists for a top-up (`topUps.oneTimeCode`): `NOT_LISTED`; `POSSIBLE` (beside the plain prompt, and only a price tells which it is); `REQUIRED` (nothing else is listed); `UNKNOWN`.
+
 A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used, no later partner is tried, and staff are alerted. The answer is `payments.partner_unavailable`, or `payments.limit_exceeded` when an earlier partner failed only on the amount.
 
 ## Requests sent once
 
 Create, confirm and cancel go through `PartnerCalls.once(key, send)` and nothing else.
 
-1. Insert the row (`order_id`, `kind` unique) as `SENDING` and **commit**. Whoever finds a row already there gets `AlreadyMade` and sends nothing.
+1. Insert the row (`order_id`, `kind`, `attempt` unique; `attempt` is 0 except for a top-up's prompts) as `SENDING` and **commit**. Whoever finds a row already there gets `AlreadyMade` and sends nothing.
 2. Send once.
 3. Record the outcome.
 
@@ -88,7 +96,7 @@ All three steps run to the end even if the caller goes away. An exception while 
 | `UNKNOWN` | It may have been carried out. With a `reason`: a confirmation or cancellation the partner refused, being checked | no |
 | `ACCEPTED` | The partner said so, or its order shows it. A `reason` left from a refusal stays | yes |
 | `REFUSED` | The partner refused a create (`reason`) | yes |
-| `NOT_SENT` | It provably never left. Only a confirmation may be claimed again from here, for the same partner order, under a new `call_id` | yes |
+| `NOT_SENT` | It provably never left. Only a cash-out's confirmation, and a top-up's prompt, confirmation and cancellation, may be claimed again from here, for the same partner order, under a new `call_id` | yes |
 | `ABSENT` | The partner has no such order | yes |
 | `NEEDS_STAFF` | Reading didn't settle it; a person must look at the partner | yes |
 
@@ -194,9 +202,143 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 - **R2 and R7 wait for a partner that accepts the connection and says nothing** until the adapter gives up (30 seconds), before the next partner is tried. Only R1 is held to two seconds.
 - **Follow-up: the wallet's own limits (a payment, 24 hours) are found out at W4**, after the partner's order exists, which then expires unpaid. `wallet:api` has no question for them yet.
 
+## Topping up (2027-01-01)
+
+The person pays shillings from their own M-Pesa to the partner, and the partner sends USDC to their own wallet. Circaso holds neither. One table holds both directions (`payments.orders.direction`), so that one open order a person stays one database constraint. Nothing of a cash-out changes.
+
+### Who
+
+`TopUpGate.enter` refuses, in this order: switch (`onRampState`), no partner that does top-ups, account not active, barred, our own identity check. Then the number, the wallet and `onRampOrdersAllowed`. **Every question nobody can answer is a no.** While no `PartnerKyc` is bound, R1 already says `canBuy` false.
+
+- **The payer is the account's verified number** (`VerifiedPhones`), with a Safaricom prefix. The app can't send another: R3's `phone` is ignored.
+- **The wallet address is ours**, read from the wallet module both for the order and to check the partner's answer.
+- **The partner's identity check** (`PartnerKyc`) is asked with the price's own dollar figures, before a price is shown and again before the order is made. `PASSED` and `NOT_NEEDED` go on, so it works whether the partner has its check on or off. `NEEDS_PAGE` and `PENDING` are `payments.partner_kyc_required`; a refusal is `payments.partner_kyc_refused` or the reason's own code; no answer, or no such figures in the price, is `payments.partner_unavailable`. No Didit details are sent.
+
+### Price
+
+As for a cash-out: a minute at most, both sides inside the live limits, whole shillings. A price that asks the person for a one-time code is no price (above). Circaso adds no fee.
+
+**Never a merchant instead.** Somebody staff have topping up on for (`ON`, or `PREVIEW` and on the list) reads `payments.partner_unavailable` when no partner can take them, at the price as after it, also when no partner is set at all. Everybody else buys from merchants as before.
+
+### Order
+
+| State | Means |
+| --- | --- |
+| `CREATING` | Being made, or its answer was lost and it is looked for |
+| `AWAITING_PAYMENT` | The partner waits for the shillings |
+| `CHECKING` | The person says they paid, or the partner is checking |
+| `PAID`, `DELAYED` | The partner has the shillings; the USDC is on its way, or late |
+| `COMPLETED` | The partner's final word |
+| `REFUNDING`, `REFUNDED` | The shillings go, or went, back |
+| `EXPIRED`, `CANCELLED`, `FAILED` | Ended unpaid, as far as anybody knows |
+| `REVIEW` | A person's to look into, with an alert |
+
+1. One transaction: the allowance, the used-up price, the open place, the row as `CREATING`. Then `PartnerCalls.once` sends the create.
+2. `TopUpWord.problemOf` checks the whole answer: the quote was kept; pay, receive, the amount the prompt asks for, the coin's contract, the wallet address and our reference are exactly ours; there is a deadline; it is paid by prompt. Anything else ends the order `FAILED`, alerts (`ANSWER_REFUSED`) and sends the partner one cancellation. We never send a prompt for it; whether the partner could send one by itself is unknown, so `charge` stays `UNKNOWN`. The person gets that order as the answer, not an error: `partner_unavailable` is only ever said when the partner has nothing of the request.
+3. **Making the order sends no prompt of ours.** The person asks for it (R12). One the partner sends by itself as it makes the order, also seen only when a lost order is found again, counts as gone out from when we read of it: "I've paid", the reminder and the next prompt's time go by it.
+
+**A create whose answer was lost** is looked for by our reference, and never sent again. Found within 10 minutes and exactly as accepted, it goes on. After 10 minutes and three answers of "none" it ends `FAILED` (`partner_missing`), and is still looked for during 7 days: one that turns up is cancelled, never offered for payment.
+
+### Prompt, "I've paid", cancel
+
+All three first read the order from the partner; if it can't be read, nothing is sent. Each goes through `PartnerCalls.once`, a prompt once for each `attempt`.
+
+- **Prompt:** never while an earlier one is unsettled, never before the partner's own next time or before "I've paid" can be said (the later of the two is `sendAgainAt`, so a repeat always stands beside "I've paid"), never once the person typed an M-Pesa code, and only while the partner's cap leaves one. **While none of ours went or may have gone**, one is enough, also the cap's last; if the partner's count says it sent one itself, its next time is waited for, and both its numbers must be known. A next time without a count means that one may have gone: no first prompt, "I've paid" opens, and no `NO_PROMPT`; a partner that gives neither gets one. **After one of ours**, the last is kept back, since a request past the cap ends the order. So with caps of 1, 2 and 3 we send at most 1, 1 and 2, and 0, 1 and 1 when the partner had sent one. The person must not be barred. The order is read again under its lock in the transaction that claims the prompt, so "I've paid", a code or a cancellation from another phone stops it (`prompt_not_available`). A lost answer is settled by reading the partner's count, never by sending.
+- **"I've paid":** only from the person, once, after the last prompt had its time (the partner's, held between 15 and 120 seconds; 60 if it doesn't say). It proves nothing: only the partner's word makes an order `PAID`. If the request provably never left, the person may say it again.
+- **Cancel:** before "I've paid" only. The order is `CANCELLED` once the partner says so; until then a prompt on the phone can still be paid.
+
+`charge` on the order says what is known of the person's money: `NONE` only when the create never left or was refused, so that no order can ever charge, otherwise `UNKNOWN`, `CHARGED` or `RETURNED`.
+
+**What holds a second request back** is the row in `payments.partner_calls`, claimed and committed before the partner is called. The gateway forgets an `Idempotency-Key` after any 5xx, so a repeat does run the request again, with the same key or another: the unsettled row makes it `prompt_not_available`, or answers the order as it is. Tested through the app's routes with a server that falls over after the partner was called (`PartnerCashOutWiringTest`).
+
+**`CHECKING` goes back to `AWAITING_PAYMENT`** only when no "I've paid" was claimed, or it provably never left. `updatedAt` always grows, by a microsecond when the clock didn't move, so that an app which keeps the newest sees it.
+
+**An ended order that isn't settled** (`PartnerTopUps.unsettled`): the newest one in `EXPIRED`, `CANCELLED` or `FAILED` that is still watched (7 days), or in `REVIEW`, with a charge that isn't `NONE` and a prompt that went or may have gone. For the app to ask about; it blocks nothing.
+
+### What the partner says
+
+Only a read made just now moves an order (`TopUpWord.applied`); older news is ignored. Different amounts, coin, contract, wallet or reference, or a step backwards, is `REVIEW` (`partner_mismatch`), and so are `deposit_invalid`, `unknown_status` and 10 minutes of "no such order" (`partner_missing`). From `REVIEW` only a final word takes it on (`COMPLETED`, `REFUNDED`), and only one it hadn't said before.
+
+**A payment after the end.** An order that ended unpaid is looked at for 7 days. If the partner then has the money, the order goes on, without taking the person's open place back.
+
+**The USDC in the wallet.** When the partner says `COMPLETED` with a transaction, `Wallets.incoming` looks for a confirmed incoming transfer of exactly that amount, to that person, with that hash, whichever of the two comes first. One transfer completes one order (`wallet_deposit_id` unique): when the partner names the same one for a second order, that order is `REVIEW` (`partner_mismatch`). Another amount is `REVIEW` (`partner_mismatch`); nothing after 30 minutes is `REVIEW` (`usdc_not_seen`), and it goes back to `COMPLETED` when it lands. The wallet alone never moves an order to paid.
+
+**Job `payments.top-ups`** (app process, every 10 seconds) looks at each order whose `next_check_at` is due, whatever the switch says. It never sends a prompt or "I've paid". It has the person asked once, "Did you pay?", when a prompt went out and the time is nearly over.
+
+### Alerts about a top-up (`TopUpAlert`)
+
+`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent, for a minute by now). The person is told to cancel (`actions.noPrompt`) only when the partner itself says that none went out (a count of 0), in a reading made after that minute (`none_went_at`). If it doesn't say, one may be on the phone: staff hear of it, and the person isn't told to start again). Ids and codes only.
+
+### Runbook
+
+- **Somebody says they paid and has nothing:** `GET /v1/ops/payments/top-ups?saidPaid=true` has every such order the partner hasn't settled, however old. A typed M-Pesa code says it too, also without "I've paid", and is on the order; `SAID_PAID_THEN_ENDED` comes for either. Ask the partner by `partnerOrderId`.
+- **`ROUTE_CLOSED_TO_US`** (a route's `problem` in the partner check, and an alert when somebody is refused a price for it): the partner keeps the route closed to our account. Fonbnk says it as `QUOTE_REQUIRED` with `supported` false; its production did for cash-out on 2027-01-01. Our keys work; only the partner can open it, for each direction.
+- **The partner check says `oneTimeCode` `REQUIRED`, or the one-time-code alert came:** ask the partner to turn "End-user OTP" off for our account. Until then no price can be given, in either direction.
+- **No rollback below V6 once a top-up exists** (release note): an older server doesn't know their states and call kinds, and its jobs would fail on those rows. Turn `onRampState` `OFF` instead; orders already made go on.
+
+### Left open
+
+- `// TODO(decision: …)` none. What the partner hasn't told us is in "decisions.md" (2027-01-01), each on its safe side.
+- The `local` partner takes top-ups too, but nothing lands in the wallet of a developer's machine, so such an order ends in `REVIEW` (`usdc_not_seen`).
+
 ## A partner's doorbell
 
 `PaymentPartnerNotifications.onOrderChanged` carries ids only. If the reference is an order we asked that partner for, on that network, `PartnerOrderBell` (`CashOutAnswers`) is rung and reads the order itself; its error makes the partner ring again. An unknown order is acknowledged and logged by the partner's id. A ring without our reference is passed on for the orders to judge.
+
+## The partner's identity check
+
+A partner checks a person's identity itself before it takes shillings from them. This first version (2027-01-01) has our consent, the state read from the partner, and a fresh link to **the partner's own page**. We send it no name, document or photo: that part of the design isn't built ([decisions.md](decisions.md)).
+
+**Asking the partner is already sharing**: reading somebody's state gives it their email and country. So every contact goes through `PartnerKycGate`, in this order, and stops at the first no:
+
+1. topping up is open to them, through a partner this server offers and that has a wording;
+2. our own rows stand behind them (`PartnerKycPolicy.known`, bound by the ramp);
+3. they agreed to the wording in force for topping up. It is of its own: agreeing for cash-out doesn't count;
+4. their account is `ACTIVE` and has a confirmed sign-in email;
+5. our identity provider, asked now, still stands by its approval and doesn't know the person elsewhere (`PartnerKycPolicy.confirmed`). Then the account and the switch are looked at once more, as they may have closed while it answered.
+
+**"Can't say" is always a no**, at every step, and an ERROR line tells staff (partner, network, user id, a code), once an hour for each person and cause.
+
+**The wording** (`TopUpWordings`) is versioned, and each says whether it is approved. **Fonbnk's isn't yet.** An unapproved wording is shown only in `PREVIEW`, to people on the preview list: with the switch `ON` nobody can start until it is approved. `TopUpWordings.shownIn` is the one rule for the identity check (R11), the price and the order. The wordings for cashing out (`PartnerWordings`) play no part: agreeing to one never counts for topping up. R11 without a partner named shows the first one offered, so with two top-up partners the person can be priced at one they haven't been checked at; build a choice before offering a second. A changed text is a new version, and everybody agrees again.
+
+**The state** comes from the partner alone. `payments.partner_kyc` is what it last said, for the screen and for staff; **no order is ever decided on it**. `PartnerKyc.check` asks both companies every time, for the amounts of that order, and remembers no yes.
+
+- Nothing required, or its checks are off for our account: `NOT_NEEDED`. Off must be said in full (empty lists and a limit that isn't reached), and a reply without `requiredKycType` is no answer. What is required was passed: `PASSED`. Under way there: `PENDING`. No tries left: `LIMIT`; waiting gives none back, only the partner can. Else `NEEDS_PAGE`.
+- The screen's state is about the person in general and counts only an advanced check as passed. An order's amounts can need less.
+- The screen asks the partner at most every five seconds. `checked_at` is the claim: one reader at a time asks, and only the holder writes the answer. `updated_at` is when the partner last answered: while it is older than the claim, where the person stood before isn't shown to them (`payments.partner_kyc_unavailable`). Nothing polls in the background.
+
+**The link** is asked for on every tap and passed straight to the person. It is never stored, logged or put in a frame, and the answer is `no-store`. It is also given while `PENDING`: a check that was opened and left is gone on with there. Fonbnk signs the link itself, with a URL signature secret that exists only in its dashboard (Integration page): no setting of ours. Without an active one it gives no link: `payments.partner_kyc_unavailable`, and an ERROR line names the secret.
+
+### Releasing it
+
+This release brings the top-up code together with ramp V21 to V25, ops V3 and payments V5. On that day **nobody at all has a person key**: it is V21's.
+
+1. Everything stays `OFF`: `on_ramp_state` is `OFF` after the migration. Migrate, then deploy.
+2. Wait until no older server runs, app or ops. An older one still approves people without the key.
+3. **Read the count of blocks whose person isn't known** (the second query in [ramp.md](ramp.md) → "As built: a payment partner's own identity check"), before anybody is let in.
+   - `0`: go on. Each person gets their key at their first contact with the partner. `RekeyIdentities` needn't run first.
+   - Not `0`: **everybody verified before the release is `HELD`** and can't top up; nothing else of theirs changes. Don't open it. Once the new ops server runs, bar each barred account again (`POST /ops/ramp/blocks`, the same person): it reads who they are from their own approval, and the count goes down. What is left had its verification reset, or shows no ID number: lift such a block if it was wrong, else don't open. `RekeyIdentities` can't name those either.
+4. In Fonbnk's dashboard, Integration page: an **active URL signature secret** exists. It isn't copied to our server. Without it nobody gets a link, and an ERROR line says so.
+5. `PREVIEW` with the partner, and one person on the list. `ON` opens it to nobody until the wording is approved.
+
+**Known limit, for the release list:** when one of a person's accounts is barred, another of theirs from before the key goes on with everything but the partner, where it is held. Only `RekeyIdentities` closes that, so its run stays on the list. Once it has run, an account it barred through the person's other one is barred in its own right only when staff bar it too; until then, lifting the other's block frees it.
+
+## What a deletion leaves
+
+Identity's `AccountDeleted` comes when an account is gone for good, 30 days after the person asked. Payments then deletes their `partner_kyc` rows. It is safe twice, and while a read is running: a late answer finds no row and writes nothing, and no new read starts, as the account hasn't been `ACTIVE` for those 30 days. **The partner keeps what it has**; nothing tells it of a deletion.
+
+Not built, written down for Pasaka. **How long each is kept is his decision**; until then all of it stays for good:
+
+| What stays | Where | Proposal for the end of the period |
+| --- | --- | --- |
+| The **full phone number** of each purchase, sale and top-up of float | `ramp.orders.payer_phone`, `ramp.topups.payer_phone` | Keep it while the order can still be disputed or matched with M-Pesa, then mask it as payments' orders are. Amounts, states and receipts stay for the books |
+| The full number of a merchant's payouts, test payout and contact | `ramp.payout_numbers.phone`, `ramp.kes_withdrawals.phone`, `ramp.test_payouts.payee_phone`, `ramp.merchants.contact_phone` | The same; a merchant isn't an account, so their own closing starts the period |
+| The **hashes of the ID** (`identity_key`, `person_key`) and the sessions at Didit | `ramp.verifications` | Delete the row, so that the person can verify again on a new account. Until then the ID stays taken, and only a staff reset frees it. Before that, Didit's own copy has to be deleted there too |
+| The hashes on a **block** | `ramp.blocks` | Keep them for as long as the block stands: deleting the account must not lift it |
+| Who agreed to what, and when | `payments.consents` | Keep it as proof for as long as the orders |
+| The masked number, the wallet address and the amounts of a cash-out | `payments.orders` | Stay with the books |
+
+The hashes can't be read back without our key, but they still single a person out, so they count as personal data. Nobody may delete rows by hand before the period is decided.
 
 ## Staff routes
 
@@ -220,7 +362,20 @@ To try it: `PUT /v1/ops/payments/settings?network=TESTNET` with `offRampState` `
 
 `V4__missing_at_partner.sql` adds `partner_missing_since` and `partner_missing_at` to `payments.orders`, both or neither.
 
-The payee is kept masked. Neither the email nor the IP address is stored.
+`V5__partner_kyc.sql` adds `on_ramp_state` and `on_ramp_partners` to `payments.settings`, and:
+
+- `payments.partner_kyc`: primary key `(user_id, partner, network)`: where a person stands with the partner's own identity check as it last said (`state`; null: asked, not answered), the wording they agreed to and when, `checked_at`, `passed_at`. Never a name, a document, an email, a link or the partner's words.
+
+`state` is null too when the partner never answered. `AccountDeleted` deletes the rows.
+
+`V6__top_up.sql`, for topping up; additive:
+
+- `payments.settings.on_ramp_orders_allowed`: 0 until staff allow some.
+- `payments.quotes`: `direction`, and `deposit_usd` and `payout_usd`, the partner's own dollar figures for its identity check.
+- `payments.orders`: `direction`; the states by direction; `state_since`; what the partner last said of prompts (`prompt_…`), `prompted_at`, `none_went_at` (when it last said that none had gone), `said_paid_at`, `reminded_at`, `money_seen_at`, `mpesa_code`, `payout_tx_hash`, `wallet_deposit_id` (unique) and `wallet_deposit_at`. A cash-out's checks are as before. A top-up never has a `deposit_address`, and has a `partner_order_id` in every state but `CREATING` and `FAILED`. Partial index `orders_said_paid_idx` for staff's list.
+- `payments.partner_calls`: `attempt`, in the unique key, above 0 only for prompts; the four top-up kinds.
+
+The payee and the payer are kept masked. Neither the email nor the IP address is stored.
 
 ## Alerts and metrics
 
@@ -238,7 +393,10 @@ ERROR lines with ids and codes only: keys refused, access denied, USDC contract 
 | `payments.limit_exceeded` | Outside the partner's live limits, which `details.fields` states |
 | `payments.settings_invalid` | Staff: a state or partner that can't be saved |
 | `payments.settings_changed` | Staff: someone saved meanwhile |
+| `payments.top_up_wording_not_approved` | Staff (409): topping up `ON` while none of its partners is ready with an approved wording |
 | `payments.partner_unknown` | Staff: a partner this server doesn't offer |
+| `payments.partner_kyc_closed` | The partner's check isn't open to this person |
+| `payments.partner_kyc_unavailable` | The partner or our identity provider couldn't say; try again |
 | `payments.order_over` | Staff: "check now" on an order that has ended for good |
 
 The rest (`PaymentErrorCodes`: consent, email, phone, price, quote, order, identity, block) reach the app in the ramp's words: see [ramp.md](ramp.md) → "As built: selling through a payment partner".

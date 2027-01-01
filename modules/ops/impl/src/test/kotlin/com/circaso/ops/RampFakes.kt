@@ -3,6 +3,8 @@ package com.circaso.ops
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.OpsMerchant
 import com.circaso.ramp.api.OpsMerchantWallet
+import com.circaso.ramp.api.OpsPersonClearance
+import com.circaso.ramp.api.OpsPersonHold
 import com.circaso.ramp.api.OpsProviderFeeTables
 import com.circaso.ramp.api.OpsRampBlock
 import com.circaso.ramp.api.OpsRampBlockCursor
@@ -37,6 +39,8 @@ import com.circaso.shared.ErrorKind
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
+import com.circaso.shared.flatMap
+import com.circaso.shared.map
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -136,8 +140,82 @@ class FakeRampAdmin : RampAdmin {
         if (environment.uppercase() !in listOf("SANDBOX", "LIVE")) {
             return Resource.Error(RampRefusal("request.malformed", ErrorKind.INVALID))
         }
+        val row = row(who, environment)
+        if (row?.canKeepOwner == true) return Resource.Error(held)
+        if (row?.resetNeedsApproval == true) {
+            return Resource.Error(RampRefusal("ramp.verification_reset_needs_approval", ErrorKind.CONFLICT))
+        }
         resets += Triple(who, environment.uppercase(), by)
         return Resource.success(Unit)
+    }
+
+    private val held = RampRefusal("ramp.verification_held", ErrorKind.CONFLICT)
+
+    private fun row(who: String, environment: String): OpsRampVerification? {
+        val rows =
+            verifications.entries.firstOrNull { "${it.key}" == who }?.value
+                ?: merchantVerifications.entries.firstOrNull { "${it.key}" == who }?.value
+        return rows?.firstOrNull { it.environment == environment.uppercase() }
+    }
+
+    /** Thrown by an approved reset: the database going away. */
+    @Volatile
+    var crash: RuntimeException? = null
+
+    private fun movedOrHeld(row: OpsRampVerification?, updatedAt: Instant): Resource.Error? =
+        when {
+            row?.canKeepOwner == true -> Resource.Error(held)
+            row != null && row.updatedAt != updatedAt -> changed()
+            else -> null
+        }
+
+    private fun changed() = Resource.Error(RampRefusal("ramp.verification_changed", ErrorKind.CONFLICT))
+
+    private fun check(
+        who: String,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> {
+        val row = row(who, environment) ?: return changed()
+        movedOrHeld(row, updatedAt)?.let { return it }
+        if (row.resetNeedsApproval) return Resource.success(Unit)
+        return Resource.Error(RampRefusal("ramp.verification_approval_not_needed", ErrorKind.CONFLICT))
+    }
+
+    override suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> = check(userId.toString(), environment, updatedAt)
+
+    override suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> =
+        if (merchantId in merchants.keys) {
+            check(merchantId.toString(), environment, updatedAt)
+        } else {
+            Resource.Error(RampRefusal("ramp.merchant_not_found", ErrorKind.NOT_FOUND))
+        }
+
+    override suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> {
+        crash?.let { throw it }
+        movedOrHeld(row(userId.toString(), environment), updatedAt)?.let { return it }
+        return Resource.success(verifications.remove(userId) != null)
+    }
+
+    override suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> {
+        movedOrHeld(row(merchantId.toString(), environment), updatedAt)?.let { return it }
+        return Resource.success(merchantVerifications.remove(merchantId) != null)
     }
 
     override suspend fun resetUserVerification(
@@ -166,6 +244,72 @@ class FakeRampAdmin : RampAdmin {
             is Resource.Success -> Resource.success(merchantVerifications.remove(merchantId) != null)
         }
     }
+
+    /** What holds each user back, and who cleared it. */
+    val holds = ConcurrentHashMap<UserId, OpsPersonHold>()
+    val cleared = CopyOnWriteArrayList<Pair<UserId, UUID>>()
+
+    private fun heldNow(userId: UserId): Resource<OpsPersonHold> =
+        holds[userId]?.let { Resource.success(it) }
+            ?: Resource.Error(RampRefusal("ramp.person_not_verified", ErrorKind.CONFLICT))
+
+    override suspend fun personHold(userId: UserId): Resource<OpsPersonHold> = heldNow(userId)
+
+    override suspend fun clearPersonHold(
+        userId: UserId,
+        version: String,
+        by: UUID,
+    ): Resource<OpsPersonHold> =
+        heldNow(userId).flatMap { hold ->
+            val refusal = hold.obstacle
+            if (refusal != null) return@flatMap Resource.Error(RampRefusal(refusal, ErrorKind.CONFLICT))
+            cleared += userId to by
+            val now =
+                hold.copy(
+                    isHeld = false,
+                    obstacle = "ramp.person_not_held",
+                    clearance = OpsPersonClearance(by.toString(), AT),
+                )
+            holds[userId] = now
+            Resource.success(now)
+        }
+
+    /** Whose owner was kept: who, the environment, and the `updatedAt` staff read. */
+    val kept = CopyOnWriteArrayList<Triple<String, String, Instant>>()
+
+    private fun keep(
+        who: String,
+        held: List<OpsRampVerification>?,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> {
+        refused()?.let { return it }
+        val row = held?.firstOrNull { it.environment == environment.uppercase() && it.canKeepOwner }
+        if (row == null) return Resource.Error(RampRefusal("ramp.verification_not_held", ErrorKind.CONFLICT))
+        if (row.updatedAt != updatedAt) {
+            return Resource.Error(RampRefusal("ramp.verification_changed", ErrorKind.CONFLICT))
+        }
+        kept += Triple(who, row.environment, updatedAt)
+        return Resource.success(row.copy(status = "EXPIRED", reason = "document_expired", canKeepOwner = false))
+    }
+
+    override suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        keep(userId.toString(), verifications[userId], environment, updatedAt).map { row ->
+            row.also { verifications[userId] = listOf(it) }
+        }
+
+    override suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        keep(merchantId.toString(), merchantVerifications[merchantId], environment, updatedAt)
+
+    override suspend fun merchantEmail(merchantId: MerchantId): String? = merchants[merchantId]?.email
 
     override suspend fun merchants(before: MerchantId?, limit: Int): List<OpsMerchant> =
         merchants.values.sortedByDescending { it.merchantId.value }.take(limit)
@@ -224,6 +368,7 @@ class FakeRampAdmin : RampAdmin {
                 kycEnvironment = settings.kycEnvironment ?: before.kycEnvironment,
                 kycWorkflowUser = settings.kycWorkflowUser ?: before.kycWorkflowUser,
                 kycWorkflowMerchant = settings.kycWorkflowMerchant ?: before.kycWorkflowMerchant,
+                kycWorkflowRecovery = settings.kycWorkflowRecovery ?: before.kycWorkflowRecovery,
                 merchantPortalUrl = settings.merchantPortalUrl ?: before.merchantPortalUrl,
                 kycAttemptsPerDay = settings.kycAttemptsPerDay ?: before.kycAttemptsPerDay,
                 kycPendingHours = settings.kycPendingHours ?: before.kycPendingHours,
@@ -514,6 +659,7 @@ class FakeRampAdmin : RampAdmin {
                 kycProvider = "didit",
                 kycEnvironment = if (network == Network.TESTNET) "SANDBOX" else "LIVE",
                 kycWorkflowUser = if (network == Network.TESTNET) "a3cb5782-d5c1-4c35-832d-ed373d80a0ea" else "",
+                kycWorkflowRecovery = "",
                 kycWorkflowMerchant = if (network == Network.TESTNET) "dabdb52a-b4bc-435a-b2bf-a636bb17bad6" else "",
                 merchantPortalUrl = "https://merchants.circaso.com",
                 kycAttemptsPerDay = 3,

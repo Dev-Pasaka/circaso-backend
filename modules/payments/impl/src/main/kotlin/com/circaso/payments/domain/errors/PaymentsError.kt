@@ -2,6 +2,8 @@ package com.circaso.payments.domain.errors
 
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PayoutAmount
+import com.circaso.integrations.api.TopUpAmount
+import com.circaso.integrations.api.TopUpLimits
 import com.circaso.payments.api.PaymentErrorCodes
 import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
@@ -60,6 +62,43 @@ sealed class PaymentsError(
                                 limits,
                                 "Right now the amount must be from ${show(limits.payMin)} to ${show(limits.payMax)}.",
                                 "must be ${limits.payMin.amountMinor} to ${limits.payMax.amountMinor}",
+                            )
+                        }
+                    }
+
+                private fun show(amount: FiatAmount): String = "${amount.currency} ${amount.display()}"
+
+                private fun show(amount: Money): String =
+                    "${amount.whole.stripTrailingZeros().toPlainString()} ${amount.asset.symbol}"
+            }
+        }
+
+    /** [LimitExceeded] for a top-up: shillings are paid and USDC is received. */
+    class TopUpLimitExceeded private constructor(shown: String, problem: String) :
+        PaymentsError(
+            PaymentErrorCodes.LIMIT_EXCEEDED,
+            shown,
+            ErrorKind.INVALID,
+            ErrorDetails(fields = listOf(FieldError("amountMinor", problem))),
+        ) {
+            companion object {
+                fun of(limits: TopUpLimits, asked: TopUpAmount): TopUpLimitExceeded =
+                    when (asked) {
+                        is TopUpAmount.Pay -> {
+                            val step = limits.payStep
+                            TopUpLimitExceeded(
+                                "Right now the amount must be from ${show(limits.payMin)} to " +
+                                    "${show(limits.payMax)}${step?.let { ", in steps of ${show(it)}" }.orEmpty()}.",
+                                "must be ${limits.payMin.amountMinor} to ${limits.payMax.amountMinor}" +
+                                    step?.let { ", a multiple of ${it.amountMinor}" }.orEmpty(),
+                            )
+                        }
+
+                        is TopUpAmount.Receive -> {
+                            TopUpLimitExceeded(
+                                "Right now the amount must be from ${show(limits.receiveMin)} to " +
+                                    "${show(limits.receiveMax)}.",
+                                "must be ${limits.receiveMin.amountMinor} to ${limits.receiveMax.amountMinor}",
                             )
                         }
                     }
@@ -151,6 +190,58 @@ sealed class PaymentsError(
         ErrorKind.CONFLICT,
     )
 
+    // ---- topping up ----------------------------------------------------------------------------------------
+
+    /** The partner asks for its own identity check, or is still looking at it. */
+    data object PartnerKycRequired : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_REQUIRED,
+        "The payment company needs to verify you first.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycRefused : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_REFUSED,
+        "The payment company couldn't verify you. Contact support if you think this is a mistake.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PromptNotAvailable : PaymentsError(
+        PaymentErrorCodes.PROMPT_NOT_AVAILABLE,
+        "An M-Pesa request can't be sent now.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object ConfirmNotAvailable : PaymentsError(
+        PaymentErrorCodes.CONFIRM_NOT_AVAILABLE,
+        "You can't confirm the payment now.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object MpesaCodeInvalid : PaymentsError(
+        PaymentErrorCodes.MPESA_CODE_INVALID,
+        "That isn't an M-Pesa code. It has 10 letters and numbers.",
+        ErrorKind.INVALID,
+    )
+
+    data object MpesaCodeNotNeeded : PaymentsError(
+        PaymentErrorCodes.MPESA_CODE_NOT_NEEDED,
+        "This top-up doesn't need an M-Pesa code.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object PartnerKycClosed : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_CLOSED,
+        "Topping up this way isn't open to you yet.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    /** Our identity provider or the partner didn't answer. */
+    data object PartnerKycUnavailable : PaymentsError(
+        PaymentErrorCodes.PARTNER_KYC_UNAVAILABLE,
+        "We couldn't check your verification. Try again in a moment.",
+        ErrorKind.UNAVAILABLE,
+    )
+
     // ---- staff ---------------------------------------------------------------------------------------------
 
     class SettingsInvalid(field: String, problem: String) :
@@ -160,6 +251,13 @@ sealed class PaymentsError(
             ErrorKind.INVALID,
             ErrorDetails(fields = listOf(FieldError(field, problem))),
         )
+
+    /** `ON` closes the merchants to everybody, so without a partner that lets anybody in nobody could top up at all. */
+    data object TopUpWordingNotApproved : PaymentsError(
+        "payments.top_up_wording_not_approved",
+        "Topping up can't be on for everybody yet: none of its partners is ready with an approved wording. Use PREVIEW.",
+        ErrorKind.CONFLICT,
+    )
 
     data object SettingsChanged : PaymentsError(
         "payments.settings_changed",

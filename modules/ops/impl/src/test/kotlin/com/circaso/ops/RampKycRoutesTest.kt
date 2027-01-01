@@ -73,6 +73,9 @@ class RampKycRoutesTest {
         startedAt = at,
         verifiedAt = at.takeIf { status == "VERIFIED" },
         updatedAt = at,
+        canKeepOwner = reason == "identity_changed",
+        resetNeedsApproval = environment == "LIVE" && status == "VERIFIED",
+        finishedChecks = 3,
     )
 
     @Test
@@ -97,6 +100,8 @@ class RampKycRoutesTest {
                         remove("/blocks/$user?reason=Cleared", role),
                         post("/users/$user/verification/reset", reset, role),
                         post("/merchants/$merchant/verification/reset", reset, role),
+                        post("/users/$user/verification/keep-owner", keepOwner(), role),
+                        post("/merchants/$merchant/verification/keep-owner", keepOwner(), role),
                     )
                 assertTrue(refused.all { it.status == HttpStatusCode.Forbidden }, "$role")
             }
@@ -118,7 +123,8 @@ class RampKycRoutesTest {
             assertTrue(
                 """{"environment":"SANDBOX","status":"VERIFIED","reason":null,"provider":"didit","attempts":2,""" +
                     """"hasIdentity":false,"startedAt":"2026-11-22T12:00:00Z","verifiedAt":"2026-11-22T12:00:00Z",""" +
-                    """"updatedAt":"2026-11-22T12:00:00Z"}""" in found,
+                    """"updatedAt":"2026-11-22T12:00:00Z","canKeepOwner":false,""" +
+                    """"resetNeedsApproval":false,"finishedChecks":3}""" in found,
                 found,
             )
             assertTrue("\"status\":\"DECLINED\",\"reason\":\"identity_in_use\"" in found, found)
@@ -250,6 +256,52 @@ class RampKycRoutesTest {
             assertEquals(HttpStatusCode.NotFound, missing.status)
         }
 
+    private fun keepOwner(updatedAt: String = "$at", reason: String = "Didit shows another face") =
+        """{"environment":"LIVE","updatedAt":"$updatedAt","reason":"$reason"}"""
+
+    @Test
+    fun `keeping the owner of a held account needs a reason and the reading it is about, and is audited`() =
+        testApplication {
+            application { harness.install(this) }
+            val user = harness.accounts.add()
+            val merchant = ramp.add()
+            val held = listOf(verification("LIVE", "IN_REVIEW", "identity_changed"))
+            ramp.verifications[user] = held
+            ramp.merchantVerifications[merchant] = held
+            val path = "/users/$user/verification/keep-owner"
+
+            assertEquals(HttpStatusCode.BadRequest, post(path, keepOwner(reason = "")).status)
+            for (unread in listOf("", "2026-11-22", "yesterday")) {
+                val refused = post(path, keepOwner(updatedAt = unread))
+                assertEquals(HttpStatusCode.BadRequest, refused.status, unread)
+                assertTrue("updatedAt" in refused.bodyAsText())
+            }
+            assertTrue(harness.audit.entries.isEmpty())
+
+            val stale = post(path, keepOwner(updatedAt = "2026-11-22T11:00:00Z"))
+            assertEquals(HttpStatusCode.Conflict, stale.status)
+            assertTrue("ramp.verification_changed" in stale.bodyAsText())
+            val failed = lines("user.ramp_verification_keep_owner").single()
+            assertEquals(AuditOutcome.FAILED to "ramp.verification_changed", failed.outcome to failed.errorCode)
+
+            val kept = post(path, keepOwner())
+            assertEquals(HttpStatusCode.OK, kept.status, kept.bodyAsText())
+            assertTrue("\"status\":\"EXPIRED\",\"reason\":\"document_expired\"" in kept.bodyAsText())
+            assertTrue("\"blocked\":false" in kept.bodyAsText(), "answers the user as they stand now")
+            val line = lines("user.ramp_verification_keep_owner").last()
+            assertEquals(user.toString() to "user", line.targetId to line.targetType)
+            assertEquals("Didit shows another face", line.reason)
+            assertEquals("kept the owner LIVE: EXPIRED document_expired", line.detail)
+            assertEquals(HttpStatusCode.Conflict, post(path, keepOwner()).status, "settled already")
+
+            val forMerchant = post("/merchants/$merchant/verification/keep-owner", keepOwner())
+            assertEquals(HttpStatusCode.OK, forMerchant.status, forMerchant.bodyAsText())
+            assertTrue("\"environment\":\"LIVE\",\"status\":\"EXPIRED\"" in forMerchant.bodyAsText())
+            val merchantLine = lines("ramp_merchant.verification_keep_owner").single()
+            assertEquals(merchant.toString() to "ramp_merchant", merchantLine.targetId to merchantLine.targetType)
+            assertEquals(2, ramp.kept.size)
+        }
+
     @Test
     fun `approving a merchant whose identity isn't verified is refused with the ramp's code, and audited as failed`() =
         testApplication {
@@ -291,6 +343,7 @@ class RampKycRoutesTest {
                     "\"kycEnvironment\":\"SANDBOX\"" in before &&
                     "\"kycWorkflowUser\":\"a3cb5782-d5c1-4c35-832d-ed373d80a0ea\"" in before &&
                     "\"kycWorkflowMerchant\":\"dabdb52a-b4bc-435a-b2bf-a636bb17bad6\"" in before &&
+                    "\"kycWorkflowRecovery\":\"\"" in before &&
                     "\"merchantPortalUrl\":\"https://merchants.circaso.com\"" in before &&
                     "\"kycAttemptsPerDay\":3" in before &&
                     "\"kycPendingHours\":24" in before &&
@@ -321,12 +374,14 @@ class RampKycRoutesTest {
             val changed =
                 put(
                     """"kycRequired":true,"kycEnvironment":"live","kycWorkflowUser":" wf-live-user ",""" +
+                        """"kycWorkflowRecovery":" wf-recovery ",""" +
                         """"kycAttemptsPerDay":5,"kycPendingHours":48,"merchantPortalUrl":"https://merchants.test"""",
                     2,
                 ).bodyAsText()
             assertTrue(
                 "\"kycEnvironment\":\"LIVE\"" in changed &&
                     "\"kycWorkflowUser\":\"wf-live-user\"" in changed &&
+                    "\"kycWorkflowRecovery\":\"wf-recovery\"" in changed &&
                     "\"kycAttemptsPerDay\":5" in changed &&
                     "\"kycPendingHours\":48" in changed &&
                     "\"merchantPortalUrl\":\"https://merchants.test\"" in changed,
@@ -335,6 +390,7 @@ class RampKycRoutesTest {
             val detail = lines("ramp_settings.update").last().detail.orEmpty()
             assertTrue("kycEnvironment SANDBOX→LIVE" in detail, detail)
             assertTrue("kycWorkflowUser a3cb5782-d5c1-4c35-832d-ed373d80a0ea→wf-live-user" in detail, detail)
+            assertTrue("kycWorkflowRecovery →wf-recovery" in detail, detail)
             assertTrue("kycAttemptsPerDay 3→5" in detail && "kycPendingHours 24→48" in detail, detail)
             assertTrue("merchantPortalUrl https://merchants.circaso.com→https://merchants.test" in detail, detail)
         }

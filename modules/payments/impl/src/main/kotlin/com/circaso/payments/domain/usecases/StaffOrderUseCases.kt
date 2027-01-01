@@ -2,7 +2,6 @@ package com.circaso.payments.domain.usecases
 
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.errors.PaymentsError
-import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CashOut
 import com.circaso.payments.domain.models.CashOutHistory
 import com.circaso.payments.domain.models.CashOutList
@@ -29,7 +28,7 @@ class ListStaffCashOuts(private val orders: CashOutRepository) {
 class GetStaffCashOut(private val orders: CashOutRepository, private val calls: PartnerCallRepository) {
     suspend operator fun invoke(orderId: PaymentOrderId): Resource<CashOutHistory> {
         val order = orders.find(orderId) ?: return Resource.error(PaymentsError.OrderNotFound)
-        val sent = CallKind.entries.mapNotNull { calls.find(orderId, it) }
+        val sent = calls.ofOrder(orderId)
         return Resource.success(CashOutHistory(order, orders.events(orderId), sent))
     }
 }
