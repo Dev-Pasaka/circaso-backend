@@ -1365,6 +1365,19 @@ class MemoryVerifications : VerificationRepository {
     override suspend fun ofSubject(subject: Subject) =
         rows.values.filter { it.subject == subject }.sortedBy { it.environment }
 
+    private val finished = mutableMapOf<Pair<Subject, KycEnvironment>, String>()
+
+    override suspend fun countFinished(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+    ) {
+        val key = subject to environment
+        val row = rows[key]?.takeIf { it.sessionId == sessionId && finished[key] != sessionId } ?: return
+        finished[key] = sessionId
+        rows[key] = row.copy(finishedChecks = row.finishedChecks + 1)
+    }
+
     override suspend fun save(verification: Verification) {
         val key = verification.subject to verification.environment
         val before = rows[key]
@@ -1380,6 +1393,7 @@ class MemoryVerifications : VerificationRepository {
                     } else {
                         before.approvedSessionAt
                     },
+                finishedChecks = before?.finishedChecks ?: 0,
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
     }
@@ -1464,7 +1478,10 @@ class MemoryVerifications : VerificationRepository {
         }.sortedBy { it.subject.id }
         .take(limit)
 
-    override suspend fun delete(subject: Subject, environment: KycEnvironment) = rows.remove(subject to environment)
+    override suspend fun delete(subject: Subject, environment: KycEnvironment): Verification? {
+        finished.remove(subject to environment)
+        return rows.remove(subject to environment)
+    }
 
     override suspend fun withoutPersonKey(
         environment: KycEnvironment,

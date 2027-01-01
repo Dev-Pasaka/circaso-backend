@@ -378,6 +378,8 @@ object VerificationsTable : Table("ramp.verifications") {
     val approvedSessionId = text("approved_session_id").nullable()
     val approvedAt = timestamp("approved_at").nullable()
     val attempts = integer("attempts").default(0)
+    val finishedChecks = integer("finished_checks").default(0)
+    val finishedSessionId = text("finished_session_id").nullable()
     val attemptDay = date("attempt_day").nullable()
     val attemptsOnDay = integer("attempts_on_day").default(0)
     val startedAt = timestamp("started_at").nullable()

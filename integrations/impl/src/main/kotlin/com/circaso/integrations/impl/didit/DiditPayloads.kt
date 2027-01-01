@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.didit
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 // Didit's request and response bodies, as Didit names them (docs.didit.me, read 2026-11-22). They never leave this
@@ -54,8 +55,8 @@ internal data class DecisionReply(
     @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
     @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
-    /** The network and device the session came from. */
-    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
+    /** The network and device the session came from, filled in by [decisionIn]. */
+    @Transient val ipAnalyses: List<FeatureResult>? = null,
 ) {
     override fun toString(): String = "DecisionReply(***)"
 }
@@ -98,7 +99,8 @@ internal data class PersonReply(
     @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("id_verifications") val idVerifications: List<PersonDocument>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
-    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
+    /** As on [DecisionReply], filled in by [personIn]. */
+    @Transient val ipAnalyses: List<FeatureResult>? = null,
 ) {
     override fun toString(): String = "PersonReply(***)"
 }
@@ -157,6 +159,27 @@ internal data class PersonMrz(
 /** One feature's result, of which only its own status and its warnings are read. */
 @Serializable
 internal data class FeatureResult(val status: String = "", val warnings: List<Warning>? = null)
+
+/** The same decision, read for the device and network it came from and nothing else ([deviceResultsIn]). */
+@Serializable
+private data class DeviceReply(
+    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
+)
+
+/**
+ * The device and network results in a decision's [text]. They are read apart from the checks: a shape we don't know must
+ * not make the whole decision unreadable, or nobody could be approved. Then there is one result with a risk nobody
+ * knows, which the people on call hear of and which hands nobody to a partner.
+ */
+private fun deviceResultsIn(text: String): List<FeatureResult>? =
+    runCatching { diditJson.decodeFromString(DeviceReply.serializer(), text).ipAnalyses }
+        .getOrDefault(listOf(FeatureResult(warnings = listOf(Warning()))))
+
+internal fun decisionIn(text: String): DecisionReply =
+    diditJson.decodeFromString(DecisionReply.serializer(), text).copy(ipAnalyses = deviceResultsIn(text))
+
+internal fun personIn(text: String): PersonReply =
+    diditJson.decodeFromString(PersonReply.serializer(), text).copy(ipAnalyses = deviceResultsIn(text))
 
 /**
  * `GET /v3/session/{id}/features/overrides/`, of which only where the person is in the flow is read (docs.didit.me →

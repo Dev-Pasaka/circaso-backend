@@ -8,7 +8,7 @@ internal enum class DiditRisk {
     /** An attack on the camera or the selfie that Didit calls proven. */
     ATTACK,
 
-    /** A forged document, a tampered device or a tie to an attack: strong, but not proof. */
+    /** A forged document, a tampered or automated device, or a tie to an attack: strong, but not proof. */
     ATTACK_SIGN,
 
     /** This face, or these details, were approved before as somebody of another name or birthday. */
@@ -29,8 +29,19 @@ internal enum class DiditRisk {
     /** The picture, the reading of it, the similarity or the network: nothing about who the person is. */
     ORDINARY,
 
-    /** Not in Didit's documentation when we read it. Always the strict case. */
+    /**
+     * Not in Didit's documentation when we read it. An approval with it is for staff; a decline with it is as good as
+     * the check that failed, so a new code never shuts honest people out before somebody has looked it up.
+     */
     UNKNOWN,
+}
+
+/**
+ * Risks we don't know: the [codes] that are shaped like Didit's, and how many others are [withheld] from the log. A
+ * code with a digit is withheld too, because a passport number looks just like one.
+ */
+internal data class UnknownRisks(val codes: Set<String>, val withheld: Int) {
+    val isEmpty: Boolean get() = codes.isEmpty() && withheld == 0
 }
 
 /**
@@ -43,45 +54,56 @@ internal object DiditWarnings {
 
     /**
      * Whether [warning] ends a declined session for good. A risk Didit only noted (`information`) didn't decline it, so
-     * it doesn't count, except the two that are bad enough by themselves. A duplicate counts only when it is what
-     * declined the session. A level that is missing or new is taken as a decline.
+     * it doesn't count, except a proven attack and a face or document that is certainly on a blocklist. A duplicate
+     * counts only when it is what declined the session. A level that is missing or new is taken as a decline.
      */
     fun isFinal(warning: Warning): Boolean =
         when (riskOf(warning.risk)) {
-            DiditRisk.BLOCKLIST, DiditRisk.ATTACK -> {
+            DiditRisk.ATTACK -> {
                 true
             }
 
-            DiditRisk.ATTACK_SIGN, DiditRisk.OTHER_IDENTITY, DiditRisk.AGE, DiditRisk.UNKNOWN -> {
-                warning.logType != NOTED
+            DiditRisk.BLOCKLIST -> {
+                warning.risk in CERTAIN || !isNoted(warning)
+            }
+
+            DiditRisk.ATTACK_SIGN, DiditRisk.OTHER_IDENTITY, DiditRisk.AGE -> {
+                !isNoted(warning)
             }
 
             DiditRisk.DUPLICATE -> {
-                warning.logType != NOTED && warning.logType != REVIEW
+                !isNoted(warning) && warning.logType != REVIEW
             }
 
-            DiditRisk.SCREENING, DiditRisk.SUSPICIOUS, DiditRisk.ORDINARY -> {
+            DiditRisk.SCREENING, DiditRisk.SUSPICIOUS, DiditRisk.ORDINARY, DiditRisk.UNKNOWN -> {
                 false
             }
         }
 
+    /** Whether Didit only wrote [warning] down, and neither declined nor held the session for it. */
+    fun isNoted(warning: Warning): Boolean = warning.logType == NOTED
+
     /** Whether the `matches` beside [warning] say whose the other sessions are. */
     fun isExplained(warning: Warning): Boolean = warning.risk in EXPLAINED
 
-    /** The codes of [warnings] we don't know, for the log: only what looks like one of Didit's codes. */
-    fun unknownIn(warnings: List<Warning>): Set<String> =
-        warnings.map { it.risk }.filter { riskOf(it) == DiditRisk.UNKNOWN && CODE.matches(it) }.toSet()
+    /** The codes of [warnings] we don't know, for the log. */
+    fun unknownIn(warnings: List<Warning>): UnknownRisks {
+        val (codes, others) =
+            warnings.map { it.risk }.filter { riskOf(it) == DiditRisk.UNKNOWN }.partition { CODE.matches(it) }
+        return UnknownRisks(codes.toSet(), others.size)
+    }
 
     private const val NOTED = "information"
     private const val REVIEW = "warning"
     private val CODE = Regex("[A-Z][A-Z_]{2,79}")
 
-    private val BLOCKLISTS =
+    /** The person's own document or face, and no doubt about it. */
+    private val CERTAIN = setOf("ID_DOCUMENT_IN_BLOCKLIST", "FACE_IN_BLOCKLIST", "FRONT_CAMERA_FACE_IN_BLOCKLIST")
+
+    /** A face that may be somebody else's, and an address or a phone that a household shares. */
+    private val UNCERTAIN =
         setOf(
-            "ID_DOCUMENT_IN_BLOCKLIST",
-            "FACE_IN_BLOCKLIST",
             "POSSIBLE_FACE_IN_BLOCKLIST",
-            "FRONT_CAMERA_FACE_IN_BLOCKLIST",
             "POSSIBLE_FRONT_CAMERA_FACE_IN_BLOCKLIST",
             "IP_ADDRESS_IN_BLOCKLIST",
             "DEVICE_FINGERPRINT_IN_BLOCKLIST",
@@ -101,6 +123,9 @@ internal object DiditWarnings {
             "DEVICE_APP_TAMPERED",
             "DEVICE_RUNTIME_HOOKING_DETECTED",
             "DEVICE_MODEL_INCONSISTENT",
+            "DEVICE_EMULATOR_DETECTED",
+            "DEVICE_DEBUGGER_ATTACHED",
+            "AUTOMATION_FRAMEWORK_DETECTED",
         )
 
     private val OTHER_IDENTITIES =
@@ -133,10 +158,7 @@ internal object DiditWarnings {
             "EXTERNAL_CAPTURE_DEVICE_DETECTED",
             "SCREEN_CAPTURE_DURING_CAPTURE",
             "DEVICE_ROOTED_OR_JAILBROKEN",
-            "DEVICE_EMULATOR_DETECTED",
-            "DEVICE_DEBUGGER_ATTACHED",
             "DEVICE_INTEGRITY_SIGNALS_MISSING",
-            "AUTOMATION_FRAMEWORK_DETECTED",
         )
 
     private val DOCUMENT_READING =
@@ -215,7 +237,7 @@ internal object DiditWarnings {
 
     private val RISKS: Map<String, DiditRisk> =
         mapOf(
-            DiditRisk.BLOCKLIST to BLOCKLISTS,
+            DiditRisk.BLOCKLIST to CERTAIN + UNCERTAIN,
             DiditRisk.ATTACK to setOf("LIVENESS_FACE_ATTACK", "INJECTION_ATTACK_DETECTED"),
             DiditRisk.ATTACK_SIGN to ATTACK_SIGNS,
             DiditRisk.OTHER_IDENTITY to OTHER_IDENTITIES,

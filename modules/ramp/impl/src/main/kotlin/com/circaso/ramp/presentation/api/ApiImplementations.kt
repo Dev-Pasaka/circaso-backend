@@ -425,6 +425,7 @@ internal fun Verification.toOps() =
         updatedAt = updatedAt,
         canKeepOwner = isHeldFromOwner,
         resetNeedsApproval = isResetByTwo && !isHeldFromOwner,
+        finishedChecks = finishedChecks,
     )
 
 /** A user's block for staff; an identity's own row is never listed. */

@@ -94,7 +94,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                     header(API_KEY_HEADER, account.apiKey)
                 }
             }.flatMapBody("session_decision", environment) { text ->
-                diditJson.decodeFromString(DecisionReply.serializer(), text).takeIf { statusOf(it.status) != null }
+                decisionIn(text).takeIf { statusOf(it.status) != null }
             }
         val reply =
             when (read) {
@@ -103,6 +103,10 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
             }
         val status = statusOf(reply.status) ?: return Resource.error(IntegrationError.Unavailable(VENDOR))
         if (status == KycStatus.APPROVED || status == KycStatus.DECLINED) logUnknownRisks(reply, environment)
+        if (status == KycStatus.DECLINED) {
+            val reason = declineReasonOf(reply)
+            log.info("didit declined: environment={} reason={} kinds={}", environment, reason, endingKindsOf(reply))
+        }
         return Resource.success(
             KycDecision(
                 status = status,
@@ -115,10 +119,16 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
         )
     }
 
-    /** A code Didit added since we read its documentation is taken strictly, so somebody has to look it up. */
+    /** For the people on call: until a new code is in [DiditWarnings], approvals with it aren't handed to a partner. */
     private fun logUnknownRisks(reply: DecisionReply, environment: KycEnvironment) {
-        val codes = DiditWarnings.unknownIn(warningsOf(reply))
-        if (codes.isNotEmpty()) log.warn("didit risk not known to us: environment={} risks={}", environment, codes)
+        val unknown = DiditWarnings.unknownIn(warningsOf(reply))
+        if (unknown.isEmpty) return
+        log.error(
+            "didit risk not known to us, look it up: environment={} risks={} withheld={}",
+            environment,
+            unknown.codes,
+            unknown.withheld,
+        )
     }
 
     override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
@@ -130,7 +140,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 header(API_KEY_HEADER, account.apiKey)
             }
         }.flatMapBody("session_person", environment) { text ->
-            val reply = diditJson.decodeFromString(PersonReply.serializer(), text)
+            val reply = personIn(text)
             DiditPersonRules.personOf(reply).also { person ->
                 if (person is ApprovedPerson.Unclear) {
                     val subtypes = reply.idVerifications.orEmpty().map { it.documentSubtype }
@@ -315,15 +325,22 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
             }
         }
 
-        private fun isHit(screening: FeatureResult): Boolean =
-            screening.status == DECLINED ||
-                screening.warnings.orEmpty().any { DiditWarnings.riskOf(it.risk) == DiditRisk.SCREENING }
+        /** Whether [screening] may be what declined the session: one that passed, or a hit only noted, isn't. */
+        private fun isHit(screening: FeatureResult): Boolean {
+            if (screening.status == DECLINED) return true
+            val hits = screening.warnings.orEmpty().filter { DiditWarnings.riskOf(it.risk) == DiditRisk.SCREENING }
+            return screening.status != APPROVED && hits.any { !DiditWarnings.isNoted(it) }
+        }
 
-        private fun isRefused(reply: DecisionReply): Boolean {
+        private fun isRefused(reply: DecisionReply): Boolean = endingKindsOf(reply).isNotEmpty()
+
+        /** What ends a declined session for good, by kind: nothing in it is about the person. */
+        private fun endingKindsOf(reply: DecisionReply): Set<DiditRisk> {
             val matches =
                 reply.idVerifications.orEmpty().flatMap { it.matches.orEmpty() } +
                     reply.livenessChecks.orEmpty().flatMap { it.matches.orEmpty() }
-            return matches.any { it.isBlocklisted == true } || warningsOf(reply).any { DiditWarnings.isFinal(it) }
+            val listed = setOf(DiditRisk.BLOCKLIST).takeIf { matches.any { it.isBlocklisted == true } }.orEmpty()
+            return listed + warningsOf(reply).filter { DiditWarnings.isFinal(it) }.map { DiditWarnings.riskOf(it.risk) }
         }
 
         private fun warningsOf(reply: DecisionReply): List<Warning> =

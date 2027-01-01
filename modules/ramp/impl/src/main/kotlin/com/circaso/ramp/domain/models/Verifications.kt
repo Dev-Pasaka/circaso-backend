@@ -91,6 +91,11 @@ enum class VerificationReason(val code: String, val canRetry: Boolean = true) {
 
     /** A reviewer asked for some steps to be done again, in the same check. */
     RESUBMISSION_REQUESTED("resubmission_requested"),
+
+    /**
+     * Every check the person gets has been decided. Only said, never stored: the row keeps why the last one failed.
+     */
+    CHECKS_USED_UP("checks_used_up", canRetry = false),
     ;
 
     companion object {
@@ -130,6 +135,8 @@ data class Verification(
     val approvedAt: Instant? = null,
     /** Sessions ever started. */
     val attempts: Int,
+    /** Sessions the provider ever decided, each once (V24). Kept by `countFinished` alone; a staff reset ends it. */
+    val finishedChecks: Int = 0,
     /** The Nairobi day [attemptsOnDay] counts, null before the first. */
     val attemptDay: LocalDate?,
     val attemptsOnDay: Int,
@@ -298,6 +305,10 @@ data class Verification(
             else -> true
         }
 
+    /** Whether the account has had every live check it gets; only a staff reset gives it more. */
+    val hasUsedItsChecks: Boolean
+        get() = environment == KycEnvironment.LIVE && finishedChecks >= MAX_FINISHED_CHECKS
+
     /** How many sessions were started on [day]. */
     fun attemptsOn(day: LocalDate): Int = if (attemptDay == day) attemptsOnDay else 0
 
@@ -324,6 +335,9 @@ data class Verification(
     companion object {
         /** An approval happened, in a session that can't be named. */
         const val UNKNOWN_SESSION = ""
+
+        /** Live checks the provider decides for one account before only a staff reset gives it more. */
+        const val MAX_FINISHED_CHECKS = 5
     }
 }
 

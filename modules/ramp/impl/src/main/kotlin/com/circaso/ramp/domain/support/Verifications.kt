@@ -72,6 +72,10 @@ import java.time.Instant
  * whoever holds an unlocked phone can't make somebody's account their own. An account from before the person key is
  * given it from its old approval as the new check starts ([keepPerson]), so its owner may change document too.
  *
+ * **Five checks, and then support** (2027-01-01). Every live check the provider decided counts once, approved or
+ * declined; the account's [Verification.MAX_FINISHED_CHECKS]th is its last, until staff reset the verification. A
+ * check nobody finished doesn't count.
+ *
  * **The verified badge** (2026-11-24). Every move of a user's **live** row writes `ramp.UserVerificationChanged`
  * ([announcement]), which identity keeps as the account's verification and users shows as the badge. A move's event
  * is written in the move's own transaction; an approval's right after it commits, since the identity claim's unique
@@ -140,12 +144,13 @@ class Verifications(
                 VerificationStatus.IN_REVIEW, VerificationStatus.VERIFIED -> false
             }
         val canContinue = row?.hasLiveLink(now) == true
+        val isUsedUp = needsNewSession && row?.hasUsedItsChecks == true
         return KycView(
             state = row?.status?.let { KycState.valueOf(it.name) } ?: KycState.NONE,
             required = current.enforcesKyc,
-            canStart = canContinue || (needsNewSession && !capped),
-            reason = row?.reason,
-            retryAt = if (needsNewSession && capped) Periods.nextMerchantDay(now) else null,
+            canStart = canContinue || (needsNewSession && !capped && !isUsedUp),
+            reason = if (isUsedUp) VerificationReason.CHECKS_USED_UP else row?.reason,
+            retryAt = if (needsNewSession && capped && !isUsedUp) Periods.nextMerchantDay(now) else null,
             link =
                 row
                     ?.takeIf { withLink && canContinue }
@@ -157,7 +162,8 @@ class Verifications(
     /**
      * Starts a check for [subject], or hands back the one still open: a tap never makes a second session while the
      * first one's link works. A declined or expired check may be started again, up to the settings' cap a day; one
-     * that can't be retried (an identity in use, a barred identity) answers its state with no link, and so does one
+     * that can't be retried (an identity in use, a barred identity, every check used up) answers its state with no
+     * link, and so does one
      * the person has finished that the provider hasn't decided: the capture is never reopened under a check that is
      * only waiting for its answer. [callbackUrl] is where the provider's hosted page returns to (the merchant portal);
      * the app passes none.
@@ -173,7 +179,7 @@ class Verifications(
         val before = view(row, current, withLink = true)
         if (before.link != null || before.submitted) return Resource.success(before)
         val startsAgain = row == null || row.status == VerificationStatus.PENDING || row.status.isRetryable
-        if (!startsAgain || row?.reason?.canRetry == false) return Resource.success(before)
+        if (!startsAgain || before.reason?.canRetry == false) return Resource.success(before)
         if (!before.canStart) return Resource.error(RampError.KycAttemptsExceeded(secondsUntil(before.retryAt, now)))
 
         if (row != null && !keepPerson(row)) return Resource.error(RampError.KycUnavailable)
@@ -413,6 +419,9 @@ class Verifications(
         decision: KycDecision,
         now: Instant,
     ): Verification {
+        // Before the move: should it fail, the next read finds the check counted already and only moves the row.
+        val isDecided = decision.status == KycStatus.APPROVED || decision.status == KycStatus.DECLINED
+        if (isDecided) rows.countFinished(row.subject, row.environment, sessionId)
         val change =
             when (decision.status) {
                 KycStatus.APPROVED -> {

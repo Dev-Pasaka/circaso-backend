@@ -781,7 +781,7 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `VERIFIED` | Done | Nothing: go on to buying. Once, right after: "You're verified." | — |
 | `DECLINED`, `canStart` true | Declined for something another try can fix | The line for `reason` below | "Try again" → R0 |
 | `DECLINED`, `canStart` false, `retryAt` set | Declined, and today's tries are used up | The line for `reason`, then "You can try again" + the time of `retryAt` | none until `retryAt` |
-| `DECLINED`, `canStart` false, no `retryAt` | Declined for good (`identity_in_use`, `blocked`, `not_approved`) | The line for `reason` below | "Contact support" |
+| `DECLINED` or `EXPIRED`, `canStart` false, no `retryAt` | Declined for good (`identity_in_use`, `blocked`, `not_approved`), or every check is used up (`checks_used_up`) | The line for `reason` below | "Contact support" |
 | `EXPIRED` | The check wasn't finished in time, or the ID has since expired | The line for `reason` below | "Verify again" → R0 (when `canStart`) |
 
 `blocked: true` on R1 wins over all of it: "You can't add money on Circaso. Contact support if you think this is a mistake.", with "Contact support" and no verify button.
@@ -797,6 +797,7 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `face_match` | "Your selfie didn't match the photo on your ID. Try again with your own ID." |
 | `declined` | "We couldn't verify your identity this time. Please try again." |
 | `not_approved` | "We couldn't verify your identity. Contact support for help." (no retry) |
+| `checks_used_up` | "We couldn't verify your identity. Contact support for help." (no retry; five checks were decided, and only staff can give more) |
 | `identity_in_use` | "This ID is already verified on another Circaso account. Sign in to that account, or contact support." (no retry) |
 | `identity_unconfirmed` (with `IN_REVIEW`) | "We're checking your details. This can take a little longer." (nothing to do but wait) |
 | `identity_changed` (with `IN_REVIEW`) | "We're checking your details. This can take a little longer." (the ID isn't the one the account was verified with; nothing to do but wait) |
