@@ -37,6 +37,7 @@ import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.deleteReturning
@@ -87,11 +88,13 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
                         VerificationsTable.subjectId,
                         VerificationsTable.environment,
                     ),
-                // An earlier approval's identity key and the day the row was first made stay as they are.
+                // An earlier approval's identity key, the decided checks and the row's first day stay as they are.
                 onUpdateExclude =
                     listOf(
                         VerificationsTable.identityKey,
                         VerificationsTable.personKey,
+                        VerificationsTable.finishedChecks,
+                        VerificationsTable.finishedSessionId,
                         VerificationsTable.createdAt,
                     ),
             ) {
@@ -145,6 +148,22 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             }
             moved
         }
+
+    override suspend fun countFinished(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+    ) {
+        database.tx("verifications.count-finished") {
+            val isUncounted =
+                VerificationsTable.finishedSessionId.isNull() or
+                    (VerificationsTable.finishedSessionId neq sessionId)
+            VerificationsTable.update({ onSession(subject, environment, sessionId) and isUncounted }) {
+                it[finishedChecks] = finishedChecks + 1
+                it[finishedSessionId] = sessionId
+            }
+        }
+    }
 
     override suspend fun settleHeld(
         subject: Subject,
@@ -468,6 +487,7 @@ class VerificationRepositoryImpl(private val database: Database) : VerificationR
             approvedIn = this[VerificationsTable.approvedSessionId],
             approvedAt = this[VerificationsTable.approvedAt],
             attempts = this[VerificationsTable.attempts],
+            finishedChecks = this[VerificationsTable.finishedChecks],
             attemptDay = this[VerificationsTable.attemptDay],
             attemptsOnDay = this[VerificationsTable.attemptsOnDay],
             startedAt = this[VerificationsTable.startedAt],

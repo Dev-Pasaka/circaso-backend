@@ -200,6 +200,27 @@ class KycDataTest {
         }
 
     @Test
+    fun `a decided check is counted once, and a new session keeps the count`() =
+        runBlocking<Unit> {
+            val amina = user()
+            val row = started(amina)
+            List(10) { async { rows.countFinished(amina, row.environment, row.sessionId!!) } }.awaitAll()
+            rows.countFinished(amina, row.environment, "another-session")
+            val counted = rows.find(amina, row.environment)!!
+            assertEquals(1 to row.updatedAt, counted.finishedChecks to counted.updatedAt)
+
+            rows.save(row.copy(sessionId = "session-2"))
+            rows.countFinished(amina, row.environment, row.sessionId!!)
+            assertEquals(1, rows.find(amina, row.environment)!!.finishedChecks, "the old session isn't the row's")
+            rows.countFinished(amina, row.environment, "session-2")
+            assertEquals(2, rows.find(amina, row.environment)!!.finishedChecks)
+
+            rows.delete(amina, row.environment)
+            rows.save(row)
+            assertEquals(0, rows.find(amina, row.environment)!!.finishedChecks, "a reset starts over")
+        }
+
+    @Test
     fun `submitted is kept with the row, is a move of its own, and is cleared by every other outcome`() =
         runBlocking<Unit> {
             val amina = user()

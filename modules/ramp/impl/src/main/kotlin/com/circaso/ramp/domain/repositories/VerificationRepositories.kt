@@ -44,6 +44,16 @@ interface VerificationRepository {
     ): Verification?
 
     /**
+     * Counts that the provider decided [sessionId], once however often it is asked about, while it is the row's
+     * session. Changes nothing else: `updatedAt` is the version staff decide on.
+     */
+    suspend fun countFinished(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+    )
+
+    /**
      * Settles a row held from its owner ([Verification.isHeldFromOwner]) while it is still the one staff
      * read, last moved at [readAt]: locked, and written as [settle] makes it, all but its keys and counts, which
      * never change here. The row as written, or null when it isn't held any more or moved since.

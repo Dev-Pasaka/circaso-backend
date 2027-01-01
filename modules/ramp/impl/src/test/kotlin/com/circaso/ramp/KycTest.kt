@@ -588,6 +588,84 @@ class KycTest {
             assertEquals(3, row()!!.attempts)
         }
 
+    // Five checks, and then support
+
+    /** A check that ends the way [settle] says, told by the webhook. */
+    private suspend fun finish(environment: KycEnvironment = KycEnvironment.LIVE, settle: (String) -> Unit) {
+        start()
+        settle(session())
+        ramp.webhook(session(), environment)
+    }
+
+    @Test
+    fun `after five checks the provider decided, the person is sent to support until staff reset them`() =
+        runTest {
+            ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE, kycAttemptsPerDay = 20) }
+            repeat(4) { finish { ramp.didit.decline(it, KycDeclineReason.LIVENESS) } }
+            assertTrue(status().verification.canStart, "four leave one")
+            finish { ramp.didit.decline(it, KycDeclineReason.LIVENESS) }
+
+            val spent = status().verification
+            assertEquals(KycState.DECLINED, spent.state)
+            assertFalse(spent.canStart)
+            assertNull(spent.retryAt, "waiting doesn't help")
+            assertEquals("checks_used_up", spent.reason?.code)
+            assertEquals(VerificationReason.LIVENESS, row(environment = KycEnvironment.LIVE)!!.reason, "staff see why")
+            val before = ramp.didit.started.size
+            val asked = start()
+            assertNull(asked.link)
+            assertEquals("checks_used_up", asked.reason?.code)
+            assertEquals(before, ramp.didit.started.size, "the provider is not asked")
+
+            ramp.clock.advance(3 * 86_400)
+            assertFalse(status().verification.canStart)
+
+            assertTrue(ramp.verifications.reset(aminaSubject, KycEnvironment.LIVE).value())
+            assertTrue(status().verification.canStart)
+            assertNotNull(start().link)
+        }
+
+    @Test
+    fun `a check the provider never decided, or one it is asked about again, isn't another one`() =
+        runTest {
+            ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE, kycAttemptsPerDay = 20) }
+            repeat(6) { finish { ramp.didit.set(it, KycStatus.EXPIRED) } }
+            assertEquals(0, row(environment = KycEnvironment.LIVE)!!.finishedChecks)
+            assertTrue(status().verification.canStart)
+
+            start()
+            repeat(3) {
+                ramp.didit.decline(session())
+                ramp.webhook(session(), KycEnvironment.LIVE)
+            }
+            ramp.didit.approve(session(), id)
+            ramp.webhook(session(), KycEnvironment.LIVE)
+            val verified = row(environment = KycEnvironment.LIVE)!!
+            assertEquals(1 to VerificationStatus.VERIFIED, verified.finishedChecks to verified.status)
+        }
+
+    @Test
+    fun `the sandbox's checks are never used up`() =
+        runTest {
+            ramp.requireKyc { it.copy(kycAttemptsPerDay = 20) }
+            repeat(6) { finish(KycEnvironment.SANDBOX) { ramp.didit.decline(it) } }
+            assertEquals(6, row()!!.finishedChecks)
+            assertTrue(status().verification.canStart)
+        }
+
+    @Test
+    fun `the fifth check can still be finished, reviewed or passed`() =
+        runTest {
+            ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE, kycAttemptsPerDay = 20) }
+            repeat(5) { finish { ramp.didit.decline(it) } }
+            assertFalse(status().verification.canStart)
+
+            ramp.didit.approve(session(), id)
+            ramp.webhook(session(), KycEnvironment.LIVE)
+            assertEquals(KycState.VERIFIED, status().verification.state)
+            assertNull(status().verification.reason)
+        }
+
     // Identity: one identity, one account; a barred identity
 
     @Test

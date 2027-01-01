@@ -41,6 +41,8 @@ data class OpsRampVerification(
      * neither resets.
      */
     val resetNeedsApproval: Boolean,
+    /** Checks the provider decided, out of the five an account gets; after those only a reset gives it more. */
+    val finishedChecks: Int = 0,
 )
 
 /** A user barred from the ramp. [reason]: `OPS`, `REVERSAL`, or `IDENTITY` (they verified as a barred identity). */

@@ -107,6 +107,7 @@ fun OpsRampVerification.toDto() =
         updatedAt = updatedAt.toString(),
         canKeepOwner = canKeepOwner,
         resetNeedsApproval = resetNeedsApproval,
+        finishedChecks = finishedChecks,
     )
 
 /** The decision to keep the owner; `updatedAt` must be the instant that was read, not a day. */
