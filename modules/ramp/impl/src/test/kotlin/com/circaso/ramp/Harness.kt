@@ -62,6 +62,7 @@ import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
 import com.circaso.ramp.domain.support.PartnerKycStandings
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
 import com.circaso.ramp.domain.support.PinGuard
@@ -672,10 +673,12 @@ class Harness {
         DecideMerchant(merchants, merchantWallets, credentials, presence, book, verificationRows, clock)
     val getSettings = GetSettings(settingsRows, book)
 
+    private val personKeys = PersonKeys(verificationRows, blocks, identities, transactor, kycProviders)
+
     /** What payments answers on R11; null is a process without it. */
     var partnerKycScreen: PartnerKycScreen? = null
     val partnerKycService =
-        PartnerKycStandings(gates, verificationRows, kycProviders, verifications, alerts).let { standings ->
+        PartnerKycStandings(gates, verificationRows, kycProviders, verifications, personKeys, alerts).let { standings ->
             PartnerKycService(
                 GetPartnerKyc { partnerKycScreen },
                 AgreeToPartnerKyc { partnerKycScreen },

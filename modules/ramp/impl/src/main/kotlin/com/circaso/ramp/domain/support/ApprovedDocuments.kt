@@ -72,7 +72,8 @@ class ApprovedDocuments(private val providers: KycProviders, private val identit
         }
     }
 
-    private fun documentIn(decision: KycDecision, row: Verification): KycDocument? =
+    /** The document in [decision], when it is the very one [row]'s identity key was made from. */
+    fun documentIn(decision: KycDecision, row: Verification): KycDocument? =
         decision
             .takeIf { it.status in APPROVED && it.subject in setOf(null, row.subject.reference) }
             ?.document

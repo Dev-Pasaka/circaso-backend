@@ -66,9 +66,16 @@ interface RampAlerts {
     /** Something the ramp does by itself couldn't be done and will be tried again: [what] and [reason], ids only. */
     fun stuck(what: String, reason: String)
 
-    /** [userId] passed our check and still can't be named to a payment partner: [standing] says why. */
-    fun partnerKycHeld(userId: UserId, standing: String) {
-        stuck("partner kyc of user $userId", standing)
+    /**
+     * [userId] passed our check and still can't be named to a payment partner. [problem] is our code (ops.md →
+     * "Somebody held before topping up"), and [other] the account it is about, when there is one.
+     */
+    fun partnerKycHeld(
+        userId: UserId,
+        problem: String,
+        other: UserId?,
+    ) {
+        stuck("partner kyc of user $userId", if (other == null) problem else "$problem $other")
     }
 
     /** A merchant followed "This wasn't me": their withdrawals are locked and [cancelled] were cancelled (2026-11-24). */

@@ -189,6 +189,7 @@ import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
 import com.circaso.ramp.domain.support.PartnerKycStandings
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
 import com.circaso.ramp.domain.support.PinGuard
@@ -1142,7 +1143,8 @@ private fun Scope.treasury(): TreasuryCustody? =
 
 /** A payment partner's own identity check (2027-01-01): R11, and the two contracts payments looks up. */
 private fun Module.partnerKyc() {
-    single { PartnerKycStandings(get(), get(), get(), get(), get()) }
+    single { PersonKeys(get(), get(), get(), get(), get()) }
+    single { PartnerKycStandings(get(), get(), get(), get(), get(), get()) }
     single {
         val koin = this
         GetPartnerKyc { koin.getOrNull<PartnerKycScreen>() }

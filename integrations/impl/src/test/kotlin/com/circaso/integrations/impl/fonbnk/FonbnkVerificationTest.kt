@@ -61,6 +61,18 @@ class FonbnkVerificationTest {
         }
 
     @Test
+    fun `a link that isn't there is explained by what is missing, and only when there should be one`() {
+        fun why(body: String) =
+            FonbnkVerification.missingLink(fonbnkJson.decodeFromString(KycReply.serializer(), body))
+        val unsigned = """{"requiredKycType":null,"reachedKycLimit":false,$rules,"message":"made up"}"""
+        assertTrue("URL signature secret" in why(unsigned).orEmpty())
+        assertNull(why(reply()))
+        assertTrue("link isn't" in why(reply(url = "https://elsewhere.test/kyc")).orEmpty())
+        assertNull(why(unsigned.replace("\"reachedKycLimit\":false", "\"reachedKycLimit\":true")))
+        assertNull(why("""{"reachedKycLimit":false,"message":"off"}"""))
+    }
+
+    @Test
     fun `each level, the limit and a running check are read, and what an old record says is not relied on`() =
         runTest {
             val fresh = read(reply())

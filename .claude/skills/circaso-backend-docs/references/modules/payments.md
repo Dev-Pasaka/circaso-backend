@@ -224,7 +224,21 @@ A partner checks a person's identity itself before it takes shillings from them.
 - The screen's state is about the person in general and counts only an advanced check as passed. An order's amounts can need less.
 - The screen asks the partner at most every five seconds. `checked_at` is the claim: one reader at a time asks, and only the holder writes the answer. Nothing polls in the background.
 
-**The link** is asked for on every tap and passed straight to the person. It is never stored, logged or put in a frame, and the answer is `no-store`. It is also given while `PENDING`: a check that was opened and left is gone on with there. The partner gives none when its dashboard has no signing secret for our account: `payments.partner_kyc_unavailable`, and staff are told.
+**The link** is asked for on every tap and passed straight to the person. It is never stored, logged or put in a frame, and the answer is `no-store`. It is also given while `PENDING`: a check that was opened and left is gone on with there. Fonbnk signs the link itself, with a URL signature secret that exists only in its dashboard (Integration page): no setting of ours. Without an active one it gives no link: `payments.partner_kyc_unavailable`, and an ERROR line names the secret.
+
+### Releasing it
+
+This release brings the top-up code together with ramp V21 to V24, ops V3 and payments V5. On that day **nobody at all has a person key**: it is V21's.
+
+1. Everything stays `OFF`: `on_ramp_state` is `OFF` after the migration. Migrate, then deploy.
+2. Wait until no older server runs, app or ops. An older one still approves people without the key.
+3. **Read the count of blocks that know only a document** (the second query in [ramp.md](ramp.md) → "As built: a payment partner's own identity check"), before anybody is let in.
+   - `0`: go on. Each person gets their key at their first contact with the partner. `RekeyIdentities` needn't run first.
+   - Not `0`: **everybody verified before the release is `HELD`** and can't top up; nothing else of theirs changes. Don't open it. Either such a block is lifted because it was wrong, or `RekeyIdentities` gives the barred their key. Nothing runs that yet: it needs a way to start it, and a dry run Pasaka approves. A barred account whose verification was reset can't be given one by it.
+4. In Fonbnk's dashboard, Integration page: an **active URL signature secret** exists. It isn't copied to our server. Without it nobody gets a link, and an ERROR line says so.
+5. `PREVIEW` with the partner, and one person on the list. `ON` opens it to nobody until the wording is approved.
+
+**Known limit, for the release list:** a person's second account from before the key, when it is barred later, isn't linked to their first one, which goes on. Only `RekeyIdentities` closes that, so its run stays on the list.
 
 ## What a deletion leaves
 

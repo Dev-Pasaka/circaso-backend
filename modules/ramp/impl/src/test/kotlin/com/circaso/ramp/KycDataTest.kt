@@ -3,6 +3,7 @@ package com.circaso.ramp
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.DatabaseException
 import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycMatch
@@ -32,6 +33,7 @@ import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.models.VerifiedOutcome
 import com.circaso.ramp.domain.support.HeldIdentities
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.SettingsBook
 import com.circaso.ramp.domain.support.Verifications
 import com.circaso.ramp.domain.usecases.BlockUser
@@ -43,6 +45,7 @@ import com.circaso.shared.Uuid7
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import java.sql.SQLException
 import java.time.Instant
@@ -1353,6 +1356,81 @@ class KycDataTest {
             assertEquals(listOf(gone), done.barredWithoutVerification)
             assertEquals(1, done.keyed)
             assertTrue(verifications.isBlocked(other, KycEnvironment.LIVE))
+        }
+
+    @Test
+    fun `a person key filled by two servers at once is written once, and never to two accounts`() =
+        runBlocking<Unit> {
+            val card = KycDocument("KEN", "Identity Card", "200000017", "10000008")
+            val passport = KycDocument("KEN", "Passport", "ZZ0000001", "10000008")
+            val offered = FakeKycProviders(mapOf("didit" to didit))
+            val keys = PersonKeys(rows, blocks, identities, transactor, offered)
+            val current =
+                book.of(TESTNET).copy(
+                    kycRequired = true,
+                    kycEnvironment = KycEnvironment.LIVE,
+                    kycWorkflowUser = "wf-user",
+                )
+            settingsRows.update(current, null, "staff", now)
+            book.invalidate()
+            val settings = book.of(TESTNET)
+
+            suspend fun older(document: KycDocument): Pair<Verification, KycDecision> {
+                val person = Subject.user(UserId.new())
+                verifications.start(person, settings)
+                val session = didit.sessionOf(person)
+                rows.verify(person, KycEnvironment.LIVE, session, identities.of(document), null, now)
+                val said = KycDecision(KycStatus.APPROVED, person.reference, document, null, null, null, null)
+                return rows.find(person, KycEnvironment.LIVE)!! to said
+            }
+
+            suspend fun keyOf(row: Verification) = rows.find(row.subject, KycEnvironment.LIVE)?.personKey
+
+            suspend fun together(vararg asked: Pair<Verification, KycDecision>) =
+                coroutineScope {
+                    asked
+                        .map { (row, said) ->
+                            async(Dispatchers.IO) { keys.fill(row, said) }
+                        }.awaitAll()
+                }
+
+            val first = older(card)
+            assertEquals(List(4) { PersonKeys.Filled.Keyed }, together(first, first, first, first))
+            assertEquals(identities.ofPerson(card), keyOf(first.first))
+
+            val second = older(passport)
+            val clash = PersonKeys.Filled.Clash("other_account", first.first.subject.userId)
+            assertEquals(clash, keys.fill(second.first, second.second))
+            assertNull(keyOf(second.first))
+
+            // Both accounts of one person, in the same instant: one of them gets it, whichever.
+            val others =
+                listOf(card, passport).map {
+                    older(KycDocument(it.issuingCountry, it.type, it.number + "1", "10000009"))
+                }
+            val filled = together(*others.toTypedArray())
+            assertEquals(1, filled.count { it == PersonKeys.Filled.Keyed })
+            assertEquals(1, others.count { keyOf(it.first) != null })
+
+            assertFalse(blocks.hasUnknownPersons())
+            val third = older(KycDocument("KEN", "Identity Card", "300000017", "10000010"))
+            BlockUser(rows, blocks, transactor, clock)(
+                others
+                    .first()
+                    .first.subject.userId!!,
+                BlockReason.OPS,
+                "",
+                "s",
+            )
+            val barred = UserId.new()
+            blocks.add(block(identityKey = "a document's", source = barred))
+            assertTrue(blocks.hasUnknownPersons(), "one key: whose it is, nobody knows")
+            assertEquals(
+                PersonKeys.Filled.Clash("a_block_names_no_person"),
+                keys.fill(third.first, third.second),
+            )
+            assertNull(keyOf(third.first))
+            blocks.add(block(identityKey = "a person's", source = barred))
         }
 
     @Test

@@ -137,7 +137,9 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val fonbnk = on(network) ?: return notConfigured()
         val answer = fonbnk.read("user_kyc", FonbnkVerification.PATH, FonbnkVerification.queryOf(ask))
         return answer.toResource("user_kyc") { text ->
-            readOrNull(KycReply.serializer(), text)?.let(FonbnkVerification::read)?.let { Resource.success(it) }
+            val reply = readOrNull(KycReply.serializer(), text) ?: return@toResource null
+            FonbnkVerification.missingLink(reply)?.let { log.error("fonbnk gave no usable page link: {}", it) }
+            FonbnkVerification.read(reply)?.let { Resource.success(it) }
         }
     }
 

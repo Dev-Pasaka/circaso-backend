@@ -1,5 +1,6 @@
 package com.circaso.ramp.domain.support
 
+import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycSharing
@@ -28,6 +29,7 @@ class PartnerKycStandings(
     private val rows: VerificationRepository,
     private val providers: KycProviders,
     private val verifications: Verifications,
+    private val personKeys: PersonKeys,
     private val alerts: RampAlerts,
 ) {
     suspend fun known(userId: UserId, network: Network): PartnerKycStanding {
@@ -43,8 +45,8 @@ class PartnerKycStandings(
         return when {
             row?.status != VerificationStatus.VERIFIED -> PartnerKycStanding.IDENTITY_REQUIRED
 
-            // Verified before people had a key of their own: nobody can tell who else they are.
-            row.personKey == null || row.sessionId == null -> PartnerKycStanding.CANT_SAY
+            // No key of the person's yet is fine here (V21): [confirmed] gives them theirs, or says no.
+            row.sessionId == null || row.identityKey == null -> PartnerKycStanding.CANT_SAY
 
             else -> PartnerKycStanding.CLEAR
         }
@@ -56,34 +58,55 @@ class PartnerKycStandings(
         if (before != PartnerKycStanding.CLEAR || network == Network.TESTNET) return before
         val row = rows.find(Subject.user(userId), KycEnvironment.LIVE) ?: return PartnerKycStanding.CANT_SAY
         val said = providerOn(row)
-        if (said != PartnerKycStanding.CLEAR) return said.also { tellStaff(userId, it) }
+        said.problem?.let { alerts.partnerKycHeld(userId, it, said.other) }
+        if (said.standing != PartnerKycStanding.CLEAR) return said.standing
         val isSameCheck = rows.find(row.subject, row.environment)?.sessionId == row.sessionId
         return if (isSameCheck) known(userId, network) else PartnerKycStanding.CANT_SAY
     }
 
-    private suspend fun providerOn(row: Verification): PartnerKycStanding {
-        val sessionId = row.sessionId ?: return PartnerKycStanding.CANT_SAY
-        val provider =
-            providers.named(row.provider)?.takeIf { it.isAvailable(row.environment) }
-                ?: return PartnerKycStanding.CANT_SAY
+    /** [problem] is our code for staff, null when there is nothing for them; [other] the account it is about. */
+    private class Said(
+        val standing: PartnerKycStanding,
+        val problem: String? = null,
+        val other: UserId? = null,
+    )
+
+    private suspend fun providerOn(row: Verification): Said {
+        val provider = providers.named(row.provider)?.takeIf { it.isAvailable(row.environment) }
+        val sessionId = row.sessionId
+        if (provider == null || sessionId == null) return cantSay("provider_not_offered")
         val decision =
-            provider.decision(row.environment, sessionId).getOrNull() ?: return PartnerKycStanding.CANT_SAY
-        if (decision.subject != row.subject.reference) return PartnerKycStanding.CANT_SAY
+            provider.decision(row.environment, sessionId).getOrNull() ?: return cantSay("provider_silent")
+        if (decision.subject != row.subject.reference) return cantSay("about_somebody_else")
         if (decision.status != KycStatus.APPROVED) return takenBack(row)
         return when (decision.sharing) {
-            KycSharing.CLEAR -> PartnerKycStanding.CLEAR
-            KycSharing.KNOWN_ELSEWHERE, KycSharing.SUSPECT -> PartnerKycStanding.UNDER_REVIEW
-            null -> PartnerKycStanding.CANT_SAY
+            KycSharing.CLEAR -> if (row.personKey == null) keyed(row, decision) else CLEAR
+            KycSharing.KNOWN_ELSEWHERE -> held("seen_elsewhere")
+            KycSharing.SUSPECT -> held("suspect")
+            null -> cantSay("not_readable")
         }
     }
 
+    /** Somebody verified before people had a key of their own: without it nobody can tell who else they are. */
+    private suspend fun keyed(row: Verification, decision: KycDecision): Said =
+        when (val filled = personKeys.fill(row, decision)) {
+            PersonKeys.Filled.Keyed -> CLEAR
+            is PersonKeys.Filled.Clash -> held(filled.problem, filled.other)
+            is PersonKeys.Filled.Unknown -> cantSay(filled.problem)
+        }
+
     /** The provider no longer stands by the approval. Applied as any news of it is, so the whole app says the same. */
-    private suspend fun takenBack(row: Verification): PartnerKycStanding {
+    private suspend fun takenBack(row: Verification): Said {
         val isStillVerified = verifications.refresh(row).verification.status == VerificationStatus.VERIFIED
-        return if (isStillVerified) PartnerKycStanding.UNDER_REVIEW else PartnerKycStanding.IDENTITY_REQUIRED
+        return if (isStillVerified) held("approval_withdrawn") else Said(PartnerKycStanding.IDENTITY_REQUIRED)
     }
 
-    private fun tellStaff(userId: UserId, standing: PartnerKycStanding) {
-        if (standing != PartnerKycStanding.IDENTITY_REQUIRED) alerts.partnerKycHeld(userId, standing.name)
+    private fun held(problem: String, other: UserId? = null) =
+        Said(PartnerKycStanding.UNDER_REVIEW, problem, other)
+
+    private fun cantSay(problem: String) = Said(PartnerKycStanding.CANT_SAY, problem)
+
+    private companion object {
+        val CLEAR = Said(PartnerKycStanding.CLEAR)
     }
 }

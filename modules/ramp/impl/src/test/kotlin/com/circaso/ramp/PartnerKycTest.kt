@@ -51,6 +51,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The ramp's side of a payment partner's identity check: whom we stand behind, and R11. */
@@ -73,6 +74,17 @@ class PartnerKycTest {
         assertEquals(VerificationStatus.VERIFIED, ramp.verificationRows.rows[key]?.status)
         ramp.didit.decisionQueries.clear()
         return session
+    }
+
+    private fun row() = ramp.verificationRows.rows.getValue(key)
+
+    private fun now() = ramp.clock.instant()
+
+    /** The row as a server from before the person key left it; the key it would have. */
+    private fun forgetPerson(): String {
+        val personKey = assertNotNull(row().personKey)
+        ramp.verificationRows.rows[key] = row().copy(personKey = null)
+        return personKey
     }
 
     private suspend fun known(network: Network = Network.MAINNET) = ramp.partnerKycService.known(amina, network)
@@ -105,7 +117,7 @@ class PartnerKycTest {
             assertEquals(PartnerKycStanding.CANT_SAY, said(null))
             assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, "user:${UserId.new()}"))
             assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, null))
-            val told = listOf("UNDER_REVIEW", "UNDER_REVIEW", "CANT_SAY", "CANT_SAY", "CANT_SAY")
+            val told = listOf("seen_elsewhere", "suspect", "not_readable") + List(2) { "about_somebody_else" }
             assertEquals(told, ramp.alerts.stuck.toList(), "staff hear of each")
 
             assertEquals(PartnerKycStanding.CLEAR, said(KycSharing.CLEAR))
@@ -118,13 +130,102 @@ class PartnerKycTest {
         }
 
     @Test
-    fun `somebody verified before people had a key, or where checks are simulated, can't be told`() =
+    fun `somebody verified before people had a key is given theirs from their own approval, once`() =
+        runTest {
+            val session = verified()
+            val personKey = forgetPerson()
+            val started = ramp.didit.started.size
+            assertEquals(PartnerKycStanding.CLEAR, known())
+            assertNull(row().personKey, "a look at the rows fills nothing")
+
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+            assertEquals(personKey, row().personKey)
+            assertEquals(listOf(session), ramp.didit.decisionQueries.toList(), "the one answer does both")
+            assertEquals(started, ramp.didit.started.size, "no new check")
+            assertTrue(ramp.blocks.rows.isEmpty())
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+        }
+
+    @Test
+    fun `a clash with a block or another account is held, and nothing is written or barred`() =
         runTest {
             verified()
-            val row = ramp.verificationRows.rows.getValue(key)
-            ramp.verificationRows.rows[key] = row.copy(personKey = null)
-            assertEquals(PartnerKycStanding.CANT_SAY to PartnerKycStanding.CANT_SAY, known() to confirmed())
-            assertTrue(ramp.didit.decisionQueries.isEmpty())
+            val before = row()
+            val personKey = forgetPerson()
+
+            suspend fun assertHeld() {
+                val blocks = ramp.blocks.rows.toList()
+                assertEquals(PartnerKycStanding.UNDER_REVIEW, confirmed())
+                assertNull(row().personKey)
+                assertEquals(VerificationStatus.VERIFIED, row().status)
+                assertEquals(blocks, ramp.blocks.rows.toList())
+            }
+
+            val other = UserId.new()
+            val block = Block(UUID.randomUUID(), other, null, BlockReason.entries.first(), "", null, "staff", now())
+            ramp.blocks.rows += listOf(block, block.onKey("their-document", now()), block.onKey(personKey, now()))
+            assertHeld()
+
+            // Barred before the key: their document is known, and nobody can say whose it is.
+            ramp.blocks.rows.removeLast()
+            assertHeld()
+            ramp.blocks.rows.clear()
+
+            val theirs = Subject.user(other) to KycEnvironment.LIVE
+            ramp.verificationRows.rows[theirs] =
+                before.copy(subject = theirs.first, sessionId = "s-other", identityKey = "their-document")
+            assertHeld()
+            val told = listOf("person_barred $other", "a_block_names_no_person", "other_account $other")
+            assertEquals(told, ramp.alerts.stuck.toList(), "a code and an account, and nothing of the person")
+
+            ramp.verificationRows.rows.remove(theirs)
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+        }
+
+    @Test
+    fun `without the very document they were verified with, or its ID number, nobody can tell`() =
+        runTest {
+            val session = verified()
+            forgetPerson()
+            for (document in listOf(KycDocument("KEN", "Passport", "A7654321", "12345678"), null)) {
+                ramp.didit.set(session, KycStatus.APPROVED, document, sharing = KycSharing.CLEAR)
+                assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            }
+            val unnumbered = KycDocument("KEN", "Identity Card", "12345678")
+            ramp.didit.set(session, KycStatus.APPROVED, unnumbered, sharing = KycSharing.CLEAR)
+            assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            assertNull(row().personKey)
+            assertEquals(listOf("other_document", "other_document", "no_id_number"), ramp.alerts.stuck.toList())
+        }
+
+    @Test
+    fun `an outage, and an approval that is gone when it comes to writing, fill nothing`() =
+        runTest {
+            verified()
+            forgetPerson()
+            ramp.didit.failure = IntegrationError.Unavailable("didit")
+            assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            ramp.didit.failure = null
+            assertNull(row().personKey)
+
+            ramp.didit.afterDecision = {
+                ramp.verificationRows.rows[key] = row().copy(status = VerificationStatus.DECLINED)
+            }
+            assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
+            assertNull(row().personKey)
+            assertEquals(listOf("provider_silent", "approval_changed"), ramp.alerts.stuck.toList())
+        }
+
+    @Test
+    fun `a second tap that lost the race finds the key and passes`() =
+        runTest {
+            verified()
+            val personKey = forgetPerson()
+            ramp.didit.afterDecision = {
+                ramp.verificationRows.rows[key] = row().copy(personKey = personKey)
+            }
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+            assertEquals(personKey, row().personKey)
         }
 
     @Test

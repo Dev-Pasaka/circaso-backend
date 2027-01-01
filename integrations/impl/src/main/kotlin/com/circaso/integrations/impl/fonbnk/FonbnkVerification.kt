@@ -38,6 +38,21 @@ internal object FonbnkVerification {
         )
     }
 
+    /**
+     * Why somebody who may need the page gets no link to it, in our words; null when nothing is wrong. Fonbnk signs its
+     * links itself: the secret it does that with is only in its dashboard, and no setting of ours.
+     */
+    fun missingLink(reply: KycReply): String? {
+        if (isOff(reply) || reply.reachedKycLimit != false) return null
+        val link = reply.kycUrls?.advanced
+        return when {
+            link == null && reply.kycUrls == null -> NO_SECRET
+            link == null -> "no advanced check is offered in this country"
+            !isFonbnksPage(link) -> "the link isn't to $PAGE_HOST"
+            else -> null
+        }
+    }
+
     /** A message alone doesn't say so: there is one too when a link can't be signed, beside the country's rules. */
     private fun isOff(reply: KycReply): Boolean =
         reply.message != null &&
@@ -62,6 +77,8 @@ internal object FonbnkVerification {
     }
 
     private const val PAGE_HOST = "pay.fonbnk.com"
+    private const val NO_SECRET =
+        "the project has no active URL signature secret: create one in Fonbnk's dashboard, Integration page"
 
     private val OFF =
         PartnerVerification(

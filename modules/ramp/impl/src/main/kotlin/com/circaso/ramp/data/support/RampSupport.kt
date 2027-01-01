@@ -28,8 +28,13 @@ class LoggedAlerts : RampAlerts {
         log.warn("ramp step not done, will be tried again: what={} reason={}", what, reason)
     }
 
-    override fun partnerKycHeld(userId: UserId, standing: String) {
-        log.error("verified person can't be named to a payment partner: user={} standing={}", userId, standing)
+    override fun partnerKycHeld(
+        userId: UserId,
+        problem: String,
+        other: UserId?,
+    ) {
+        val line = "verified person can't be named to a payment partner: user={} problem={} other={}"
+        log.error(line, userId, problem, other)
     }
 
     override fun securityLocked(merchantId: MerchantId, cancelled: Int) {

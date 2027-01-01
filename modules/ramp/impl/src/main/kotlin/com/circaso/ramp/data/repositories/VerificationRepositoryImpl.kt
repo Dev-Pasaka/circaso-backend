@@ -28,6 +28,7 @@ import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
@@ -43,6 +44,7 @@ import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.r2dbc.deleteReturning
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
 import org.jetbrains.exposed.v1.r2dbc.insertIgnore
+import org.jetbrains.exposed.v1.r2dbc.select
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.jetbrains.exposed.v1.r2dbc.update
 import org.jetbrains.exposed.v1.r2dbc.updateReturning
@@ -552,6 +554,20 @@ class BlockRepositoryImpl(private val database: Database) : BlockRepository {
                     }.map { it[VerificationsTable.subjectId] }
                     .toList()
             (sources - verified.toSet()).sorted().map(::UserId)
+        }
+
+    override suspend fun hasUnknownPersons(): Boolean =
+        database.tx("blocks.has-unknown-persons") {
+            // A person known by both keys has two rows from one source; one row is a document and nobody's name.
+            val keys = BlocksTable.identityKey.count()
+            BlocksTable
+                .select(BlocksTable.sourceUserId, keys)
+                .where { BlocksTable.identityKey.isNotNull() }
+                .groupBy(BlocksTable.sourceUserId)
+                .having { (keys less 2L) or BlocksTable.sourceUserId.isNull() }
+                .limit(1)
+                .map { true }
+                .singleOrNull() ?: false
         }
 
     override suspend fun add(block: Block): Boolean =

@@ -2169,8 +2169,17 @@ The rules, the consent and the state are in payments ([payments.md](payments.md)
 
 - **R11** `GET /ramp/partner-kyc`, `POST /ramp/partner-kyc/consent` `{version}`, `GET /ramp/partner-kyc/page` (`no-store`). For the app: `docs/mobile-integration.md` → "Topping up through a payment partner".
 - **Bound here for payments:** `PartnerKycPolicy` and `PartnerKycListener` (sends `ramp`/`partner_kyc.updated` `{network, state}`, never pushed).
-- **`PartnerKycStandings`, from our rows:** blocked → `BLOCKED`; not verified → `IDENTITY_REQUIRED`; on the mainnet also `CANT_SAY` where the network's checks are simulated, or for a row without a `person_key` or a session (verified before people had a key).
+- **`PartnerKycStandings`, from our rows:** blocked → `BLOCKED`; not verified → `IDENTITY_REQUIRED`; on the mainnet also `CANT_SAY` where the network's checks are simulated, or for a row without a session or an `identity_key`.
 - **And from Didit, asked before anything reaches the partner:** the approval must still stand and carry no sign of another account. Known elsewhere or a shared face → `UNDER_REVIEW`. No answer, an answer about somebody else, or one we can't read → `CANT_SAY`. Both are an ERROR line. Afterwards our rows are read once more, as a block may have come meanwhile.
+- **Verified before the person key (V21):** the same answer from Didit gives them theirs (`PersonKeys`), at their first contact with the partner after they agreed. No new check starts and only the HMAC is kept. It must show the very document their `identity_key` was made from, and its ID number; else `CANT_SAY`. Written under the lock a block takes. A block on either key, another account holding the key, or **any block that knows a document and no person** → nothing is written, nobody is barred, `UNDER_REVIEW`. Left open until `RekeyIdentities` is run: an old account barred later isn't linked to its owner's other one. Counts for staff:
+
+  ```sql
+  SELECT count(*) AS verified, count(*) FILTER (WHERE person_key IS NULL) AS without_key FROM ramp.verifications
+  WHERE environment = 'LIVE' AND subject_kind = 'USER' AND status = 'VERIFIED';
+  -- above 0: everybody without a key is held
+  SELECT count(*) FROM (SELECT source_user_id FROM ramp.blocks WHERE identity_key IS NOT NULL
+                        GROUP BY source_user_id HAVING count(*) = 1) b;
+  ```
 - **An approval Didit has taken back** is applied at once, as its webhook would: the person loses their verification for the whole app, not only here.
 - On the testnet our rows are enough. Its checks are simulated and no real partner works there.
 - No detail of the person leaves the ramp. `approvedPerson` has no caller.

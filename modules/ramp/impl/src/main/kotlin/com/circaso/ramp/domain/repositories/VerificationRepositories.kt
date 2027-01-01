@@ -164,6 +164,12 @@ interface BlockRepository {
     /** Users an identity block came from who have no live verification any more. */
     suspend fun sourcesWithoutVerification(): List<UserId>
 
+    /**
+     * Whether somebody is barred by their document alone, from before the person key: another document of theirs can't
+     * be told from a stranger's.
+     */
+    suspend fun hasUnknownPersons(): Boolean
+
     /** True when the row was added; false when that user or identity was already barred. */
     suspend fun add(block: Block): Boolean
 
