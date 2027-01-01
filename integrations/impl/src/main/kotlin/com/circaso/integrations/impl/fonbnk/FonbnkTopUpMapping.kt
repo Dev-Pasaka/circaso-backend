@@ -3,7 +3,6 @@ package com.circaso.integrations.impl.fonbnk
 import com.circaso.integrations.api.OneTimeCode
 import com.circaso.integrations.api.PartnerCoinFee
 import com.circaso.integrations.api.PartnerFee
-import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.integrations.api.TopUpAmount
 import com.circaso.integrations.api.TopUpAsk
@@ -91,16 +90,6 @@ internal fun oneTimeCodeOf(text: String): OneTimeCode {
         else -> OneTimeCode.REQUIRED
     }
 }
-
-/** Why a price can't be used: a code we'd have to ask the person for is named, since Fonbnk can turn it off for us. */
-internal fun closureOf(unknownField: String?, transferType: String?): PartnerRefusal =
-    if (listOfNotNull(unknownField, transferType).any(::isOneTimeCode)) {
-        PartnerRefusal.ONE_TIME_CODE
-    } else {
-        PartnerRefusal.ROUTE_UNAVAILABLE
-    }
-
-private fun isOneTimeCode(word: String): Boolean = word.startsWith("otp", ignoreCase = true)
 
 // ---- Limits --------------------------------------------------------------------------------------------------------
 

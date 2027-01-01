@@ -203,6 +203,17 @@ class CashOutStartTest {
     }
 
     @Test
+    fun `a price that asks for a one-time code is no price, and staff are told why`() =
+        runBlocking<Unit> {
+            harness.partner.pricing =
+                { Resource.error(IntegrationError.PartnerRefused(PartnerRefusal.ONE_TIME_CODE)) }
+
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(harness.price(harness.request())))
+
+            assertEquals(listOf("one-time-code acme TESTNET"), harness.alerts.lines.toList())
+        }
+
+    @Test
     fun `a price outside the partner's limits on the side nobody typed is refused with those limits`() =
         runBlocking<Unit> {
             // 1 to 400 USDC and KES 100 to 50,000.

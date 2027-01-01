@@ -473,3 +473,14 @@ internal const val ORDER_PATH = "/api/v2/order"
 internal const val MAX_STATUS = 64
 internal val EVM_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
 private val MPESA_CODE = Regex("[A-Z0-9]{10}")
+
+/** Why a price can't be used. A code we'd have to ask the person for is named, since Fonbnk can turn it off for us. */
+internal fun closureOf(unknownField: String?, transferType: String?): PartnerRefusal =
+    if (listOfNotNull(unknownField, transferType).any(::isOneTimeCode)) {
+        PartnerRefusal.ONE_TIME_CODE
+    } else {
+        PartnerRefusal.ROUTE_UNAVAILABLE
+    }
+
+/** `otpCode` asked as a field, or `otp_stk_push` as the way to pay. */
+internal fun isOneTimeCode(word: String): Boolean = word.startsWith("otp", ignoreCase = true)
