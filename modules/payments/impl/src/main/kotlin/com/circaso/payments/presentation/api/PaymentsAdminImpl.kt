@@ -9,6 +9,8 @@ import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsChange
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
+import com.circaso.payments.api.OpsTopUpCheck
+import com.circaso.payments.api.OpsTopUpRoute
 import com.circaso.payments.api.PaymentsAdmin
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.OffRampState
@@ -18,6 +20,8 @@ import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PartnerCheck
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.RouteCheck
+import com.circaso.payments.domain.models.TopUpCheck
+import com.circaso.payments.domain.support.toView
 import com.circaso.payments.presentation.services.PaymentsAdminService
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -43,7 +47,7 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
                 OnRampState.entries.firstOrNull { it.name == word }
                     ?: return Resource.error(PaymentsError.SettingsInvalid("onRampState", "must be OFF, PREVIEW or ON"))
             }
-        val onRamp = OnRampChange(onRampState, update.onRampPartners)
+        val onRamp = OnRampChange(onRampState, update.onRampPartners, update.onRampOrdersAllowed)
         val closed = PaymentSettings.closed(update.network, clock.instant())
         val wanted =
             closed.copy(
@@ -84,10 +88,15 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
             updatedAt = updatedAt,
             onRampState = onRampState.name,
             onRampPartners = onRampPartners,
+            onRampOrdersAllowed = onRampOrdersAllowed,
             offered = offered.map { OpsOfferedPartner(it.name, it.isAvailable) },
         )
 
-    private fun PartnerCheck.toOps() = OpsPartnerCheck(name, network, isAvailable, problem, routes.map { it.toOps() })
+    private fun PartnerCheck.toOps() =
+        OpsPartnerCheck(name, network, isAvailable, problem, routes.map { it.toOps() }, topUps?.toOps())
+
+    private fun TopUpCheck.toOps() =
+        OpsTopUpCheck(problem, oneTimeCode.name, routes.map { OpsTopUpRoute(it.check.toOps(), it.limits?.toView()) })
 
     private fun RouteCheck.toOps() =
         OpsPartnerRoute(

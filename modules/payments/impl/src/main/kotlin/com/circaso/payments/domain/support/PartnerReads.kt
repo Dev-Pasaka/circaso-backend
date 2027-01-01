@@ -4,6 +4,8 @@ import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpLimits
+import com.circaso.integrations.api.TopUpPartner
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -29,6 +31,8 @@ class PartnerReads(
     private data class LimitsKey(val partner: String, val network: Network, val route: PayoutRoute)
 
     private val routes = ConcurrentHashMap<RoutesKey, Held<List<PayoutRoute>>>()
+    private val topUpRoutes = ConcurrentHashMap<RoutesKey, Held<List<PayoutRoute>>>()
+    private val topUpLimits = ConcurrentHashMap<LimitsKey, Held<TopUpLimits>>()
     private val limits = ConcurrentHashMap<LimitsKey, Held<PartnerLimits>>()
 
     /** The routes of [partner], known here as [name]; [isLive] asks it now whatever is kept. */
@@ -49,6 +53,24 @@ class PartnerReads(
         isLive: Boolean = false,
     ): Resource<PartnerLimits> =
         kept(limits, LimitsKey(name, network, route), name, network, isLive) { partner.limits(network, route) }
+
+    /** [routes] the other way round: where a top-up may be paid from. */
+    suspend fun topUpRoutes(
+        name: String,
+        partner: TopUpPartner,
+        network: Network,
+        isLive: Boolean = false,
+    ): Resource<List<PayoutRoute>> =
+        kept(topUpRoutes, RoutesKey(name, network), name, network, isLive) { partner.routes(network) }
+
+    suspend fun topUpLimits(
+        name: String,
+        partner: TopUpPartner,
+        network: Network,
+        route: PayoutRoute,
+        isLive: Boolean = false,
+    ): Resource<TopUpLimits> =
+        kept(topUpLimits, LimitsKey(name, network, route), name, network, isLive) { partner.limits(network, route) }
 
     private suspend fun <K : Any, T> kept(
         held: ConcurrentHashMap<K, Held<T>>,

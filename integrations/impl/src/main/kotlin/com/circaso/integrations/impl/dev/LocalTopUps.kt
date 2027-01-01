@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.dev
 
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.NewTopUpOrder
+import com.circaso.integrations.api.OneTimeCode
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerRefusal
@@ -61,6 +62,8 @@ internal class LocalTopUps(private val clock: Clock, private val routesOf: (Netw
     private val orders = ConcurrentHashMap<String, Kept>()
 
     override suspend fun routes(network: Network): Resource<List<PayoutRoute>> = routesOf(network)
+
+    override suspend fun oneTimeCode(network: Network): Resource<OneTimeCode> = Resource.success(OneTimeCode.NOT_LISTED)
 
     override suspend fun limits(network: Network, route: PayoutRoute): Resource<TopUpLimits> =
         if (network == Network.TESTNET) Resource.success(LIMITS) else unavailable()

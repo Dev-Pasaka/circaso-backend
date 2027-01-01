@@ -90,6 +90,19 @@ class SettingsDataTest {
         }
 
     @Test
+    fun `top-ups have an allowance of their own, and taking one leaves cash-out's alone`() =
+        runBlocking {
+            settings.seed(PaymentSettings.closed(Network.TESTNET, now))
+            val row = settings.load().getValue(Network.TESTNET)
+            assertFalse(settings.takeOnRampAllowance(Network.TESTNET), "nobody may start before staff allow it")
+            assertNotNull(settings.update(row, 1, "staff", now, OnRampChange(OnRampState.ON, listOf("a"), 2)))
+            val taken = List(5) { async { settings.takeOnRampAllowance(Network.TESTNET) } }.awaitAll()
+            assertEquals(2, taken.count { it })
+            val left = settings.load().getValue(Network.TESTNET)
+            assertEquals(1 to 0, left.ordersAllowed to left.onRampOrdersAllowed)
+        }
+
+    @Test
     fun `the preview list is per person and network, newest first`() =
         runBlocking {
             val (early, late) = List(2) { UserId.new() }

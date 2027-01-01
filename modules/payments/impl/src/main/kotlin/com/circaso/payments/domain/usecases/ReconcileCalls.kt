@@ -92,8 +92,13 @@ class ReconcileCalls(
     private suspend fun verdict(call: PartnerCall, partner: PaymentPartner): CallVerdict? =
         when (call.key.kind) {
             CallKind.CREATE_ORDER -> created(call, partner)
+
             CallKind.CONFIRM_DEPOSIT -> movedOn(call, partner) { it in DEPOSIT_TAKEN_UP }
+
             CallKind.CANCEL_ORDER -> movedOn(call, partner) { it != PartnerOrderStatus.AWAITING_DEPOSIT }
+
+            // Never listed here: `payments.top-ups` settles them with the order it reads.
+            CallKind.CREATE_TOP_UP, CallKind.PROMPT_TOP_UP, CallKind.CONFIRM_TOP_UP, CallKind.CANCEL_TOP_UP -> null
         }
 
     private suspend fun created(call: PartnerCall, partner: PaymentPartner): CallVerdict? {

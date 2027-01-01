@@ -1,0 +1,591 @@
+package com.circaso.payments
+
+import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.PartnerOrderStatus
+import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.TopUpOrder
+import com.circaso.payments.api.CashOutStanding
+import com.circaso.payments.api.TopUpMoved
+import com.circaso.payments.domain.errors.PaymentsError
+import com.circaso.payments.domain.models.CallKind
+import com.circaso.payments.domain.models.CallOutcome
+import com.circaso.payments.domain.models.TopUp
+import com.circaso.payments.domain.models.TopUpReason
+import com.circaso.payments.domain.models.TopUpState
+import com.circaso.shared.Resource
+import com.circaso.shared.UserId
+import com.circaso.shared.getOrNull
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import java.time.Duration
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** An order from its first prompt to the USDC in the wallet, and everything that can go wrong on the way. */
+class TopUpFlowTest {
+    private val h = TopUpHarness()
+    private val minute: Duration = Duration.ofMinutes(1)
+
+    @BeforeTest
+    fun prepare() = runBlocking { h.reset() }
+
+    private fun errorOf(result: Resource<*>) = assertIs<Resource.Error>(result).error
+
+    private suspend fun prompt(order: TopUp) = h.prompt(h.person, order.orderId.value)
+
+    private suspend fun confirm(order: TopUp) = h.confirm(h.person, order.orderId.value)
+
+    private suspend fun cancel(order: TopUp) = h.cancel(h.person, order.orderId.value)
+
+    // ---- the prompt ------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `however many taps, the first prompt goes out once`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            assertTrue(h.partner.posts.toList() == listOf("create"), "making the order asks nobody for money")
+
+            (1..8).map { async { prompt(order) } }.awaitAll()
+
+            assertEquals(1, h.partner.posted("prompt"))
+            val actions = h.view(order).actions
+            assertFalse(actions.sendPrompt || actions.sendAgain)
+            assertEquals(h.clock.now.plus(TopUpHarness.AGAIN_AFTER), actions.sendAgainAt)
+        }
+
+    @Test
+    fun `another prompt waits for the partner's time, and its last one is never used`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            prompt(order)
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+            assertNotNull(prompt(order).getOrNull())
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)), "a third of three would be the last")
+            assertEquals(2, h.partner.posted("prompt"))
+            assertFalse(h.view(order).actions.sendAgain)
+        }
+
+    @Test
+    fun `a prompt whose answer is lost is never sent again, until the partner shows that it went`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.partner.prompting = { PartnerReply.Unknown }
+            val view = assertNotNull(prompt(order).getOrNull())
+            assertFalse(view.actions.sendPrompt || view.actions.sendAgain)
+            assertNotNull(view.actions.confirmAt, "it may have arrived, so they may have paid")
+
+            repeat(20) {
+                h.clock.pass(minute)
+                h.says { it }
+                h.sweep()
+                prompt(order)
+            }
+            assertEquals(1, h.partner.posted("prompt"))
+            assertEquals(CallOutcome.ABSENT, h.callRows.find(order.orderId, CallKind.PROMPT_TOP_UP, 1)?.outcome)
+
+            h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now)) }
+            h.partner.prompting = { PartnerReply.Accepted(h.found()) }
+            assertNotNull(prompt(order).getOrNull())
+            assertEquals(2, h.partner.posted("prompt"), "the next one is another request, with its own number")
+        }
+
+    @Test
+    fun `a server that stops in the middle of a prompt leaves it sent as far as anybody knows`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.partner.prompting = { throw OutOfMemoryError("the server stops here") }
+            runCatching { prompt(order) }
+            h.partner.prompting = { error("never again") }
+
+            repeat(3) {
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+                h.later(Duration.ofMinutes(3))
+            }
+            assertEquals(1, h.partner.posted("prompt"))
+        }
+
+    @Test
+    fun `a prompt that never left this server may be tried again`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            val sound = h.partner.prompting
+            h.partner.prompting = { PartnerReply.NotSent }
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(prompt(order)))
+            h.partner.prompting = sound
+            assertNotNull(prompt(order).getOrNull())
+        }
+
+    @Test
+    fun `no prompt goes out while the partner can't be read, past the deadline, or for somebody barred or else`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            val there = h.partner.found
+            h.partner.found = Resource.error(IntegrationError.Unavailable("acme"))
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(prompt(order)))
+            h.partner.found = there
+            h.policy.standing = CashOutStanding.BLOCKED
+            assertEquals(PaymentsError.Blocked, errorOf(prompt(order)))
+            h.policy.standing = CashOutStanding.CLEAR
+            assertEquals(PaymentsError.OrderNotFound, errorOf(h.prompt(UserId.new(), order.orderId.value)))
+            h.says { it.copy(prompt = promptOf(isAvailable = false)) }
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            h.says { it.copy(prompt = promptOf()) }
+            h.clock.pass(TopUpHarness.DEADLINE)
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            assertEquals(0, h.partner.posted("prompt"))
+        }
+
+    @Test
+    fun `a prompt the partner sent by itself isn't followed by ours`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now.plusSeconds(90))) }
+
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            assertNotNull(h.view(order).actions.confirmAt)
+        }
+
+    @Test
+    fun `a partner that doesn't count its prompts gets one of them`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.says { it.copy(prompt = promptOf(attempts = null, most = null)) }
+            h.partner.prompting = { PartnerReply.Accepted(h.found()) }
+            assertNotNull(prompt(order).getOrNull())
+            h.clock.pass(Duration.ofMinutes(10))
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+            assertEquals(1, h.partner.posted("prompt"))
+        }
+
+    // ---- "I've paid" -------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `I've paid can only be said once a prompt had its time, and is told once`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            assertEquals(PaymentsError.ConfirmNotAvailable, errorOf(confirm(order)), "nothing to have paid")
+            prompt(order)
+            assertEquals(PaymentsError.ConfirmNotAvailable, errorOf(confirm(order)), "the prompt is still on the phone")
+            h.clock.pass(Duration.ofSeconds(60))
+
+            val answers = (1..8).map { async { confirm(order) } }.awaitAll()
+
+            assertTrue(answers.all { it is Resource.Success })
+            assertEquals(1, h.partner.posted("confirm"))
+            assertEquals(TopUpState.CHECKING, h.row(order).state)
+            assertEquals("UNKNOWN", h.view(order).charge)
+            assertEquals(PaymentsError.OrderNotCancellable, errorOf(cancel(order)))
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+        }
+
+    @Test
+    fun `nothing but the person ever confirms`() =
+        runBlocking<Unit> {
+            h.prompted()
+            repeat(40) { h.later(minute) }
+            h.says(PartnerOrderStatus.EXPIRED)
+            repeat(40) { h.later(minute) }
+            assertEquals(0, h.partner.posted("confirm"))
+        }
+
+    @Test
+    fun `a confirmation whose answer is lost is never repeated, and staff hear of it`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.partner.confirming = { PartnerReply.Unknown }
+            assertEquals("CHECKING", confirm(order).getOrNull()?.state)
+
+            repeat(15) {
+                h.later(minute)
+                confirm(order)
+            }
+
+            assertEquals(1, h.partner.posted("confirm"))
+            assertEquals(TopUpState.CHECKING, h.row(order).state, "no answer is no payment and no failure")
+            assertEquals(CallOutcome.NEEDS_STAFF, h.callRows.find(order.orderId, CallKind.CONFIRM_TOP_UP)?.outcome)
+            assertTrue("top-up CHECKING_LONG" in h.alerts.lines)
+        }
+
+    @Test
+    fun `a confirmation that never left is taken back, at once and after a crash`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            val sound = h.partner.confirming
+            h.partner.confirming = { PartnerReply.NotSent }
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(confirm(order)))
+            assertEquals(TopUpState.AWAITING_PAYMENT, h.row(order).state)
+            assertNull(h.row(order).saidPaidAt)
+
+            h.partner.confirming = sound
+            assertEquals("CHECKING", confirm(order).getOrNull()?.state)
+            assertEquals(2, h.partner.posted("confirm"), "the first never left")
+        }
+
+    @Test
+    fun `a partner that hasn't taken the payment up yet leaves the order in checking`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.partner.confirming = { PartnerReply.Accepted(h.found()) }
+            confirm(order)
+            repeat(5) { h.later(minute) }
+            assertEquals(TopUpState.CHECKING, h.row(order).state)
+        }
+
+    // ---- the money -----------------------------------------------------------------------------------------------------------
+
+    private suspend fun checking(): TopUp {
+        val order = h.prompted()
+        confirm(order)
+        return h.row(order)
+    }
+
+    @Test
+    fun `paid, sent and seen in the wallet`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says(PartnerOrderStatus.PAYING_OUT)
+            h.later(Duration.ofSeconds(10))
+            assertEquals("PAID" to "CHARGED", h.view(order).let { it.state to it.charge })
+
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            h.later(Duration.ofSeconds(10))
+            assertEquals(TopUpState.COMPLETED, h.row(order).state)
+            assertNull(h.row(order).deposit, "the partner's word alone")
+
+            val deposit = h.lands(HASH)
+            h.later(Duration.ofSeconds(10))
+            assertEquals(deposit, h.row(order).deposit?.depositId)
+            assertEquals(HASH, h.view(order).txHash)
+            assertEquals(0, h.later(Duration.ofDays(1)), "it is over")
+            assertEquals(
+                listOf("AWAITING_PAYMENT", "CHECKING", "PAID", "COMPLETED"),
+                h.told.map { it.state },
+                "each move is told once",
+            )
+            assertEquals(4, h.bus.published.count { it.type == TopUpMoved.TYPE })
+            assertFalse(h.alerts.lines.any { it.startsWith("top-up") }, "${h.alerts.lines}")
+        }
+
+    @Test
+    fun `USDC that lands before the partner says so is matched once it does`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.lands(HASH)
+            h.later(Duration.ofSeconds(10))
+            assertEquals(TopUpState.CHECKING, h.row(order).state, "an incoming payment alone completes nothing")
+
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            h.later(Duration.ofSeconds(10))
+            assertTrue(h.row(order).isOver)
+        }
+
+    @Test
+    fun `USDC that never shows goes to a person, and finishes the order when it lands after all`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            repeat(29) { h.later(minute) }
+            assertEquals(TopUpState.COMPLETED, h.row(order).state)
+            repeat(3) { h.later(minute) }
+
+            assertEquals(
+                TopUpState.REVIEW to TopUpReason.USDC_NOT_SEEN,
+                h.row(order).let { it.state to it.failureReason },
+            )
+            repeat(5) { h.later(minute) }
+            assertEquals(TopUpState.REVIEW, h.row(order).state, "the partner saying it again changes nothing")
+            assertEquals(1, h.alerts.lines.count { it == "top-up NEEDS_REVIEW usdc_not_seen" })
+
+            h.lands(HASH)
+            h.later(minute)
+            assertEquals(TopUpState.COMPLETED, h.row(order).state)
+            assertTrue(h.row(order).isOver)
+        }
+
+    @Test
+    fun `a payment without the partner's transaction, or of another amount, is never taken for the payout`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = null) }
+            h.lands("0xsomebody")
+            h.later(minute)
+            assertNull(h.row(order).deposit)
+
+            h.says { it.copy(payoutTxHash = HASH) }
+            h.lands(HASH, "9979999")
+            h.later(minute)
+            assertEquals(TopUpReason.PARTNER_MISMATCH, h.row(order).failureReason)
+            repeat(3) { h.later(minute) }
+            assertEquals(TopUpState.REVIEW, h.row(order).state)
+        }
+
+    @Test
+    fun `delayed, given back, and a refund that failed`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says(PartnerOrderStatus.PAYOUT_DELAYED)
+            repeat(32) { h.later(minute) }
+            assertEquals(TopUpState.DELAYED, h.row(order).state)
+            assertEquals(1, h.alerts.lines.count { it == "top-up PAYOUT_DELAYED" })
+            h.says { it.copy(status = PartnerOrderStatus.REFUNDING, isRefundFailed = true) }
+            h.later(minute)
+            assertTrue("top-up REFUND_FAILED" in h.alerts.lines)
+            assertEquals("CHARGED", h.view(order).charge)
+            h.says { it.copy(status = PartnerOrderStatus.REFUNDED, isRefundFailed = false) }
+            h.later(minute)
+            assertEquals("REFUNDED" to "RETURNED", h.view(order).let { it.state to it.charge })
+            assertEquals(0, h.later(Duration.ofDays(1)))
+        }
+
+    // ---- late, missing and strange ------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `a payment after the order expired is found for a week, and the place isn't taken back`() =
+        runBlocking<Unit> {
+            for (ending in listOf(PartnerOrderStatus.EXPIRED, PartnerOrderStatus.CANCELLED)) {
+                val order = h.prompted()
+                h.says(ending)
+                h.later(minute)
+                assertEquals("UNKNOWN", h.view(order).charge, "never said to be uncharged")
+                assertNull(h.cashOuts.openIdOf(h.person))
+                val late = h.partner.found
+                val next = h.opened()
+
+                h.partner.found = Resource.success(assertNotNull(late.getOrNull()).copy(updatedAt = h.clock.now))
+                h.says(PartnerOrderStatus.CHECKING_DEPOSIT)
+                h.later(minute)
+                assertEquals(ending.name, h.row(order).state.name, "only looked at")
+                h.says(PartnerOrderStatus.PAYING_OUT)
+                h.later(Duration.ofHours(1))
+
+                assertEquals(TopUpState.PAID, h.row(order).state)
+                assertFalse(h.row(order).holdsSlot)
+                assertEquals(next.orderId, h.cashOuts.openIdOf(h.person))
+                h.partner.found = Resource.success(h.made(next.orderId.toString()).copy(status = ending))
+                h.later(Duration.ofHours(1))
+                h.allow(3)
+            }
+        }
+
+    @Test
+    fun `an order that ended is let go after a week`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.says(PartnerOrderStatus.EXPIRED)
+            h.later(minute)
+            repeat(8 * 24) { h.later(Duration.ofHours(1)) }
+            assertEquals(TopUpState.EXPIRED, h.row(order).state)
+            assertEquals(0, h.later(Duration.ofDays(1)))
+        }
+
+    @Test
+    fun `an order that ends after I've paid wakes somebody`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says(PartnerOrderStatus.EXPIRED)
+            h.later(minute)
+            assertEquals(TopUpState.EXPIRED, h.row(order).state)
+            assertTrue("top-up SAID_PAID_THEN_ENDED" in h.alerts.lines)
+            assertTrue(h.view(order).actions.mpesaCode)
+            val unsettled = h.orders.page(TopUpHarness.NETWORK, emptySet(), true, 10, null)
+            assertEquals(listOf(order.orderId), unsettled.map { it.orderId })
+        }
+
+    @Test
+    fun `anything about the money that differs later goes to a person`() =
+        runBlocking<Unit> {
+            val other = "0xBad0000000000000000000000000000000000000"
+            val changes =
+                listOf<(TopUpOrder) -> TopUpOrder>(
+                    { it.copy(pay = FakePaymentPartner.kes(1)) },
+                    { it.copy(receive = FakePaymentPartner.usdc(1)) },
+                    { it.copy(isOtherMoney = true, pay = null) },
+                    { it.copy(tokenAddress = other) },
+                    { it.copy(walletAddress = other) },
+                    { it.copy(reference = "other") },
+                )
+            for (change in changes) {
+                h.reset()
+                h.allow(3)
+                val order = checking()
+                h.says { change(it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH)) }
+                h.lands(HASH)
+                h.later(minute)
+                assertEquals(TopUpReason.PARTNER_MISMATCH, h.row(order).failureReason)
+                repeat(3) { h.later(minute) }
+                assertEquals(TopUpState.REVIEW, h.row(order).state)
+            }
+        }
+
+    @Test
+    fun `an unknown word, a bad deposit and steps backwards go to a person, and only a final word takes them back`() =
+        runBlocking<Unit> {
+            for (status in listOf(PartnerOrderStatus.UNRECOGNISED, PartnerOrderStatus.DEPOSIT_INVALID)) {
+                h.reset()
+                h.allow(3)
+                val order = checking()
+                h.says(status)
+                h.later(minute)
+                assertEquals(TopUpState.REVIEW, h.row(order).state, "$status")
+                h.says(PartnerOrderStatus.PAYING_OUT)
+                h.later(minute)
+                assertEquals("REVIEW" to "CHARGED", h.view(order).let { it.state to it.charge })
+                h.says(PartnerOrderStatus.REFUNDED)
+                h.later(minute)
+                assertEquals(TopUpState.REFUNDED, h.row(order).state, "$status")
+            }
+            h.reset()
+            h.allow(3)
+            val order = checking()
+            h.says(PartnerOrderStatus.PAYING_OUT)
+            h.later(minute)
+            h.says(PartnerOrderStatus.AWAITING_DEPOSIT)
+            h.later(minute)
+            assertEquals(TopUpState.REVIEW, h.row(order).state)
+        }
+
+    @Test
+    fun `a partner that no longer has the order is believed only after a while, and older news never`() =
+        runBlocking<Unit> {
+            val order = checking()
+            val there = h.partner.found
+            h.partner.found = Resource.success(null)
+            repeat(3) { h.later(minute) }
+            assertEquals(TopUpState.CHECKING, h.row(order).state)
+            assertNotNull(h.row(order).missing)
+            val updatedAt = h.row(order).updatedAt
+            h.later(minute)
+            assertEquals(updatedAt, h.row(order).updatedAt, "looking again is no change of the order")
+            repeat(10) { h.later(minute) }
+            assertEquals(TopUpReason.PARTNER_MISSING, h.row(order).failureReason)
+
+            h.partner.found = there
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            h.lands(HASH)
+            h.later(minute)
+            assertTrue(h.row(order).isOver)
+        }
+
+    @Test
+    fun `a failed read changes nothing and the partner's wait is kept`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.partner.found = Resource.error(IntegrationError.Unavailable("acme", retryAfterSeconds = 120))
+            h.later(Duration.ofSeconds(10))
+            val reads = h.partner.reads.size
+            repeat(11) { h.later(Duration.ofSeconds(10)) }
+            assertEquals(reads, h.partner.reads.size)
+            assertEquals(TopUpState.CHECKING, h.row(order).state)
+        }
+
+    // ---- cancelling -------------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `cancelled only on the partner's word, and asked once`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.partner.cancelling = { PartnerReply.Unknown }
+            val view = assertNotNull(cancel(order).getOrNull())
+            assertEquals("AWAITING_PAYMENT", view.state)
+            assertFalse(view.actions.cancel || view.actions.sendAgain)
+            assertTrue(view.actions.confirm, "they may have paid all the same")
+            repeat(15) {
+                h.later(minute)
+                cancel(order)
+            }
+            assertEquals(1, h.partner.posted("cancel"))
+
+            h.says(PartnerOrderStatus.CANCELLED)
+            h.later(minute)
+            assertEquals(TopUpState.CANCELLED, h.row(order).state)
+        }
+
+    @Test
+    fun `an order that is being paid can't be cancelled`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.says(PartnerOrderStatus.CHECKING_DEPOSIT)
+            assertEquals(PaymentsError.OrderNotCancellable, errorOf(cancel(order)))
+            assertEquals(0, h.partner.posted("cancel"))
+        }
+
+    // ---- the bell, the reminder and the code -------------------------------------------------------------------------------------------
+
+    @Test
+    fun `the partner's bell is only a reason to look, and a cash-out's goes where it went before`() =
+        runBlocking<Unit> {
+            val order = checking()
+            val partnerOrderId = checkNotNull(order.partnerOrderId)
+            h.bell.rang("acme", TopUpHarness.NETWORK, partnerOrderId, null)
+            assertEquals(TopUpState.CHECKING, h.row(order).state, "ringing alone proves nothing")
+            h.says(PartnerOrderStatus.PAYING_OUT)
+            (1..5).map { async { h.bell.rang("acme", TopUpHarness.NETWORK, partnerOrderId, null) } }.awaitAll()
+            assertEquals(TopUpState.PAID, h.row(order).state)
+            assertEquals(1, h.told.count { it.state == "PAID" })
+
+            h.bell.rang("acme", TopUpHarness.NETWORK, "po-9", null)
+            assertEquals(listOf("acme po-9"), h.cashOutBell.rings.toList())
+        }
+
+    @Test
+    fun `did you pay is asked once, near the end, and only when a prompt went out`() =
+        runBlocking<Unit> {
+            h.opened()
+            h.later(Duration.ofMinutes(29))
+            assertTrue(h.reminded.isEmpty())
+            h.says(PartnerOrderStatus.EXPIRED)
+            h.later(minute)
+
+            val order = h.prompted()
+            h.later(Duration.ofMinutes(26))
+            assertTrue(h.reminded.isEmpty())
+            h.later(minute)
+            h.later(Duration.ofSeconds(30))
+            h.later(Duration.ofSeconds(20))
+            assertEquals(listOf(order.orderId.value), h.reminded.map { it.orderId })
+        }
+
+    @Test
+    fun `the M-Pesa code is kept for support and decides nothing`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            val id = order.orderId.value
+            assertEquals(PaymentsError.MpesaCodeNotNeeded, errorOf(h.giveCode(h.person, id, "QWE1234567")))
+            confirm(order)
+            assertEquals(PaymentsError.MpesaCodeInvalid, errorOf(h.giveCode(h.person, id, "QWE-123456")))
+            assertEquals(PaymentsError.OrderNotFound, errorOf(h.giveCode(UserId.new(), id, "QWE1234567")))
+
+            assertEquals("CHECKING", h.giveCode(h.person, id, " qwe1234567 ").getOrNull()?.state)
+            assertEquals("QWE1234567", h.row(order).mpesaCode)
+        }
+
+    @Test
+    fun `two looks at once move the order once`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says(PartnerOrderStatus.PAYING_OUT)
+            val gate = CompletableDeferred<Unit>()
+            h.partner.reading = { gate.await() }
+            val looks = (1..4).map { async { h.bell.rang("acme", TopUpHarness.NETWORK, order.partnerOrderId!!, null) } }
+            gate.complete(Unit)
+            looks.awaitAll()
+            val history = h.orders.events(order.orderId).map { it.to }
+            assertEquals(1, history.count { it == TopUpState.PAID })
+        }
+
+    private companion object {
+        const val HASH = "0xfeed"
+    }
+}

@@ -3,6 +3,7 @@ package com.circaso.payments.domain.support
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.TopUpOrder
 import com.circaso.payments.api.PaymentOrderId
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
@@ -77,12 +78,44 @@ class PartnerCalls(
     /** The request of this [kind] about an order, as its row stands; null when nobody has claimed it. */
     suspend fun made(orderId: PaymentOrderId, kind: CallKind): PartnerCall? = calls.find(orderId, kind)
 
+    /** Every request about an order, as their rows stand. */
+    suspend fun of(orderId: PaymentOrderId): List<PartnerCall> = calls.ofOrder(orderId)
+
+    /** Closes a top-up's [call] with what reading its order showed; whether this was the one to. */
+    suspend fun close(
+        call: PartnerCall,
+        outcome: CallOutcome,
+        partnerOrderId: String? = null,
+    ): Boolean {
+        if (!calls.settle(
+                call.callId,
+                CallSettlement(outcome, call.reason, partnerOrderId, clock.instant()),
+            )
+        ) {
+            return false
+        }
+        metrics.call(call.key.partner, call.key.kind, outcome)
+        if (outcome == CallOutcome.NEEDS_STAFF) alerts.needsStaff(call)
+        return true
+    }
+
+    /** Notes that the partner has no order of ours for [call]; how often it has said so, null once it is closed. */
+    suspend fun notFound(call: PartnerCall): Int? = calls.countLookup(call.callId)
+
+    private fun orderIdIn(answer: Any): String? =
+        when (answer) {
+            is PartnerOrder -> answer.partnerOrderId
+            is TopUpOrder -> answer.partnerOrderId
+            else -> null
+        }
+
     /** Null when [call] is ours to send; otherwise the one already made. */
     private suspend fun claim(call: PartnerCall): PartnerCall? {
         if (calls.claim(call)) return null
-        // A confirmation that provably never left may go: without it, USDC the person already sent isn't paid out.
-        if (call.key.kind == CallKind.CONFIRM_DEPOSIT && calls.reclaimUnsent(call)) return null
-        return checkNotNull(calls.find(call.key.orderId, call.key.kind)) { "A claimed call has no row" }
+        if (call.key.kind.mayGoAgain && calls.reclaimUnsent(call)) return null
+        return checkNotNull(
+            calls.find(call.key.orderId, call.key.kind, call.key.attempt),
+        ) { "A claimed call has no row" }
     }
 
     /** An exception says nothing about whether the request arrived, so it is an unknown outcome like a timeout. */
@@ -114,13 +147,13 @@ class PartnerCalls(
      * A refused create made nothing, and that is the end of it. A refused confirmation or cancellation may only mean
      * that the order has moved on (a partner may not say which), so the order itself is asked.
      */
-    private fun isRefusalChecked(call: PartnerCall): Boolean = call.key.kind != CallKind.CREATE_ORDER
+    private fun isRefusalChecked(call: PartnerCall): Boolean = !call.key.kind.isCreate
 
     private fun settlementOf(call: PartnerCall, reply: PartnerReply<Any>): CallSettlement {
         val now = clock.instant()
         return when (reply) {
             is PartnerReply.Accepted -> {
-                CallSettlement(CallOutcome.ACCEPTED, null, (reply.value as? PartnerOrder)?.partnerOrderId, now)
+                CallSettlement(CallOutcome.ACCEPTED, null, orderIdIn(reply.value), now)
             }
 
             is PartnerReply.Refused -> {

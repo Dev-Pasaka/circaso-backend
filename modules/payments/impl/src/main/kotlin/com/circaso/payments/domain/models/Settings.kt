@@ -23,6 +23,8 @@ data class PaymentSettings(
     val onRampState: OnRampState,
     /** Tried in this order too. */
     val onRampPartners: List<String>,
+    /** As [ordersAllowed], for topping up. */
+    val onRampOrdersAllowed: Int,
     val updatedBy: String?,
     val updatedAt: Instant,
     val version: Long,
@@ -37,6 +39,7 @@ data class PaymentSettings(
                 ordersAllowed = 0,
                 onRampState = OnRampState.OFF,
                 onRampPartners = emptyList(),
+                onRampOrdersAllowed = 0,
                 updatedBy = null,
                 updatedAt = at,
                 version = 0,
@@ -45,7 +48,11 @@ data class PaymentSettings(
 }
 
 /** What staff change of topping up; what is null stays as it is, for an admin page that doesn't know of it. */
-data class OnRampChange(val state: OnRampState? = null, val partners: List<String>? = null)
+data class OnRampChange(
+    val state: OnRampState? = null,
+    val partners: List<String>? = null,
+    val ordersAllowed: Int? = null,
+)
 
 /** [offered] is as it was just before the change, so that nothing is left to read once it is saved. */
 data class SettingsChange(val before: PaymentSettings, val after: PaymentSettings, val offered: List<OfferedPartner>)

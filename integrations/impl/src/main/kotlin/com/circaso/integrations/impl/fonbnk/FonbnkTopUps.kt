@@ -2,6 +2,7 @@ package com.circaso.integrations.impl.fonbnk
 
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.NewTopUpOrder
+import com.circaso.integrations.api.OneTimeCode
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
@@ -42,6 +43,13 @@ internal class FonbnkTopUps(private val on: (Network) -> FonbnkClient?) : TopUpP
                     Resource.success(emptyList())
                 }
             }
+        }
+    }
+
+    override suspend fun oneTimeCode(network: Network): Resource<OneTimeCode> {
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
+        return FonbnkAnswers.resource(fonbnk.read("currencies", "/api/v2/currencies"), "currencies") { text ->
+            Resource.success(oneTimeCodeOf(text))
         }
     }
 
@@ -96,7 +104,7 @@ internal class FonbnkTopUps(private val on: (Network) -> FonbnkClient?) : TopUpP
                 fieldWord(unknownField),
                 statusWord(transferType),
             )
-            return closed()
+            return FonbnkAnswers.refused(closureOf(unknownField, transferType))
         }
         return topUpQuoteOf(reply, text)?.let { Resource.success(it) }
     }

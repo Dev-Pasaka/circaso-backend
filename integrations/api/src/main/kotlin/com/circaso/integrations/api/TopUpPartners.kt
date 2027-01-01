@@ -23,6 +23,9 @@ interface TopUpPartner {
     /** The partner's limits on [route] now, never kept long. */
     suspend fun limits(network: Network, route: PayoutRoute): Resource<TopUpLimits>
 
+    /** Whether the partner lists a one-time code for paying in, for staff. What a price asks for is what counts. */
+    suspend fun oneTimeCode(network: Network): Resource<OneTimeCode>
+
     /** The live rate for [ask]: a price at the partner, never an order. */
     suspend fun quote(network: Network, ask: TopUpAsk): Resource<TopUpQuote>
 
@@ -42,6 +45,20 @@ interface TopUpPartner {
     suspend fun confirm(network: Network, partnerOrderId: String): PartnerReply<TopUpOrder>
 
     suspend fun cancel(network: Network, partnerOrderId: String): PartnerReply<TopUpOrder>
+}
+
+/** A code the payer would have to type before an M-Pesa prompt is sent, as far as the partner's list tells. */
+enum class OneTimeCode {
+    NOT_LISTED,
+
+    /** Listed beside the plain prompt; only a price tells which of them it is. */
+    POSSIBLE,
+
+    /** The only way listed. */
+    REQUIRED,
+
+    /** The partner doesn't say. */
+    UNKNOWN,
 }
 
 /** The side of a top-up the person typed. */

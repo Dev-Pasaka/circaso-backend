@@ -1,10 +1,12 @@
 package com.circaso.payments.domain.models
 
 import com.circaso.integrations.api.MobileOperator
+import com.circaso.integrations.api.OneTimeCode
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpLimits
 import com.circaso.shared.Network
 
 /**
@@ -46,10 +48,21 @@ class PartnerCheck(
     val isAvailable: Boolean,
     val problem: String?,
     val routes: List<RouteCheck>,
+    /** Null when the partner takes no top-ups, or wasn't asked. */
+    val topUps: TopUpCheck? = null,
 )
+
+/** The ways in at a partner, as [PartnerCheck] has the ways out. */
+class TopUpCheck(val problem: String?, val oneTimeCode: OneTimeCode, val routes: List<TopUpRouteCheck>)
+
+/** [check] carries no limits: a top-up's are the other way round, in [limits]. */
+class TopUpRouteCheck(val check: RouteCheck, val limits: TopUpLimits?)
 
 /** Why a route a partner offers is never used. */
 enum class RouteClosure {
+    /** A top-up is paid from a Safaricom number only. */
+    OPERATOR_NOT_USED,
+
     /** Another coin, currency or country. */
     NOT_USDC_TO_KES,
 

@@ -149,6 +149,21 @@ class SettingsAndGateTest {
             }
         }
 
+    @Test
+    fun `how many top-ups staff allow is within reason, and left out stays as it is`() =
+        runTest {
+            set(OffRampState.ON)
+
+            suspend fun allow(orders: Int?) =
+                update(rows.rows.getValue(Network.TESTNET), null, "staff", OnRampChange(null, null, orders))
+
+            assertEquals(3, allow(3).getOrNull()?.after?.onRampOrdersAllowed)
+            assertEquals(3, allow(null).getOrNull()?.after?.onRampOrdersAllowed)
+            for (odd in listOf(-1, 1_000_001)) {
+                assertIs<PaymentsError.SettingsInvalid>(assertIs<Resource.Error>(allow(odd)).error)
+            }
+        }
+
     private suspend fun setOnRamp(
         state: OnRampState?,
         names: List<String>? = listOf("acme"),

@@ -51,9 +51,9 @@ class ListCashOuts(private val orders: CashOutRepository, private val views: Cas
     ): List<CashOutOrder> = orders.ofUser(userId, network, limit, after).map(views::of)
 }
 
-/** The order that keeps a person from starting another. */
+/** The order that keeps a person from starting another, a top-up included. */
 class FindOpenCashOut(private val orders: CashOutRepository) {
-    suspend operator fun invoke(userId: UserId): UUID? = orders.openOf(userId)?.orderId?.value
+    suspend operator fun invoke(userId: UserId): UUID? = orders.openIdOf(userId)?.value
 }
 
 /** Who made an order, whatever became of it; null when it isn't one of ours. */

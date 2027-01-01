@@ -72,6 +72,7 @@ import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
 import com.circaso.wallet.api.GroupWalletSummary
+import com.circaso.wallet.api.IncomingTransfer
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.TransferSummary
 import com.circaso.wallet.api.WalletAmount
@@ -321,6 +322,16 @@ class MemoryWallets : Wallets {
 
     override suspend fun transferForOrder(orderId: UUID): TransferSummary? =
         transfers.values.firstOrNull { it.rampOrderId == orderId && it.state != "FAILED" }
+
+    /** What reached a wallet, by its transaction. */
+    val came = ConcurrentHashMap<String, List<IncomingTransfer>>()
+
+    override suspend fun incoming(
+        userId: UserId,
+        blockchain: String,
+        txHash: String,
+    ): List<IncomingTransfer> =
+        came[txHash].orEmpty().takeIf { addresses.containsKey(userId) && blockchain == CashOutHarness.CHAIN }.orEmpty()
 
     override suspend fun groupWallet(chatId: ChatId): GroupWalletSummary? = null
 

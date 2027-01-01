@@ -15,6 +15,8 @@ internal fun PaymentAlerts.refused(
     when (reason) {
         PartnerRefusal.CREDENTIALS -> credentialsRefused(partner, network)
         PartnerRefusal.ACCESS_DENIED -> accessDenied(partner, network)
+        PartnerRefusal.ROUTE_CLOSED_TO_US -> routeClosedToUs(partner, network)
+        PartnerRefusal.ONE_TIME_CODE -> oneTimeCodeAsked(partner, network)
         else -> Unit
     }
 }

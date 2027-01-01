@@ -1,6 +1,7 @@
 package com.circaso.integrations.impl.fonbnk
 
 import com.circaso.integrations.api.IntegrationError
+import com.circaso.integrations.api.OneTimeCode
 import com.circaso.integrations.api.PartnerCoinFee
 import com.circaso.integrations.api.PartnerFee
 import com.circaso.integrations.api.PartnerOrderStatus
@@ -113,6 +114,14 @@ class FonbnkTopUpReadsTest {
                 PartnerRefusal.ROUTE_UNAVAILABLE,
                 refusalOf(answering(unsupported).limits(main, samples.route)),
             )
+            // As the live server answers while Fonbnk hasn't opened the route for our account (2027-01-01).
+            val closed =
+                """{"deposit":{"min":0,"max":0},"payout":{"min":0,"max":0},"supported":false,""" +
+                    """"unsupportedReason":{"errorCode":"QUOTE_REQUIRED"}}"""
+            assertEquals(
+                PartnerRefusal.ROUTE_CLOSED_TO_US,
+                refusalOf(answering(closed).limits(main, samples.route)),
+            )
             for (body in listOf("{}", topUps.limits(payout = """{"min":1}"""))) {
                 assertIs<Resource.Error>(answering(body).limits(main, samples.route), body)
             }
@@ -152,7 +161,6 @@ class FonbnkTopUpReadsTest {
         runTest {
             val odd =
                 listOf(
-                    topUps.quote(transferType = "otp_stk_push"),
                     topUps.quote(transferType = "manual"),
                     topUps.quote(transferType = null),
                     topUps.quote(
@@ -166,6 +174,37 @@ class FonbnkTopUpReadsTest {
                     body,
                 )
             }
+        }
+
+    @Test
+    fun `a quote that asks the person for a one-time code says so`() =
+        runTest {
+            val asking =
+                listOf(
+                    topUps.quote(transferType = "otp_stk_push"),
+                    topUps.quote(depositFields = """[{"key":"phoneNumber","required":true},{"key":"otpCode"}]"""),
+                )
+            for (body in asking) {
+                assertEquals(PartnerRefusal.ONE_TIME_CODE, refusalOf(answering(body).quote(main, topUps.pay650)), body)
+            }
+        }
+
+    @Test
+    fun `whether the partner may ask for a one-time code is read from how shillings can go in`() =
+        runTest {
+            val expected =
+                mapOf(
+                    """"transferTypes":["stk_push"],""" to OneTimeCode.NOT_LISTED,
+                    """"transferTypes":["stk_push","otp_stk_push"],""" to OneTimeCode.POSSIBLE,
+                    """"transferTypes":["otp_stk_push"],""" to OneTimeCode.REQUIRED,
+                    "" to OneTimeCode.UNKNOWN,
+                )
+            for ((ways, answer) in expected) {
+                val body = samples.currencies().replace("\"mobile_money\",", "\"mobile_money\",$ways")
+                assertEquals(Resource.success(answer), answering(body).oneTimeCode(main), ways)
+            }
+            assertEquals(Resource.success(OneTimeCode.UNKNOWN), answering("<html>").oneTimeCode(main))
+            assertIs<Resource.Error>(answering("{}", status = 503).oneTimeCode(main))
         }
 
     @Test

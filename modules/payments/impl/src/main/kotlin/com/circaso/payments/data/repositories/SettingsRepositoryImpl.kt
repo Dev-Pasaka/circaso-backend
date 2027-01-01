@@ -46,6 +46,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                 it[ordersAllowed] = settings.ordersAllowed
                 it[onRampState] = settings.onRampState.name
                 it[onRampPartners] = settings.onRampPartners.joinToString(SEPARATOR)
+                it[onRampOrdersAllowed] = settings.onRampOrdersAllowed
                 it[updatedBy] = settings.updatedBy
                 it[updatedAt] = settings.updatedAt
                 it[version] = settings.version
@@ -70,6 +71,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
                     ordersAllowed?.let { allowed -> it[SettingsTable.ordersAllowed] = allowed }
                     onRamp.state?.let { state -> it[onRampState] = state.name }
                     onRamp.partners?.let { names -> it[onRampPartners] = names.joinToString(SEPARATOR) }
+                    onRamp.ordersAllowed?.let { allowed -> it[onRampOrdersAllowed] = allowed }
                     it[updatedBy] = by
                     it[updatedAt] = at
                     it[version] = version + 1
@@ -86,6 +88,15 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
             } > 0
         }
 
+    override suspend fun takeOnRampAllowance(network: Network): Boolean =
+        database.tx("settings.take-on-ramp-allowance") {
+            SettingsTable.update({
+                (SettingsTable.network eq network.name) and (SettingsTable.onRampOrdersAllowed greater 0)
+            }) {
+                it[onRampOrdersAllowed] = onRampOrdersAllowed - 1
+            } > 0
+        }
+
     private fun ResultRow.toSettings(): PaymentSettings =
         PaymentSettings(
             network = Network.valueOf(this[SettingsTable.network]),
@@ -94,6 +105,7 @@ class SettingsRepositoryImpl(private val database: Database) : SettingsRepositor
             ordersAllowed = this[SettingsTable.ordersAllowed],
             onRampState = OnRampState.valueOf(this[SettingsTable.onRampState]),
             onRampPartners = namesIn(this[SettingsTable.onRampPartners]),
+            onRampOrdersAllowed = this[SettingsTable.onRampOrdersAllowed],
             updatedBy = this[SettingsTable.updatedBy],
             updatedAt = this[SettingsTable.updatedAt],
             version = this[SettingsTable.version],

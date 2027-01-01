@@ -118,6 +118,17 @@ internal data class CurrencyCarriers<C>(
 @Serializable
 internal data class ChannelCarriers<C>(val type: String = "", val carriers: List<C>? = null)
 
+/** And once more for how a payment is made, whose shape the docs don't show either. */
+@Serializable
+internal data class CurrencyWays(
+    val currencyType: String = "",
+    val currencyCode: String = "",
+    val paymentChannels: List<ChannelWays> = emptyList(),
+)
+
+@Serializable
+internal data class ChannelWays(val type: String = "", val transferTypes: List<String>? = null)
+
 /** A carrier written as an object, by whichever of these names its code has. */
 @Serializable
 internal data class CarrierReply(val code: String? = null, val carrierCode: String? = null, val id: String? = null)

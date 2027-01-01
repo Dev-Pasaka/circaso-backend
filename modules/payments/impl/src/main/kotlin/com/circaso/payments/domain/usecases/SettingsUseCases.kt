@@ -65,6 +65,9 @@ class UpdateSettings(
         if (ordersAllowed != null && ordersAllowed !in 0..MOST_ORDERS) {
             return Resource.error(PaymentsError.SettingsInvalid("ordersAllowed", "must be 0 to $MOST_ORDERS"))
         }
+        if (onRamp.ordersAllowed != null && onRamp.ordersAllowed !in 0..MOST_ORDERS) {
+            return Resource.error(PaymentsError.SettingsInvalid("onRampOrdersAllowed", "must be 0 to $MOST_ORDERS"))
+        }
         val wanted = settings.copy(offRampPartners = names.distinct())
         // Everything the answer needs is read before the write: a failure after it would report a saved change as lost.
         val offered = partners.offeredOn(settings.network)

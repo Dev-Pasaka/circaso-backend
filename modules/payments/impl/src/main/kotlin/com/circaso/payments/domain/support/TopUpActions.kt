@@ -1,0 +1,100 @@
+package com.circaso.payments.domain.support
+
+import com.circaso.payments.domain.models.CallKind
+import com.circaso.payments.domain.models.CallOutcome
+import com.circaso.payments.domain.models.PartnerCall
+import com.circaso.payments.domain.models.PromptSeen
+import com.circaso.payments.domain.models.TopUp
+import com.circaso.payments.domain.models.TopUpCharge
+import com.circaso.payments.domain.models.TopUpReason
+import com.circaso.payments.domain.models.TopUpState
+import java.time.Duration
+import java.time.Instant
+
+/**
+ * What the person may do about a top-up now. Another prompt is another request for the same money, so one is offered
+ * only when the partner's own word and our record of what was sent both allow it, and never the last one: a request
+ * past the partner's cap ends the order.
+ */
+class TopUpActions private constructor(
+    val sendPrompt: Boolean,
+    val sendAgain: Boolean,
+    val sendAgainAt: Instant?,
+    val confirm: Boolean,
+    val confirmAt: Instant?,
+    val cancel: Boolean,
+    val mpesaCode: Boolean,
+    /** Which prompt the next one would be. */
+    val attempt: Int,
+) {
+    companion object {
+        private val TIMEOUT: Duration = Duration.ofSeconds(60)
+        private val SHORTEST: Duration = Duration.ofSeconds(15)
+        private val LONGEST: Duration = Duration.ofSeconds(120)
+
+        fun of(
+            order: TopUp,
+            calls: List<PartnerCall>,
+            now: Instant,
+        ): TopUpActions {
+            // One that provably never left may go again, so it stands in nobody's way.
+            val sent = calls.filter { it.outcome != CallOutcome.NOT_SENT }
+            val prompts = sent.filter { it.key.kind == CallKind.PROMPT_TOP_UP }
+            val isWaiting = order.state == TopUpState.AWAITING_PAYMENT && order.saidPaidAt == null
+            val isCancelled = sent.any { it.key.kind == CallKind.CANCEL_TOP_UP }
+            val isConfirmed = sent.any { it.key.kind == CallKind.CONFIRM_TOP_UP }
+            val seen = order.prompt
+            val attempt = (seen?.attempts ?: 0) + 1
+            val hasGone = order.promptedAt != null || seen?.wentOut(now) == true
+            val isFree =
+                isWaiting && !isCancelled && now.isBefore(order.expiresAt) && seen != null &&
+                    prompts.all { it.outcome.isSettled && it.key.attempt < attempt }
+            val isFirst = isFree && !hasGone && prompts.isEmpty() && mayBeFirst(seen)
+            val againAt = seen?.nextAt?.takeIf { isFree && hasGone && hasOneToSpare(seen) }
+            val confirmAt = confirmAt(order, prompts).takeIf { isWaiting && !isConfirmed }
+            return TopUpActions(
+                sendPrompt = isFirst && seen.isOpen,
+                sendAgain = againAt != null && !now.isBefore(againAt) && seen.isOpen,
+                sendAgainAt = againAt,
+                confirm = confirmAt != null && !now.isBefore(confirmAt),
+                confirmAt = confirmAt,
+                cancel = isWaiting && !isCancelled,
+                mpesaCode = takesCode(order),
+                attempt = attempt,
+            )
+        }
+
+        private fun mayBeFirst(seen: PromptSeen?): Boolean = seen?.most == null || seen.most - (seen.attempts ?: 0) > 1
+
+        /** Without the partner's own count there is no telling whether the next would be the last. */
+        private fun hasOneToSpare(seen: PromptSeen): Boolean =
+            seen.attempts != null && seen.most != null && seen.most - seen.attempts > 1
+
+        /** When the last prompt that went out, or may have, has run its time; null when none can have. */
+        private fun confirmAt(order: TopUp, prompts: List<PartnerCall>): Instant? {
+            val last = prompts.maxOfOrNull { it.claimedAt }
+            val since = listOfNotNull(order.promptedAt, last).maxOrNull() ?: return null
+            return since.plus((order.prompt?.timeout ?: TIMEOUT).coerceIn(SHORTEST, LONGEST))
+        }
+
+        /** A code helps support find a payment the partner hasn't settled. */
+        fun takesCode(order: TopUp): Boolean =
+            when (order.state) {
+                TopUpState.CREATING, TopUpState.AWAITING_PAYMENT, TopUpState.COMPLETED, TopUpState.REFUNDED -> false
+                else -> chargeOf(order) != TopUpCharge.NONE
+            }
+
+        /** Never "nothing was charged" unless the partner never had an order that could charge. */
+        fun chargeOf(order: TopUp): TopUpCharge =
+            when {
+                order.state == TopUpState.REFUNDED -> TopUpCharge.RETURNED
+                order.moneySeenAt != null -> TopUpCharge.CHARGED
+                isNeverMade(order) -> TopUpCharge.NONE
+                else -> TopUpCharge.UNKNOWN
+            }
+
+        private fun isNeverMade(order: TopUp): Boolean =
+            order.state == TopUpState.FAILED && order.failureReason == TopUpReason.NOT_STARTED &&
+                order.partnerOrderId == null
+    }
+}
