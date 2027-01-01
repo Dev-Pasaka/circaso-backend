@@ -13,15 +13,15 @@ import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpPartner
 import com.circaso.shared.Network
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
-import kotlinx.serialization.KSerializer
 import org.slf4j.LoggerFactory
 
 /**
  * Fonbnk (docs.fonbnk.com, server to server) as a [PaymentPartner]: a person's USDC on Base paid out to M-Pesa in
- * Kenya, and nothing else it can do. It has no test network we use, so it is there on [Network.MAINNET] only, and only
+ * Kenya, the same way back ([FonbnkTopUps]), and nothing else it can do. It has no test network we use, so it is there on [Network.MAINNET] only, and only
  * when [client] exists, which it does when this server has both keys.
  *
  * Log lines name the operation, a status and Fonbnk's error code. Never a URL, a body or an exception's message, and
@@ -32,11 +32,13 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
 
     override fun isAvailable(network: Network): Boolean = on(network) != null
 
+    override val topUps: TopUpPartner = FonbnkTopUps(::on)
+
     // ---- Reads -----------------------------------------------------------------------------------------------------
 
     override suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>> {
-        val fonbnk = on(network) ?: return notConfigured()
-        return fonbnk.read("currencies", "/api/v2/currencies").toResource("currencies") { text ->
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
+        return FonbnkAnswers.resource(fonbnk.read("currencies", "/api/v2/currencies"), "currencies") { text ->
             when (val check = routeOf(text)) {
                 null -> {
                     null
@@ -55,14 +57,14 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     }
 
     override suspend fun limits(network: Network, route: PayoutRoute): Resource<PartnerLimits> {
-        val fonbnk = on(network) ?: return notConfigured()
-        if (!Rail.serves(route)) return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
+        if (!Rail.serves(route)) return FonbnkAnswers.refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         val answer = fonbnk.read("order_limits", "/api/v2/order-limits", Rail.limitsQuery)
-        return answer.toResource("order_limits") { text ->
+        return FonbnkAnswers.resource(answer, "order_limits") { text ->
             val reply = readOrNull(LimitsReply.serializer(), text)
             when {
                 reply == null -> null
-                !reply.supported -> unsupported(reply.unsupportedReason?.errorCode)
+                !reply.supported -> FonbnkAnswers.unsupported(reply.unsupportedReason?.errorCode)
                 else -> limitsOf(reply)?.let(::offered)
             }
         }
@@ -72,16 +74,16 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     private fun offered(limits: PartnerLimits): Resource<PartnerLimits> {
         if (!isCrossed(limits)) return Resource.success(limits)
         log.warn("fonbnk route closed: limits=crossed")
-        return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
+        return FonbnkAnswers.refused(PartnerRefusal.ROUTE_UNAVAILABLE)
     }
 
     override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> {
-        val fonbnk = on(network) ?: return notConfigured()
-        if (!Rail.serves(ask.route)) return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
+        if (!Rail.serves(ask.route)) return FonbnkAnswers.refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         val legs =
             Rail.legs(ask) ?: return Resource.error(IntegrationError.Rejected("The partner can't price this amount."))
         val answer = fonbnk.price("quote", "/api/v2/quote", encode(QuoteBody.serializer(), legs))
-        return answer.toResource("quote") { text ->
+        return FonbnkAnswers.resource(answer, "quote") { text ->
             readOrNull(QuoteReply.serializer(), text)?.let {
                 priced(it, feesOf(text), ask.route.tokenAddress)
             }
@@ -103,7 +105,7 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val transferType = reply.deposit?.transferType
         if (unknownField != null || (transferType != null && transferType != MANUAL_TRANSFER)) {
             log.warn("fonbnk route closed: field={} transferType={}", fieldWord(unknownField), statusWord(transferType))
-            return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
+            return FonbnkAnswers.refused(PartnerRefusal.ROUTE_UNAVAILABLE)
         }
         if (!fees.isComplete) {
             log.warn("fonbnk quote not used: it has a fee that can't be read")
@@ -113,18 +115,18 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
     }
 
     override suspend fun order(network: Network, partnerOrderId: String): Resource<PartnerOrder> {
-        val fonbnk = on(network) ?: return notConfigured()
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
         val answer = fonbnk.read("order", ORDER_PATH, listOf("orderId" to partnerOrderId))
-        return answer.toResource("order") { text ->
+        return FonbnkAnswers.resource(answer, "order") { text ->
             orderNamed(partnerOrderId, text)?.let { Resource.success(it) }
         }
     }
 
     override suspend fun orderByReference(network: Network, reference: String): Resource<PartnerOrder?> {
-        val fonbnk = on(network) ?: return notConfigured()
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
         val answer = fonbnk.read("order_by_reference", ORDER_PATH, listOf("orderParams" to reference))
         val found =
-            answer.toResource("order_by_reference") { text ->
+            FonbnkAnswers.resource(answer, "order_by_reference") { text ->
                 orderIn(text)?.takeIf { it.reference == reference }?.let { Resource.success(it) }
             }
         val refusal = ((found as? Resource.Error)?.error as? IntegrationError.PartnerRefused)?.reason
@@ -157,7 +159,7 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
                 orderParams = order.reference,
             )
         val answer = fonbnk.order("create_order", ORDER_PATH, encode(CreateOrderBody.serializer(), body))
-        return answer.toReply("create_order") { text ->
+        return FonbnkAnswers.reply(answer, "create_order") { text ->
             createdOrderIn(text, order.ask.route.tokenAddress)
                 ?.takeIf { it.reference == null || it.reference == order.reference }
         }
@@ -180,88 +182,17 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val body = ConfirmOrderBody(partnerOrderId, ConfirmFields(txHash))
         val answer =
             fonbnk.order("confirm_order", "$ORDER_PATH/confirm", encode(ConfirmOrderBody.serializer(), body))
-        return answer.toReply("confirm_order") { text -> orderNamed(partnerOrderId, text) }
+        return FonbnkAnswers.reply(answer, "confirm_order") { text -> orderNamed(partnerOrderId, text) }
     }
 
     override suspend fun cancel(network: Network, partnerOrderId: String): PartnerReply<PartnerOrder> {
         val fonbnk = on(network) ?: return PartnerReply.NotSent
         val body = encode(CancelOrderBody.serializer(), CancelOrderBody(partnerOrderId))
         val answer = fonbnk.order("cancel_order", "$ORDER_PATH/cancel", body)
-        return answer.toReply("cancel_order") { text -> orderNamed(partnerOrderId, text) }
+        return FonbnkAnswers.reply(answer, "cancel_order") { text -> orderNamed(partnerOrderId, text) }
     }
 
     // ---- Answers ---------------------------------------------------------------------------------------------------
-
-    /** What a read comes to. [read] answers null for a body it can't make sense of. */
-    private fun <T> FonbnkAnswer.toResource(operation: String, read: (String) -> Resource<T>?): Resource<T> =
-        when (this) {
-            is FonbnkAnswer.NotSent -> {
-                unavailable(isTransient = !isCircuitOpen)
-            }
-
-            FonbnkAnswer.Lost -> {
-                unavailable(isTransient = true)
-            }
-
-            is FonbnkAnswer.Replied -> {
-                when {
-                    status in SUCCESS -> read(body) ?: unreadable(operation, status)
-                    isRefusal(status) -> refused(refusal(operation, this))
-                    else -> unavailable(operation, this)
-                }
-            }
-        }
-
-    /**
-     * What a call that must not be repeated comes to. Only a clear no is a refusal: after a `408`, a `429`, a `5xx` or
-     * an answer we can't read, Fonbnk may have done it.
-     */
-    private fun <T> FonbnkAnswer.toReply(operation: String, read: (String) -> T?): PartnerReply<T> =
-        when (this) {
-            is FonbnkAnswer.NotSent -> {
-                PartnerReply.NotSent
-            }
-
-            FonbnkAnswer.Lost -> {
-                PartnerReply.Unknown
-            }
-
-            is FonbnkAnswer.Replied -> {
-                when {
-                    status in SUCCESS -> {
-                        read(body)?.let { PartnerReply.Accepted(it) }
-                            ?: PartnerReply.Unknown.also { unreadable<T>(operation, status) }
-                    }
-
-                    isRefusal(status) -> {
-                        PartnerReply.Refused(refusal(operation, this))
-                    }
-
-                    else -> {
-                        PartnerReply.Unknown.also { unavailable<T>(operation, this) }
-                    }
-                }
-            }
-        }
-
-    private fun isRefusal(status: Int): Boolean =
-        status in CLIENT_ERRORS && status != REQUEST_TIMEOUT && status != TOO_MANY
-
-    private fun refusal(operation: String, answer: FonbnkAnswer.Replied): PartnerRefusal {
-        val errorCode = readOrNull(ErrorReply.serializer(), answer.body)?.errorCode
-        log.warn("fonbnk refused: operation={} status={} code={}", operation, answer.status, codeWord(errorCode))
-        return when (answer.status) {
-            UNAUTHORIZED -> PartnerRefusal.CREDENTIALS
-            FORBIDDEN -> PartnerRefusal.ACCESS_DENIED
-            else -> refusalOf(errorCode)
-        }
-    }
-
-    private fun <T> unsupported(errorCode: String?): Resource<T> {
-        log.warn("fonbnk route closed: code={}", codeWord(errorCode))
-        val reason = refusalOf(errorCode)
-        return refused(if (reason == PartnerRefusal.OTHER) PartnerRefusal.ROUTE_UNAVAILABLE else reason)
-    }
 
     private fun orderNamed(partnerOrderId: String, text: String): PartnerOrder? =
         orderIn(text)?.takeIf { it.partnerOrderId == partnerOrderId }
@@ -310,62 +241,10 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         return order
     }
 
-    private fun <T> unreadable(operation: String, status: Int): Resource<T> {
-        log.warn("fonbnk answer not readable: operation={} status={}", operation, status)
-        return unavailable(isTransient = false)
-    }
-
-    private fun <T> unavailable(operation: String, answer: FonbnkAnswer.Replied): Resource<T> {
-        log.warn("fonbnk unavailable: operation={} status={}", operation, answer.status)
-        return Resource.error(
-            IntegrationError.Unavailable(VENDOR, retryAfterSeconds = answer.retryAfterSeconds),
-        )
-    }
-
-    private fun <T> unavailable(isTransient: Boolean): Resource<T> =
-        Resource.error(IntegrationError.Unavailable(VENDOR, isTransient))
-
-    private fun <T> refused(reason: PartnerRefusal): Resource<T> =
-        Resource.error(IntegrationError.PartnerRefused(reason))
-
-    private fun <T> notConfigured(): Resource<T> = Resource.error(IntegrationError.NotConfigured(VENDOR))
-
     private fun on(network: Network): FonbnkClient? = client.takeIf { network == Network.MAINNET }
-
-    private fun <T> encode(serializer: KSerializer<T>, body: T): String = fonbnkJson.encodeToString(serializer, body)
 
     companion object {
         /** Its name in staff's settings and in its webhook address. */
         const val NAME = "fonbnk"
-        private const val VENDOR = "Fonbnk"
-        private const val ORDER_PATH = "/api/v2/order"
-        private val SUCCESS = 200..299
-        private val CLIENT_ERRORS = 400..499
-        private const val UNAUTHORIZED = 401
-        private const val FORBIDDEN = 403
-        private const val REQUEST_TIMEOUT = 408
-        private const val TOO_MANY = 429
     }
 }
-
-// Fonbnk's own words, safe to log. Each kind has the narrowest pattern that fits it, so that an address, a phone or a
-// hash in its place is not repeated.
-
-/** An error code (`ROUTE_NOT_AVAILABLE`). */
-internal fun codeWord(text: String?): String = loggable(text, Regex("[A-Z_]{1,64}"))
-
-/** A status or a transfer type (`payout_pending`). */
-internal fun statusWord(text: String?): String = loggable(text, Regex("[a-z_]{1,64}"))
-
-/** The name of a form field (`bankCode`). */
-internal fun fieldWord(text: String?): String = loggable(text, Regex("[A-Za-z]{1,40}"))
-
-/** An order's id: 24 hex digits, which neither a phone number nor an address is. */
-internal fun idWord(text: String?): String = loggable(text, Regex("[0-9a-f]{24}"))
-
-private fun loggable(text: String?, pattern: Regex): String =
-    when {
-        text == null -> "none"
-        text.matches(pattern) -> text
-        else -> "unprintable"
-    }

@@ -113,6 +113,8 @@ internal fun instantOrNull(text: String?): Instant? =
 internal fun <T> readOrNull(serializer: KSerializer<T>, text: String): T? =
     runCatching { fonbnkJson.decodeFromString(serializer, text) }.getOrNull()
 
+internal fun <T> encode(serializer: KSerializer<T>, body: T): String = fonbnkJson.encodeToString(serializer, body)
+
 // ---- Statuses and refusals -----------------------------------------------------------------------------------------
 
 internal fun statusOf(word: String): PartnerOrderStatus =
@@ -189,12 +191,12 @@ internal fun routeOf(text: String): RouteCheck? {
     return RouteCheck.Open(Rail.route(contract))
 }
 
-private fun isKenyan(currency: CurrencyReply): Boolean =
+internal fun isKenyan(currency: CurrencyReply): Boolean =
     currency.currencyType == Rail.FIAT && currency.currencyCode == Rail.SHILLINGS &&
         (currency.currencyDetails?.countryIsoCode ?: Rail.KENYA) == Rail.KENYA
 
 /** The codes of the operators shillings can go to: carriers written as plain codes, or as objects that hold one. */
-private fun carriersOf(text: String): Set<String> {
+internal fun carriersOf(text: String): Set<String> {
     val plain = carriersOf(text, String.serializer())
     if (plain != null) return plain.toSet()
     val objects = carriersOf(text, CarrierReply.serializer()).orEmpty()
@@ -240,7 +242,7 @@ internal fun isCrossed(limits: PartnerLimits): Boolean =
         limits.receiveMin.amountMinor > limits.receiveMax.amountMinor || limits.receiveMax.amountMinor == 0L
 
 /** What received amounts must be a multiple of: Fonbnk's step, or whole shillings where it takes no decimals. */
-private fun stepOf(leg: LegLimits): BigDecimal? {
+internal fun stepOf(leg: LegLimits): BigDecimal? {
     val step = leg.step?.takeIf { it.signum() != 0 }
     return if (leg.supportsDecimals) step else step ?: BigDecimal.ONE
 }
@@ -285,7 +287,7 @@ internal fun feesOf(text: String): FeeLines {
 }
 
 /** Null for a fee without a name or a figure, and for one below zero. */
-private fun amountOf(fee: ChargedFee): BigDecimal? =
+internal fun amountOf(fee: ChargedFee): BigDecimal? =
     fee.amount?.let(::exactDecimalOrNull)?.takeIf { it.signum() >= 0 && fee.id.isNotBlank() }
 
 internal fun quoteOf(reply: QuoteReply, fees: FeeLines): PartnerQuote? {
@@ -350,7 +352,7 @@ internal fun checkCurrencies(order: OrderReply, tokenAddress: String?): Currency
 private fun checkCurrencies(deposit: CurrencyCheck, payout: CurrencyCheck): CurrencyCheck =
     if (payout == CurrencyCheck.DIFFERS) payout else deposit
 
-private fun checkCoin(
+internal fun checkCoin(
     code: String?,
     details: CurrencyDetails?,
     tokenAddress: String?,
@@ -361,7 +363,7 @@ private fun checkCoin(
     return if (contract.equals(tokenAddress, ignoreCase = true)) CurrencyCheck.MATCHES else CurrencyCheck.DIFFERS
 }
 
-private fun checkCodes(
+internal fun checkCodes(
     ours: String,
     code: String?,
     details: CurrencyDetails?,
@@ -441,7 +443,7 @@ private fun TransferInstructions.detail(id: String): String? =
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
 
-private fun hashOf(leg: OrderLeg?): String? =
+internal fun hashOf(leg: OrderLeg?): String? =
     leg
         ?.transaction
         ?.meta
@@ -467,6 +469,7 @@ internal fun receiptOf(text: String): String? {
 
 /** The deposit a person makes by sending USDC to an address: the only kind we can do. */
 internal const val MANUAL_TRANSFER = "manual"
-private const val MAX_STATUS = 64
-private val EVM_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
+internal const val ORDER_PATH = "/api/v2/order"
+internal const val MAX_STATUS = 64
+internal val EVM_ADDRESS = Regex("0x[0-9a-fA-F]{40}")
 private val MPESA_CODE = Regex("[A-Z0-9]{10}")

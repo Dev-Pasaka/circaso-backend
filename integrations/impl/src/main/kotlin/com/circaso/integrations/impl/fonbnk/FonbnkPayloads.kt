@@ -54,7 +54,11 @@ internal data class CreateOrderBody(
 
 /** The fields of both sides, in one flat object. [phoneNumber] is written `254712345678`. */
 @Serializable
-internal data class OrderFields(val phoneNumber: String, val blockchainWalletAddress: String? = null) {
+internal data class OrderFields(
+    val phoneNumber: String,
+    val blockchainWalletAddress: String? = null,
+    val carrierCode: String? = null,
+) {
     override fun toString(): String = "OrderFields(***)"
 }
 

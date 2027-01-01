@@ -16,6 +16,7 @@ import com.circaso.integrations.api.PayoutAmount
 import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutKind
 import com.circaso.integrations.api.PayoutRoute
+import com.circaso.integrations.api.TopUpPartner
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
@@ -43,6 +44,8 @@ import java.util.concurrent.ConcurrentHashMap
  * | `02` | the USDC is given back |
  * | `03` | the order runs out before the partner sees the USDC |
  * | else | paid after 15 seconds |
+ *
+ * [LocalTopUps] is the way in.
  *
  * [contractOf] is our own USDC contract on a chain, as custody has it, so that the local wallet's payment matches.
  */
@@ -74,7 +77,11 @@ class LocalPaymentPartner(
 
     private fun contract(): String? = contractOf(Network.TESTNET, CHAIN)
 
-    override suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>> {
+    override val topUps: TopUpPartner = LocalTopUps(clock, ::routesOn)
+
+    override suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>> = routesOn(network)
+
+    private fun routesOn(network: Network): Resource<List<PayoutRoute>> {
         val contract = contract()?.takeIf { network == Network.TESTNET } ?: return unavailable()
         val route =
             PayoutRoute(

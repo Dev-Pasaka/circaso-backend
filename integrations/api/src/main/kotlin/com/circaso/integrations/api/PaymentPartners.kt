@@ -26,6 +26,9 @@ interface PaymentPartner {
     /** Whether this server has its keys and it works on [network]. */
     fun isAvailable(network: Network): Boolean
 
+    /** Buying USDC from it; null when it only pays out. */
+    val topUps: TopUpPartner? get() = null
+
     // Reads: safe to repeat.
 
     suspend fun payoutRoutes(network: Network): Resource<List<PayoutRoute>>
