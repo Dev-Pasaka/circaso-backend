@@ -626,6 +626,27 @@ class KycTest {
         }
 
     @Test
+    fun `somebody who was verified renews for ever, a few tries a day`() =
+        runTest {
+            ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE, kycAttemptsPerDay = 3) }
+            finish { ramp.didit.approve(it, id) }
+            repeat(7) {
+                finish { session -> ramp.didit.set(session, KycStatus.DOCUMENT_EXPIRED) }
+                ramp.clock.advance(86_400)
+                finish { session -> ramp.didit.approve(session, id) }
+                ramp.clock.advance(86_400)
+            }
+            finish { ramp.didit.set(it, KycStatus.DOCUMENT_EXPIRED) }
+            assertTrue(row(environment = KycEnvironment.LIVE)!!.finishedChecks > 5)
+            assertTrue(status().verification.canStart)
+            repeat(3) { finish { ramp.didit.decline(it, KycDeclineReason.LIVENESS) } }
+            val today = status().verification
+            assertFalse(today.canStart, "the daily cap stays")
+            assertNotNull(today.retryAt)
+            assertEquals(VerificationReason.LIVENESS, today.reason)
+        }
+
+    @Test
     fun `a check the provider never decided, or one it is asked about again, isn't another one`() =
         runTest {
             ramp.requireKyc { it.copy(kycEnvironment = KycEnvironment.LIVE, kycAttemptsPerDay = 20) }

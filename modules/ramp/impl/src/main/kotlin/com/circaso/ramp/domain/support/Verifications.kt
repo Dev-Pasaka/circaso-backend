@@ -74,7 +74,7 @@ import java.time.Instant
  *
  * **Five checks, and then support** (2027-01-01). Every live check the provider decided counts once, approved or
  * declined; the account's [Verification.MAX_FINISHED_CHECKS]th is its last, until staff reset the verification. A
- * check nobody finished doesn't count.
+ * check nobody finished doesn't count, and an account somebody was verified on has no such end: only the daily cap.
  *
  * **The verified badge** (2026-11-24). Every move of a user's **live** row writes `ramp.UserVerificationChanged`
  * ([announcement]), which identity keeps as the account's verification and users shows as the badge. A move's event
@@ -220,6 +220,17 @@ class Verifications(
             return Refreshed(row, Asked.ANSWERED)
         }
         return Refreshed(apply(row, sessionId, decision, now), Asked.ANSWERED)
+    }
+
+    /**
+     * Applies [decision], just read for [row]'s live approval, when it takes that approval back: declined, in review,
+     * to be redone, or its document expired. Null, and nothing touched, for any other word: a finished session that
+     * reads as unfinished is the provider's mistake, and must not cost anybody their verification.
+     */
+    suspend fun takeBack(row: Verification, decision: KycDecision): Verification? {
+        val sessionId = row.sessionId ?: return null
+        if (decision.status !in TAKES_BACK || decision.subject != row.subject.reference) return null
+        return apply(row, sessionId, decision, clock.instant())
     }
 
     /** [refresh], when the row is unfinished and the provider wasn't asked in the last [notWithin]. */
@@ -744,5 +755,7 @@ class Verifications(
         /** How often the app's own status read may ask the provider about an unfinished check. */
         val STATUS_RECHECK: Duration = Duration.ofSeconds(5)
         private const val SECONDS_A_DAY = 86_400L
+        private val TAKES_BACK =
+            setOf(KycStatus.DECLINED, KycStatus.IN_REVIEW, KycStatus.RESUBMIT, KycStatus.DOCUMENT_EXPIRED)
     }
 }

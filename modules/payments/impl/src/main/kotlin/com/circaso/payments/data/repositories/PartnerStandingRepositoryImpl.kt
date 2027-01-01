@@ -55,13 +55,12 @@ class PartnerStandingRepositoryImpl(private val database: Database) : PartnerSta
                         it[createdAt] = now
                         it[updatedAt] = now
                     }.insertedCount > 0
-            if (isNew) return@tx PartnerStanding(key, null, consent.version, consent.agreedAt, now, null)
+            if (isNew) return@tx PartnerStanding(key, null, consent.version, consent.agreedAt, now, null, now)
             PartnerKycTable
                 .updateReturning(where = { isRow(key) and (PartnerKycTable.checkedAt lessEq notSince) }) {
                     it[checkedAt] = now
                     it[consentVersion] = consent.version
                     it[consentedAt] = consent.agreedAt
-                    it[updatedAt] = now
                 }.map { it.toStanding() }
                 .singleOrNull()
         }
@@ -114,5 +113,6 @@ class PartnerStandingRepositoryImpl(private val database: Database) : PartnerSta
             consentedAt = this[PartnerKycTable.consentedAt],
             checkedAt = this[PartnerKycTable.checkedAt],
             passedAt = this[PartnerKycTable.passedAt],
+            updatedAt = this[PartnerKycTable.updatedAt],
         )
 }

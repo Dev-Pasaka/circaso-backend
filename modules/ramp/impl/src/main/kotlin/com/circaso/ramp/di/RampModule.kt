@@ -189,9 +189,9 @@ import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
 import com.circaso.ramp.domain.support.PartnerKycStandings
-import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
 import com.circaso.ramp.domain.support.PricingBook
@@ -923,7 +923,7 @@ fun rampModule(config: Config): Module =
         // presentation
         single { PartnerSaleService(get(), get(), get(), get(), get()) }
         // Payments asks and tells these (E3): it never depends on the ramp.
-        partnerKyc()
+        partnerKyc(clock)
         single<CashOutPolicy> { CashOutPolicyImpl(get()) }
         single<CashOutOrderListener> { CashOutOrderListenerImpl(get()) }
         single {
@@ -1142,9 +1142,9 @@ private fun Scope.treasury(): TreasuryCustody? =
     getOrNull<TreasuryCustody>() ?: getOrNull<TreasuryCustody>(named(DEV_TREASURY))
 
 /** A payment partner's own identity check (2027-01-01): R11, and the two contracts payments looks up. */
-private fun Module.partnerKyc() {
+private fun Module.partnerKyc(clock: Clock) {
     single { PersonKeys(get(), get(), get(), get(), get()) }
-    single { PartnerKycStandings(get(), get(), get(), get(), get(), get()) }
+    single { PartnerKycStandings(get(), get(), get(), get(), get(), get(), clock) }
     single {
         val koin = this
         GetPartnerKyc { koin.getOrNull<PartnerKycScreen>() }

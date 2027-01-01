@@ -99,6 +99,7 @@ internal data class PersonReply(
     @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("id_verifications") val idVerifications: List<PersonDocument>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
+    @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
     /** As on [DecisionReply], filled in by [personIn]. */
     @Transient val ipAnalyses: List<FeatureResult>? = null,
 ) {

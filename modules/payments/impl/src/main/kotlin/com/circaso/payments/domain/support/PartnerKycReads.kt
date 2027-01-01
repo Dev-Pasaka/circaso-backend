@@ -55,7 +55,7 @@ class PartnerKycReads(
                 is Entry.Closed -> return closed(entry.reason)
                 Entry.CantSay -> return unavailable()
             }
-        if (!isForPage && isFresh(person)) return lastSaid(person)
+        if (!isForPage && isJustAsked(person)) return lastSaid(person)
         val given =
             when (val confirmation = gate.confirm(person, entry)) {
                 is Confirmation.Given -> confirmation
@@ -67,11 +67,20 @@ class PartnerKycReads(
         return claim?.let { asked(given, it) } ?: unavailable()
     }
 
-    private suspend fun isFresh(person: TopUpPerson): Boolean =
+    private suspend fun isJustAsked(person: TopUpPerson): Boolean =
         rows.find(keyOf(person))?.checkedAt?.isAfter(clock.instant().minus(RECHECK)) == true
 
-    private suspend fun lastSaid(person: TopUpPerson): Resource<Read> =
-        rows.find(keyOf(person))?.state?.let { Resource.success(Read(it)) } ?: unavailable()
+    /**
+     * What the partner answered a moment ago. One that is being asked right now gets a moment to answer; one that
+     * didn't has said nothing, and where the person stood before is never shown as where they stand.
+     */
+    private suspend fun lastSaid(person: TopUpPerson): Resource<Read> {
+        val said = answered(person) ?: delay(PAGE_GAP.toMillis()).let { answered(person) }
+        return said?.let { Resource.success(Read(it)) } ?: unavailable()
+    }
+
+    private suspend fun answered(person: TopUpPerson): PartnerKycState? =
+        rows.find(keyOf(person))?.takeIf { it.isAnswered }?.state
 
     private suspend fun claim(
         person: TopUpPerson,

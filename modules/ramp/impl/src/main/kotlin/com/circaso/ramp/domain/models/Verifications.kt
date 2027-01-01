@@ -305,9 +305,12 @@ data class Verification(
             else -> true
         }
 
-    /** Whether the account has had every live check it gets; only a staff reset gives it more. */
+    /**
+     * Whether the account has had every live check it gets; only a staff reset gives it more. Never one somebody was
+     * verified on: its checks are an owner's renewals, and the person guard stops anybody else.
+     */
     val hasUsedItsChecks: Boolean
-        get() = environment == KycEnvironment.LIVE && finishedChecks >= MAX_FINISHED_CHECKS
+        get() = environment == KycEnvironment.LIVE && !wasVerified && finishedChecks >= MAX_FINISHED_CHECKS
 
     /** How many sessions were started on [day]. */
     fun attemptsOn(day: LocalDate): Int = if (attemptDay == day) attemptsOnDay else 0

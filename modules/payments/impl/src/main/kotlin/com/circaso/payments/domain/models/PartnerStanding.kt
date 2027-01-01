@@ -19,4 +19,12 @@ data class PartnerStanding(
     /** When the partner was last asked. Whoever set it is the one who may write the answer. */
     val checkedAt: Instant,
     val passedAt: Instant?,
-)
+    /** When the partner last answered, or the row was made. */
+    val updatedAt: Instant,
+) {
+    /** False while the partner is being asked, and after it failed to answer: [state] is then from before. */
+    val isAnswered: Boolean get() = state != null && !updatedAt.isBefore(checkedAt)
+
+    /** How old [state] is; without one, when the partner was asked. */
+    val readAt: Instant get() = if (state == null) checkedAt else updatedAt
+}

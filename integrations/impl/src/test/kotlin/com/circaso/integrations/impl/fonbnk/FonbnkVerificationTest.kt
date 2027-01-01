@@ -62,15 +62,35 @@ class FonbnkVerificationTest {
 
     @Test
     fun `a link that isn't there is explained by what is missing, and only when there should be one`() {
-        fun why(body: String) =
-            FonbnkVerification.missingLink(fonbnkJson.decodeFromString(KycReply.serializer(), body))
+        fun why(body: String) = FonbnkVerification.missingLink(fonbnkJson.decodeFromString(KycReply.serializer(), body))
         val unsigned = """{"requiredKycType":null,"reachedKycLimit":false,$rules,"message":"made up"}"""
         assertTrue("URL signature secret" in why(unsigned).orEmpty())
         assertNull(why(reply()))
         assertTrue("link isn't" in why(reply(url = "https://elsewhere.test/kyc")).orEmpty())
         assertNull(why(unsigned.replace("\"reachedKycLimit\":false", "\"reachedKycLimit\":true")))
-        assertNull(why("""{"reachedKycLimit":false,"message":"off"}"""))
+        assertNull(why("""{"reachedKycLimit":false,"message":"unclear"}"""))
     }
+
+    @Test
+    fun `off has to be said in full, and a reply without the answer is no answer`() =
+        runTest {
+            val off = """{"message":"KYC is off","kycDocuments":[],"kycSettings":[],"reachedKycLimit":false}"""
+            assertFalse(read(off).isOn)
+            assertFalse(read(off.replace("{\"message\"", "{\"requiredKycType\":null,\"message\"")).isOn)
+            val unclear =
+                listOf(
+                    """{"message":"Something went wrong"}""",
+                    """{"message":"KYC is off","reachedKycLimit":false}""",
+                    """{"message":"KYC is off","kycDocuments":[],"reachedKycLimit":false}""",
+                    """{"message":"KYC is off","kycDocuments":[],"kycSettings":[]}""",
+                    """{"message":"KYC is off","kycDocuments":[],"kycSettings":[],"reachedKycLimit":true}""",
+                    """{"kycDocuments":[],"kycSettings":[],"reachedKycLimit":false}""",
+                    """{"reachedKycLimit":false,"passedKycType":"advanced",$rules}""",
+                )
+            for (body in unclear) assertIs<IntegrationError.Unavailable>(answer(body).failure(), body)
+            val nothingNeeded = read("""{"requiredKycType":null,"reachedKycLimit":false,$rules}""")
+            assertTrue(nothingNeeded.isOn && nothingNeeded.required == null)
+        }
 
     @Test
     fun `each level, the limit and a running check are read, and what an old record says is not relied on`() =
@@ -94,11 +114,10 @@ class FonbnkVerificationTest {
         }
 
     @Test
-    fun `the check is off only when nothing but the message comes back`() =
+    fun `a link that could not be signed is not a check that is off`() =
         runTest {
             val empty = """"requiredKycType":null,"reachedKycLimit":false,"kycDocuments":[],"kycSettings":[]"""
             assertFalse(read("{$empty,\"message\":\"m\"}").isOn)
-            assertFalse(read("""{"message":"off"}""").isOn)
             val unsigned = read("""{"requiredKycType":null,"reachedKycLimit":false,$rules,"message":"no secret"}""")
             assertTrue(unsigned.isOn, "the link couldn't be signed; the check is on")
             assertNull(unsigned.pageUrl)

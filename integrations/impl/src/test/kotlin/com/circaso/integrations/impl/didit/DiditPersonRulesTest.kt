@@ -260,6 +260,21 @@ class DiditPersonRulesTest {
     }
 
     @Test
+    fun `an approval with a possible screening hit is for staff, and one that passed isn't`() {
+        fun screened(status: String, risk: String? = null): KycSharing {
+            val warnings = risk?.let { listOf(Warning(risk = it, logType = "information")) }
+            val screening = FeatureResult(status, warnings)
+            return DiditPersonRules.sharingOf(
+                DecisionReply(status = "Approved", vendorData = "user:1", amlScreenings = listOf(screening)),
+            )
+        }
+        assertEquals(KycSharing.CLEAR, screened("Approved"))
+        assertEquals(KycSharing.SUSPECT, screened("Approved", "POSSIBLE_MATCH_FOUND"))
+        assertEquals(KycSharing.SUSPECT, screened("In Review"))
+        assertEquals(KycSharing.SUSPECT, screened("Declined"))
+    }
+
+    @Test
     fun `the everyday read says the same about sharing, without a name or a date`() {
         fun sharing(risk: String?, vararg matches: PersonMatch): KycSharing {
             val selfie = PersonLiveness(listOfNotNull(risk?.let { Warning(it) }), matches.toList())

@@ -192,8 +192,13 @@ internal object DiditPersonRules {
         val subject: String?,
         val checks: List<Pair<List<Warning>?, List<PersonMatch>?>>,
         others: List<FeatureResult>,
+        screenings: List<FeatureResult>,
     ) {
-        val warnings: List<Warning> = (checks.map { it.first } + others.map { it.warnings }).flatMap { it.orEmpty() }
+        /** A screening that didn't simply pass, whatever it warns of: an approved session can carry a possible hit. */
+        val isScreeningOpen: Boolean = screenings.any { it.status != APPROVED }
+
+        val warnings: List<Warning> =
+            (checks.map { it.first } + (others + screenings).map { it.warnings }).flatMap { it.orEmpty() }
     }
 
     private fun seenIn(reply: PersonReply) =
@@ -202,6 +207,7 @@ internal object DiditPersonRules {
             reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
                 reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
             reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+            reply.amlScreenings.orEmpty(),
         )
 
     /** The same judgement as [personOf] makes first, from the everyday read, which decodes no name and no date. */
@@ -212,12 +218,14 @@ internal object DiditPersonRules {
                 reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
                     reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
                 reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+                reply.amlScreenings.orEmpty(),
             ),
         )
 
     private fun sharing(seen: Seen): KycSharing =
         when {
             isKnownElsewhere(seen) -> KycSharing.KNOWN_ELSEWHERE
+            seen.isScreeningOpen -> KycSharing.SUSPECT
             seen.warnings.any { DiditWarnings.riskOf(it.risk) in SUSPECT } -> KycSharing.SUSPECT
             else -> KycSharing.CLEAR
         }

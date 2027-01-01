@@ -273,7 +273,8 @@ internal data class ReceiptMeta(val paymentChannelAdditionalInfo: String? = null
 @Serializable
 internal data class KycReply(
     val passedKycType: String? = null,
-    val requiredKycType: String? = null,
+    /** An explicit null is "nothing needed"; a reply without the field says nothing at all, so it reads as [ABSENT]. */
+    val requiredKycType: String? = ABSENT,
     val reachedKycLimit: Boolean? = null,
     val currentKycStatus: String? = null,
     val kycDocuments: List<KycEntry>? = null,
@@ -282,6 +283,11 @@ internal data class KycReply(
     val message: String? = null,
 ) {
     override fun toString(): String = "KycReply(***)"
+
+    companion object {
+        /** No level: what a field that isn't there is read as. */
+        const val ABSENT = ""
+    }
 }
 
 @Serializable

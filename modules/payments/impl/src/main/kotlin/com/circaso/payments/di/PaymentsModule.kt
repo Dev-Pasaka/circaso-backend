@@ -335,6 +335,7 @@ private fun Module.partnerKyc(clock: Clock) {
             accounts = get(),
             emails = get(),
             alerts = get(),
+            clock = clock,
             policy = { koin.getOrNull<PartnerKycPolicy>() },
         )
     }

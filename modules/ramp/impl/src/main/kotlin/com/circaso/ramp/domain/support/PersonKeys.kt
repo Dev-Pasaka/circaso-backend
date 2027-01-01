@@ -58,7 +58,9 @@ class PersonKeys(
                 now.identityKey == row.identityKey
         if (now == null || !isSameApproval) return CHANGED
         if (now.personKey != null) return if (now.personKey == personKey) Filled.Keyed else CHANGED
-        row.subject.userId?.let { blocks.ofUser(it) }?.let { return barred(it) }
+        row.subject.userId
+            ?.let { blocks.ofUser(it) }
+            ?.let { return barred(it) }
         blocks.ofIdentity(listOfNotNull(row.identityKey, personKey))?.let { return barred(it) }
         if (blocks.hasUnknownPersons()) return Filled.Clash("a_block_names_no_person")
         return when (rows.claimPerson(now, personKey)) {

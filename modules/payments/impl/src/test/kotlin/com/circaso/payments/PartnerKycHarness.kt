@@ -65,6 +65,7 @@ class PartnerKycHarness {
             accounts,
             emails,
             alerts,
+            clock,
             policy = { boundPolicy },
         )
     private val reads =
@@ -121,5 +122,9 @@ class MemoryKycPolicy : PartnerKycPolicy {
 
     override suspend fun known(userId: UserId, network: Network): PartnerKycStanding = known
 
-    override suspend fun confirmed(userId: UserId, network: Network): PartnerKycStanding = confirmed
+    /** What happens while the identity provider is being asked. */
+    var meanwhile: suspend () -> Unit = {}
+
+    override suspend fun confirmed(userId: UserId, network: Network): PartnerKycStanding =
+        confirmed.also { meanwhile() }
 }

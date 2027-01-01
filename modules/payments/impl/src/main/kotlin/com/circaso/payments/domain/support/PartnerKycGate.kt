@@ -18,9 +18,12 @@ import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.ports.PaymentAlerts
 import com.circaso.payments.domain.repositories.ConsentRepository
 import com.circaso.shared.Network
+import com.circaso.shared.OnceIn
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
+import java.time.Clock
+import java.time.Duration
 
 /** Somebody who would top up through a partner. */
 class TopUpPerson(
@@ -68,8 +71,11 @@ class PartnerKycGate(
     private val accounts: AccountDirectory,
     private val emails: SignInEmails,
     private val alerts: PaymentAlerts,
+    clock: Clock,
     private val policy: () -> PartnerKycPolicy?,
 ) {
+    private val tells = OnceIn(Duration.ofHours(1), clock)
+
     /**
      * [userId] with [partner], or with the first one offered when it is null; null when topping up isn't open to them
      * there. Words nobody has approved are for the preview list only, so with them `ON` opens it to nobody.
@@ -110,13 +116,25 @@ class PartnerKycGate(
         return Entry.Open(email.value, consent)
     }
 
-    /** Asks our own identity provider about [person] again. The partner is told nothing yet. */
+    /**
+     * Asks our own identity provider about [person] again, and then once more what may have changed while it was
+     * answering: the account and staff's switch. The partner is told nothing yet.
+     */
     suspend fun confirm(person: TopUpPerson, entry: Entry.Open): Confirmation =
         when (val standing = policy()?.confirmed(person.userId, person.network)) {
-            PartnerKycStanding.CLEAR -> Confirmation.Given(person, entry.email)
+            PartnerKycStanding.CLEAR -> stillOpen(person, entry)
             null, PartnerKycStanding.CANT_SAY -> Confirmation.CantSay.also { tellStaff(person, IDENTITY_UNKNOWN) }
             else -> Confirmation.Refused(reasonOf(standing))
         }
+
+    private suspend fun stillOpen(person: TopUpPerson, entry: Entry.Open): Confirmation {
+        if (accounts.status(person.userId) != AccountStatus.ACTIVE) {
+            return Confirmation.Refused(PartnerKycReason.ACCOUNT_RESTRICTED)
+        }
+        personOf(person.userId, person.network, person.partner)
+            ?: return Confirmation.Refused(PartnerKycReason.CLOSED)
+        return Confirmation.Given(person, entry.email)
+    }
 
     /** What the partner says of a person just confirmed; null when it didn't say, which staff hear of. */
     suspend fun ask(given: Confirmation.Given, amounts: PartnerUsdAmounts? = null): PartnerVerification? {
@@ -141,8 +159,11 @@ class PartnerKycGate(
     /** The partner needs the person on its page and gave no link to it: its dashboard has no active link secret. */
     fun pageMissing(person: TopUpPerson) = tellStaff(person, "no_page")
 
-    private fun tellStaff(person: TopUpPerson, problem: String) =
+    /** Once an hour for one person and cause: a screen that is opened again and again is one line. */
+    private fun tellStaff(person: TopUpPerson, problem: String) {
+        if (!tells.isFirst("${person.userId} ${person.partner} ${person.network} $problem")) return
         alerts.verificationUnknown(person.partner, person.network, person.userId, problem)
+    }
 
     private fun closed(reason: PartnerKycReason): Entry = Entry.Closed(reason)
 

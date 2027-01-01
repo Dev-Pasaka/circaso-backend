@@ -98,7 +98,7 @@ class PaymentsAdminImpl(
         )
 
     private fun PartnerStanding.toOps() =
-        OpsPartnerKyc(key.partner, state?.name, consentedAt, consentVersion, checkedAt, passedAt)
+        OpsPartnerKyc(key.partner, state?.name, consentedAt, consentVersion, readAt, passedAt)
 
     private fun PartnerCheck.toOps() = OpsPartnerCheck(name, network, isAvailable, problem, routes.map { it.toOps() })
 

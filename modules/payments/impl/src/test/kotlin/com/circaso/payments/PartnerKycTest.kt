@@ -162,7 +162,14 @@ class PartnerKycTest {
             bench.boundPolicy = null
             assertEquals(PartnerKycDecision(PartnerKycAnswer.CANT_SAY), bench.check())
             assertNobodyNamed()
-            assertEquals(List(3) { "verification acme $NETWORK identity_unknown" }, bench.alerts.lines.toList())
+            assertEquals(
+                listOf("verification acme $NETWORK identity_unknown"),
+                bench.alerts.lines.toList(),
+                "once an hour",
+            )
+            bench.later(Duration.ofHours(1))
+            bench.check()
+            assertEquals(2, bench.alerts.lines.size)
 
             bench.alerts.lines.clear()
             bench.boundPolicy = bench.policy
@@ -180,6 +187,35 @@ class PartnerKycTest {
             bench.partner.verifying = { Resource.error(IntegrationError.Unavailable("acme")) }
             bench.later()
             assertEquals(PaymentsError.PartnerKycUnavailable, bench.view().failure())
+        }
+
+    @Test
+    fun `an account or a switch that closed while our provider was answering names nobody`() =
+        runBlocking {
+            agreed()
+            bench.partner.verified.clear()
+            bench.policy.meanwhile = { bench.accounts.status = AccountStatus.SUSPENDED }
+            assertEquals(PartnerKycReason.ACCOUNT_RESTRICTED, bench.check().reason)
+            bench.accounts.status = AccountStatus.ACTIVE
+            bench.policy.meanwhile = { bench.open(OnRampState.OFF) }
+            assertEquals(PartnerKycReason.CLOSED, bench.check().reason)
+            assertNobodyNamed()
+        }
+
+    @Test
+    fun `where somebody stood before isn't shown when the partner didn't answer`() =
+        runBlocking {
+            agreed()
+            val answeredAt = bench.rows.find(key)?.readAt
+            bench.partner.verifying = { Resource.error(IntegrationError.Unavailable("acme")) }
+            repeat(2) { assertEquals(PaymentsError.PartnerKycUnavailable, bench.view().failure()) }
+            val row = assertNotNull(bench.rows.find(key))
+            assertFalse(row.isAnswered)
+            assertEquals(answeredAt, row.readAt, "staff see how old it is")
+            says(verification(isInProgress = true))
+            bench.later()
+            assertEquals(PartnerKycState.PENDING, state())
+            assertTrue(assertNotNull(bench.rows.find(key)).isAnswered)
         }
 
     @Test

@@ -89,7 +89,11 @@ class PartnerKycTest {
 
     private suspend fun known(network: Network = Network.MAINNET) = ramp.partnerKycService.known(amina, network)
 
-    private suspend fun confirmed(network: Network = Network.MAINNET) = ramp.partnerKycService.confirmed(amina, network)
+    /** Asked a while later: a no is remembered for a moment. */
+    private suspend fun confirmed(network: Network = Network.MAINNET): PartnerKycStanding {
+        ramp.clock.advance(seconds = 60)
+        return ramp.partnerKycService.confirmed(amina, network)
+    }
 
     @Test
     fun `we stand behind somebody only while their provider does, and the look at the rows asks nobody`() =
@@ -117,7 +121,7 @@ class PartnerKycTest {
             assertEquals(PartnerKycStanding.CANT_SAY, said(null))
             assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, "user:${UserId.new()}"))
             assertEquals(PartnerKycStanding.CANT_SAY, said(KycSharing.CLEAR, null))
-            val told = listOf("seen_elsewhere", "suspect", "not_readable") + List(2) { "about_somebody_else" }
+            val told = listOf("seen_elsewhere", "suspect", "not_readable", "about_somebody_else")
             assertEquals(told, ramp.alerts.stuck.toList(), "staff hear of each")
 
             assertEquals(PartnerKycStanding.CLEAR, said(KycSharing.CLEAR))
@@ -195,7 +199,7 @@ class PartnerKycTest {
             ramp.didit.set(session, KycStatus.APPROVED, unnumbered, sharing = KycSharing.CLEAR)
             assertEquals(PartnerKycStanding.CANT_SAY, confirmed())
             assertNull(row().personKey)
-            assertEquals(listOf("other_document", "other_document", "no_id_number"), ramp.alerts.stuck.toList())
+            assertEquals(listOf("other_document", "no_id_number"), ramp.alerts.stuck.toList())
         }
 
     @Test
@@ -237,6 +241,55 @@ class PartnerKycTest {
             val view = ramp.getKyc(amina, Network.MAINNET).getOrNull()
             assertEquals(KycState.EXPIRED, view?.state)
             assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, known())
+        }
+
+    @Test
+    fun `only a word that takes an approval back changes it, and any other leaves the row alone`() =
+        runTest {
+            val session = verified()
+            val before = row()
+            for (status in listOf(KycStatus.PENDING, KycStatus.EXPIRED)) {
+                ramp.didit.set(session, status)
+                assertEquals(PartnerKycStanding.CANT_SAY, confirmed(), "$status")
+                assertEquals(before, row(), "$status")
+            }
+            assertEquals(listOf("status_unclear"), ramp.alerts.stuck.toList())
+
+            val takenBack =
+                mapOf(
+                    KycStatus.DECLINED to VerificationStatus.DECLINED,
+                    KycStatus.IN_REVIEW to VerificationStatus.IN_REVIEW,
+                    KycStatus.RESUBMIT to VerificationStatus.PENDING,
+                    KycStatus.DOCUMENT_EXPIRED to VerificationStatus.EXPIRED,
+                )
+            for ((status, becomes) in takenBack) {
+                ramp.verificationRows.rows[key] = before
+                ramp.didit.set(session, status)
+                assertEquals(PartnerKycStanding.IDENTITY_REQUIRED, confirmed(), "$status")
+                assertEquals(becomes, row().status, "$status")
+            }
+        }
+
+    @Test
+    fun `a no is remembered for a moment and told once an hour, and a yes never is`() =
+        runTest {
+            val session = verified()
+            ramp.didit.set(session, KycStatus.APPROVED, card, sharing = KycSharing.SUSPECT)
+
+            suspend fun now() = ramp.partnerKycService.confirmed(amina, Network.MAINNET)
+            repeat(3) { assertEquals(PartnerKycStanding.UNDER_REVIEW, now()) }
+            assertEquals(1, ramp.didit.decisionQueries.size)
+            confirmed()
+            assertEquals(2 to 1, ramp.didit.decisionQueries.size to ramp.alerts.stuck.size)
+            ramp.clock.advance(seconds = 3_600)
+            confirmed()
+            assertEquals(2, ramp.alerts.stuck.size)
+
+            ramp.didit.set(session, KycStatus.APPROVED, card)
+            assertEquals(PartnerKycStanding.CLEAR, confirmed())
+            ramp.didit.decisionQueries.clear()
+            repeat(2) { assertEquals(PartnerKycStanding.CLEAR, now()) }
+            assertEquals(2, ramp.didit.decisionQueries.size)
         }
 
     @Test

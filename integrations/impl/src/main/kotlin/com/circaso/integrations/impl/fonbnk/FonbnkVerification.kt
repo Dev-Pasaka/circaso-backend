@@ -43,7 +43,7 @@ internal object FonbnkVerification {
      * links itself: the secret it does that with is only in its dashboard, and no setting of ours.
      */
     fun missingLink(reply: KycReply): String? {
-        if (isOff(reply) || reply.reachedKycLimit != false) return null
+        if (read(reply)?.isOn != true || reply.reachedKycLimit == true) return null
         val link = reply.kycUrls?.advanced
         return when {
             link == null && reply.kycUrls == null -> NO_SECRET
@@ -53,15 +53,18 @@ internal object FonbnkVerification {
         }
     }
 
-    /** A message alone doesn't say so: there is one too when a link can't be signed, beside the country's rules. */
+    /**
+     * Off lets everybody through, so it has to be said in full: the lists are there and empty, and the limit isn't
+     * reached. A message alone doesn't say so: there is one too when a link can't be signed, and may be on an error.
+     */
     private fun isOff(reply: KycReply): Boolean =
         reply.message != null &&
-            reply.kycDocuments.isNullOrEmpty() &&
-            reply.kycSettings.isNullOrEmpty() &&
+            reply.kycDocuments?.isEmpty() == true &&
+            reply.kycSettings?.isEmpty() == true &&
+            reply.reachedKycLimit == false &&
             reply.passedKycType == null &&
-            reply.requiredKycType == null &&
-            reply.currentKycStatus == null &&
-            reply.reachedKycLimit != true
+            reply.requiredKycType.isNullOrEmpty() &&
+            reply.currentKycStatus == null
 
     private fun levelOf(word: String): PartnerCheckLevel? =
         when (word) {

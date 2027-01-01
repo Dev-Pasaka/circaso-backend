@@ -212,17 +212,17 @@ A partner checks a person's identity itself before it takes shillings from them.
 2. our own rows stand behind them (`PartnerKycPolicy.known`, bound by the ramp);
 3. they agreed to the wording in force for topping up. It is of its own: agreeing for cash-out doesn't count;
 4. their account is `ACTIVE` and has a confirmed sign-in email;
-5. our identity provider, asked now, still stands by its approval and doesn't know the person elsewhere (`PartnerKycPolicy.confirmed`).
+5. our identity provider, asked now, still stands by its approval and doesn't know the person elsewhere (`PartnerKycPolicy.confirmed`). Then the account and the switch are looked at once more, as they may have closed while it answered.
 
-**"Can't say" is always a no**, at every step, and an ERROR line tells staff (partner, network, user id, a code).
+**"Can't say" is always a no**, at every step, and an ERROR line tells staff (partner, network, user id, a code), once an hour for each person and cause.
 
 **The wording** (`TopUpWordings`) is versioned, and each says whether it is approved. **Fonbnk's isn't yet.** An unapproved wording is shown only in `PREVIEW`, to people on the preview list: with the switch `ON` nobody can start until it is approved. A changed text is a new version, and everybody agrees again.
 
 **The state** comes from the partner alone. `payments.partner_kyc` is what it last said, for the screen and for staff; **no order is ever decided on it**. `PartnerKyc.check` asks both companies every time, for the amounts of that order, and remembers no yes.
 
-- Nothing required, or its checks are off for our account: `NOT_NEEDED`. What is required was passed: `PASSED`. Under way there: `PENDING`. No tries left: `LIMIT`; waiting gives none back, only the partner can. Else `NEEDS_PAGE`.
+- Nothing required, or its checks are off for our account: `NOT_NEEDED`. Off must be said in full (empty lists and a limit that isn't reached), and a reply without `requiredKycType` is no answer. What is required was passed: `PASSED`. Under way there: `PENDING`. No tries left: `LIMIT`; waiting gives none back, only the partner can. Else `NEEDS_PAGE`.
 - The screen's state is about the person in general and counts only an advanced check as passed. An order's amounts can need less.
-- The screen asks the partner at most every five seconds. `checked_at` is the claim: one reader at a time asks, and only the holder writes the answer. Nothing polls in the background.
+- The screen asks the partner at most every five seconds. `checked_at` is the claim: one reader at a time asks, and only the holder writes the answer. `updated_at` is when the partner last answered: while it is older than the claim, where the person stood before isn't shown to them (`payments.partner_kyc_unavailable`). Nothing polls in the background.
 
 **The link** is asked for on every tap and passed straight to the person. It is never stored, logged or put in a frame, and the answer is `no-store`. It is also given while `PENDING`: a check that was opened and left is gone on with there. Fonbnk signs the link itself, with a URL signature secret that exists only in its dashboard (Integration page): no setting of ours. Without an active one it gives no link: `payments.partner_kyc_unavailable`, and an ERROR line names the secret.
 
