@@ -6,6 +6,8 @@ import com.circaso.payments.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.payments.data.repositories.SettingsRepositoryImpl
 import com.circaso.payments.di.paymentsDatabaseSpec
 import com.circaso.payments.domain.models.OffRampState
+import com.circaso.payments.domain.models.OnRampChange
+import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.shared.Network
@@ -48,6 +50,19 @@ class SettingsDataTest {
             assertEquals(after, settings.load()[Network.TESTNET])
             assertNull(settings.update(wanted, null, "other", now), "the version has moved on")
             assertNull(settings.update(wanted.copy(network = Network.MAINNET), null, "staff", now))
+        }
+
+    @Test
+    fun `topping up changes only as asked, and starts off`() =
+        runBlocking {
+            settings.seed(PaymentSettings.closed(Network.TESTNET, now))
+            val row = settings.load().getValue(Network.TESTNET)
+            assertEquals(OnRampState.OFF to emptyList(), row.onRampState to row.onRampPartners)
+            val change = OnRampChange(OnRampState.PREVIEW, listOf("b", "a"))
+            val opened = assertNotNull(settings.update(row, null, "staff", now, change))
+            assertEquals(OnRampState.PREVIEW to listOf("b", "a"), opened.onRampState to opened.onRampPartners)
+            val closed = PaymentSettings.closed(Network.TESTNET, now).copy(version = 1)
+            assertEquals(opened.copy(version = 2), settings.update(closed, null, "staff", now))
         }
 
     @Test

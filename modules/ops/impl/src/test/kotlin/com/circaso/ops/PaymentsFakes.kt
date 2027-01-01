@@ -64,6 +64,8 @@ class FakePaymentsAdmin : PaymentsAdmin {
                 offRampState = update.offRampState,
                 offRampPartners = update.offRampPartners,
                 ordersAllowed = update.ordersAllowed ?: before.ordersAllowed,
+                onRampState = update.onRampState ?: before.onRampState,
+                onRampPartners = update.onRampPartners ?: before.onRampPartners,
                 version = before.version + 1,
                 updatedBy = by.toString(),
             )

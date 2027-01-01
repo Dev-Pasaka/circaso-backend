@@ -1,5 +1,6 @@
 package com.circaso.payments.presentation.services
 
+import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.PartnerCheck
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
@@ -28,7 +29,8 @@ class PaymentsAdminService(
         settings: PaymentSettings,
         ordersAllowed: Int?,
         by: String,
-    ): Resource<SettingsChange> = updateSettingsUseCase(settings, ordersAllowed, by)
+        onRamp: OnRampChange,
+    ): Resource<SettingsChange> = updateSettingsUseCase(settings, ordersAllowed, by, onRamp)
 
     suspend fun previewAccess(network: Network): Resource<List<PreviewAccess>> = listPreviewAccess(network)
 

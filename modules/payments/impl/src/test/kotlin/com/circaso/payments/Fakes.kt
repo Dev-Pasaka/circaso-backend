@@ -4,6 +4,7 @@ import com.circaso.integrations.api.PartnerOrder
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.CashOut
+import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PayoutWay
@@ -65,11 +66,14 @@ class MemorySettings : SettingsRepository {
         ordersAllowed: Int?,
         by: String,
         at: Instant,
+        onRamp: OnRampChange,
     ): PaymentSettings? {
         val current = rows[settings.network]?.takeIf { it.version == settings.version } ?: return null
         val after =
             settings.copy(
                 ordersAllowed = ordersAllowed ?: current.ordersAllowed,
+                onRampState = onRamp.state ?: current.onRampState,
+                onRampPartners = onRamp.partners ?: current.onRampPartners,
                 updatedBy = by,
                 updatedAt = at,
                 version = current.version + 1,

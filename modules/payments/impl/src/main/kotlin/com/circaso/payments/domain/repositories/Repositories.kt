@@ -11,6 +11,7 @@ import com.circaso.payments.domain.models.CashOutPrice
 import com.circaso.payments.domain.models.CashOutState
 import com.circaso.payments.domain.models.Consent
 import com.circaso.payments.domain.models.MoneyAtRisk
+import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.PartnerCall
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.PreviewAccess
@@ -29,12 +30,14 @@ interface SettingsRepository {
     /**
      * Replaces the switch and the partners of the row still at [settings]' version; the row afterwards, or null when
      * someone changed it meanwhile. [ordersAllowed] null leaves the row's own, which orders use up all the time.
+     * Topping up changes as [onRamp] says, whatever [settings] has of it.
      */
     suspend fun update(
         settings: PaymentSettings,
         ordersAllowed: Int?,
         by: String,
         at: Instant,
+        onRamp: OnRampChange = OnRampChange(),
     ): PaymentSettings?
 
     /**

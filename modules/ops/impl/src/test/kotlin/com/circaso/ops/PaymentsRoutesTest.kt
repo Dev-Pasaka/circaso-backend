@@ -105,6 +105,26 @@ class PaymentsRoutesTest {
         }
 
     @Test
+    fun `topping up has its own switch, and a page that doesn't know of it changes nothing of it`() =
+        testApplication {
+            application { harness.install(this) }
+            val closed = read("/settings?network=TESTNET").bodyAsText()
+            assertTrue(""""onRampState":"OFF","onRampPartners":[]""" in closed, closed)
+            val both = OPEN.replace(""""version":0""", """"version":0,"onRampState":"on","onRampPartners":[" acme"]""")
+            val opened = """"onRampState":"ON","onRampPartners":["acme"]"""
+            assertTrue(opened in put(SETTINGS, both).bodyAsText())
+            assertEquals(
+                "v0→v1; offRampState OFF→PREVIEW; offRampPartners none→acme; " +
+                    "onRampState OFF→ON; onRampPartners none→acme",
+                harness.audit.entries
+                    .single()
+                    .detail,
+            )
+            assertTrue(opened in put(SETTINGS, OPEN.replace(""""version":0""", """"version":1""")).bodyAsText())
+            assertEquals(listOf("ON", null), payments.updates.map { it.onRampState })
+        }
+
+    @Test
     fun `the preview list changes with a reason for a person who exists, and is audited`() =
         testApplication {
             application { harness.install(this) }

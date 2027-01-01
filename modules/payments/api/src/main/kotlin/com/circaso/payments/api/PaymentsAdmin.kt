@@ -54,6 +54,9 @@ data class OpsPaymentSettings(
     val updatedBy: String?,
     val updatedAt: Instant,
     val offered: List<OpsOfferedPartner>,
+    /** Topping up's own switch, with the same words and the same preview list as [offRampState]. */
+    val onRampState: String = "OFF",
+    val onRampPartners: List<String> = emptyList(),
 )
 
 /** [isAvailable]: the server that answered has the partner's keys and the partner works on the network. */
@@ -67,6 +70,9 @@ data class OpsPaymentSettingsUpdate(
     val version: Long,
     /** Null leaves the number as it is now, which orders use up between reading the settings and saving them. */
     val ordersAllowed: Int? = null,
+    /** Null leaves topping up's switch, or its partners, as they are. */
+    val onRampState: String? = null,
+    val onRampPartners: List<String>? = null,
 )
 
 data class OpsPaymentSettingsChange(val before: OpsPaymentSettings, val after: OpsPaymentSettings)
