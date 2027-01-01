@@ -231,6 +231,32 @@ class PersonHoldsTest {
         }
 
     @Test
+    fun `a user refused as a barred person stays barred after their block is lifted, until a reset`() =
+        runTest {
+            val session = verified()
+            val other = ramp.user("+254700000034")
+            val theirs = Subject.user(other)
+            put(
+                row().copy(
+                    subject = theirs,
+                    sessionId = "their-session",
+                    status = VerificationStatus.DECLINED,
+                    reason = VerificationReason.BLOCKED,
+                    identityKey = null,
+                    personKey = null,
+                ),
+            )
+            said(session, match(theirs))
+            ramp.blockUser(other, BlockReason.OPS, "why", "staff-1")
+            ramp.unblockUser(other)
+            assertNull(ramp.blocks.ofUser(other))
+            assertEquals(RampError.PersonBarred, clear(hold().version).refusal())
+
+            ramp.verificationRows.rows.remove(theirs to KycEnvironment.LIVE)
+            assertIs<Resource.Success<PersonHold>>(clear(hold().version))
+        }
+
+    @Test
     fun `somebody cleared who has no person key yet is still held when theirs is another account's`() =
         runTest {
             val session = verified()

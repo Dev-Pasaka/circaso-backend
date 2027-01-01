@@ -76,8 +76,8 @@ data class RampVerificationKeepOwnerRequest(
 
 /**
  * An account of ours a held person was matched with. `type`: USER | MERCHANT. `recovery`: in a check to recover that
- * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't. `blocked`: barred, or a merchant
- * refused as a barred person. `suspended`: a merchant staff suspended; it can still be cleared.
+ * account, not to verify it. `verifiedAt`: when it was verified, null when it isn't. `blocked`: barred, or refused
+ * as a barred person. `suspended`: a merchant staff suspended; it can still be cleared.
  */
 @Serializable
 data class RampOtherAccountDto(
