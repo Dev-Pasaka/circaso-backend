@@ -12,6 +12,8 @@ import com.circaso.ops.data.repositories.EmailTemplateRepositoryImpl
 import com.circaso.ops.data.repositories.LoggedApprovalAlerts
 import com.circaso.ops.data.repositories.LoggedEmailTemplateWarnings
 import com.circaso.ops.data.repositories.StaffRepositoryImpl
+import com.circaso.ops.data.tables.ApprovalNoticesTable
+import com.circaso.ops.data.tables.ApprovalsTable
 import com.circaso.ops.data.tables.AuditLogTable
 import com.circaso.ops.data.tables.EmailTemplatesTable
 import com.circaso.ops.data.tables.StaffTable
@@ -190,7 +192,14 @@ import java.time.LocalDate
 internal val opsDatabaseSpec =
     DatabaseModuleSpec(
         schema = "ops",
-        tables = listOf(StaffTable, AuditLogTable, EmailTemplatesTable),
+        tables =
+            listOf(
+                StaffTable,
+                AuditLogTable,
+                EmailTemplatesTable,
+                ApprovalsTable,
+                ApprovalNoticesTable,
+            ),
         migrationsLocation = "classpath:db/ops",
     )
 
