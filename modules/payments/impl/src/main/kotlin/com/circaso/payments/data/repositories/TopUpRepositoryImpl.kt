@@ -115,6 +115,7 @@ class TopUpRepositoryImpl(private val database: Database) : TopUpRepository {
         row[OrdersTable.promptNextAt] = order.prompt?.nextAt
         row[OrdersTable.promptTimeoutMs] = order.prompt?.timeout?.toMillis()
         row[OrdersTable.promptedAt] = order.promptedAt
+        row[OrdersTable.noneWentAt] = order.noneWentAt
         row[OrdersTable.saidPaidAt] = order.saidPaidAt
         row[OrdersTable.remindedAt] = order.remindedAt
         row[OrdersTable.moneySeenAt] = order.moneySeenAt
@@ -300,6 +301,7 @@ class TopUpRepositoryImpl(private val database: Database) : TopUpRepository {
             missing = missing(),
             prompt = prompt(),
             promptedAt = this[OrdersTable.promptedAt],
+            noneWentAt = this[OrdersTable.noneWentAt],
             saidPaidAt = this[OrdersTable.saidPaidAt],
             remindedAt = this[OrdersTable.remindedAt],
             moneySeenAt = this[OrdersTable.moneySeenAt],

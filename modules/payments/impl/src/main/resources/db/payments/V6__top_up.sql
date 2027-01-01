@@ -34,6 +34,7 @@ ALTER TABLE payments.orders ADD COLUMN prompt_executed   boolean;
 ALTER TABLE payments.orders ADD COLUMN prompt_next_at    timestamptz;
 ALTER TABLE payments.orders ADD COLUMN prompt_timeout_ms bigint;
 ALTER TABLE payments.orders ADD COLUMN prompted_at       timestamptz;  -- when the last prompt is known to have gone out
+ALTER TABLE payments.orders ADD COLUMN none_went_at      timestamptz;  -- when the partner last said that none had
 ALTER TABLE payments.orders ADD COLUMN said_paid_at      timestamptz;  -- the person's "I've paid"
 ALTER TABLE payments.orders ADD COLUMN reminded_at       timestamptz;
 ALTER TABLE payments.orders ADD COLUMN money_seen_at     timestamptz;  -- when the partner first said it has the shillings

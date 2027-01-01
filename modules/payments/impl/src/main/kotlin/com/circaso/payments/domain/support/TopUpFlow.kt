@@ -66,13 +66,13 @@ class TopUpFlow(
         // Always later than what was told before: an app keeps the newest it has seen, and two servers' clocks differ.
         val newer = maxOf(now, before.updatedAt.plus(1, ChronoUnit.MICROS))
         val hasMoved = wanted.state != before.state
-        // That the partner still doesn't know the order is noted at every look, and is no news of the order itself.
-        val isOnlyMissing = wanted.copy(missing = before.missing) == before
+        // What only says when the partner was last read is noted at every look, and is no news of the order itself.
+        val isOnlyNoted = wanted.copy(missing = before.missing, noneWentAt = before.noneWentAt) == before
         val after =
             wanted.copy(
                 holdsSlot = before.holdsSlot && wanted.state.isOpen,
                 stateSince = if (hasMoved) now else before.stateSince,
-                updatedAt = if (isOnlyMissing) before.updatedAt else newer,
+                updatedAt = if (isOnlyNoted) before.updatedAt else newer,
             )
         orders.save(after, TopUpSchedule.next(after, now))
         if (hasMoved || statusOf(after) != statusOf(before)) orders.addEvent(line(before.state, after, source, now))

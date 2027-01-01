@@ -128,6 +128,7 @@ object OrdersTable : Table("payments.orders") {
     val promptNextAt = timestamp("prompt_next_at").nullable()
     val promptTimeoutMs = long("prompt_timeout_ms").nullable()
     val promptedAt = timestamp("prompted_at").nullable()
+    val noneWentAt = timestamp("none_went_at").nullable()
     val saidPaidAt = timestamp("said_paid_at").nullable()
     val remindedAt = timestamp("reminded_at").nullable()
     val moneySeenAt = timestamp("money_seen_at").nullable()

@@ -117,6 +117,9 @@ data class PromptSeen(
     fun wentOut(now: Instant): Boolean =
         (attempts ?: 0) > 0 || isExecuted == true || (nextAt != null && (attempts == null || nextAt.isAfter(now)))
 
+    /** The partner's own word that none went out. Its silence isn't that. */
+    val saysNoneWent: Boolean get() = attempts == 0 && isExecuted != true
+
     companion object {
         fun of(prompt: TopUpPrompt) =
             PromptSeen(
@@ -162,6 +165,8 @@ data class TopUp(
     val missing: MissingAtPartner?,
     val prompt: PromptSeen?,
     val promptedAt: Instant?,
+    /** When the partner last said, of an order waiting for its payment, that no prompt had gone out. */
+    val noneWentAt: Instant?,
     val saidPaidAt: Instant?,
     val remindedAt: Instant?,
     val moneySeenAt: Instant?,

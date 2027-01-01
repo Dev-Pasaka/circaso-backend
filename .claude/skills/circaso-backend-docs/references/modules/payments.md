@@ -267,7 +267,7 @@ Only a read made just now moves an order (`TopUpWord.applied`); older news is ig
 
 ### Alerts about a top-up (`TopUpAlert`)
 
-`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent, for a minute by now: nobody can pay it. The person sees the same as `actions.noPrompt`). Ids and codes only.
+`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent, for a minute by now). The person is told to cancel (`actions.noPrompt`) only when the partner itself says that none went out (a count of 0), in a reading made after that minute (`none_went_at`). If it doesn't say, one may be on the phone: staff hear of it, and the person isn't told to start again). Ids and codes only.
 
 ### Runbook
 
@@ -372,7 +372,7 @@ The hashes can't be read back without our key, but they still single a person ou
 
 - `payments.settings.on_ramp_orders_allowed`: 0 until staff allow some.
 - `payments.quotes`: `direction`, and `deposit_usd` and `payout_usd`, the partner's own dollar figures for its identity check.
-- `payments.orders`: `direction`; the states by direction; `state_since`; what the partner last said of prompts (`prompt_…`), `prompted_at`, `said_paid_at`, `reminded_at`, `money_seen_at`, `mpesa_code`, `payout_tx_hash`, `wallet_deposit_id` (unique) and `wallet_deposit_at`. A cash-out's checks are as before. A top-up never has a `deposit_address`, and has a `partner_order_id` in every state but `CREATING` and `FAILED`. Partial index `orders_said_paid_idx` for staff's list.
+- `payments.orders`: `direction`; the states by direction; `state_since`; what the partner last said of prompts (`prompt_…`), `prompted_at`, `none_went_at` (when it last said that none had gone), `said_paid_at`, `reminded_at`, `money_seen_at`, `mpesa_code`, `payout_tx_hash`, `wallet_deposit_id` (unique) and `wallet_deposit_at`. A cash-out's checks are as before. A top-up never has a `deposit_address`, and has a `partner_order_id` in every state but `CREATING` and `FAILED`. Partial index `orders_said_paid_idx` for staff's list.
 - `payments.partner_calls`: `attempt`, in the unique key, above 0 only for prompts; the four top-up kinds.
 
 The payee and the payer are kept masked. Neither the email nor the IP address is stored.

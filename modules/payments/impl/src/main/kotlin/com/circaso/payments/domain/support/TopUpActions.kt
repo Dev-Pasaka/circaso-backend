@@ -27,7 +27,9 @@ class TopUpActions private constructor(
     val mpesaCode: Boolean,
     /** Which prompt the next one would be. */
     val attempt: Int,
-    /** It waits for a payment nobody can have been asked for, and nobody can be: the person should cancel it. */
+    /** It waits for a payment nobody is known to have been asked for, and nobody can be: for staff. */
+    val isUnpayable: Boolean,
+    /** As [isUnpayable], and the partner said since that no prompt went: only then may the person start again. */
     val noPrompt: Boolean,
 ) {
     companion object {
@@ -59,6 +61,10 @@ class TopUpActions private constructor(
             val nextAt = seen?.nextAt?.takeIf { isFree && hasGone && hasLeft(seen, needed) }
             // Until the last one had its time the person may be paying it, whatever the partner would take.
             val againAt = if (nextAt != null && confirmAt != null) maxOf(nextAt, confirmAt) else null
+            val isUnpayable =
+                isPayable && !hasGone && !(isFirst && seen.isOpen) &&
+                    prompts.all { it.outcome.isSettled || it.reason != null } &&
+                    !now.isBefore(settledFrom(order, prompts))
             return TopUpActions(
                 sendPrompt = isFirst && seen.isOpen,
                 sendAgain = againAt != null && !now.isBefore(againAt) && seen?.isOpen == true,
@@ -68,10 +74,8 @@ class TopUpActions private constructor(
                 cancel = isWaiting && !isCancelled,
                 mpesaCode = takesCode(order, calls),
                 attempt = attempt,
-                noPrompt =
-                    isPayable && !hasGone && !(isFirst && seen.isOpen) &&
-                        prompts.all { it.outcome.isSettled || it.reason != null } &&
-                        !now.isBefore(settledFrom(order, prompts)),
+                isUnpayable = isUnpayable,
+                noPrompt = isUnpayable && order.noneWentAt?.isBefore(settledFrom(order, prompts)) == false,
             )
         }
 

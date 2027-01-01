@@ -177,6 +177,7 @@ class StartTopUp(
             missing = null,
             prompt = null,
             promptedAt = null,
+            noneWentAt = null,
             saidPaidAt = null,
             remindedAt = null,
             moneySeenAt = null,

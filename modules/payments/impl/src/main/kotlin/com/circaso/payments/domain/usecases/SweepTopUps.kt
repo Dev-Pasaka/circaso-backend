@@ -63,7 +63,7 @@ class SweepTopUps(
         val isQuiet = after.state == TopUpState.AWAITING_PAYMENT && isPast(after.expiresAt, QUIET_AFTER)
         sayIf(isQuiet, TopUpAlert.QUIET, after)
         val actions = TopUpActions.of(after, calls.of(after.orderId), clock.instant())
-        sayIf(actions.noPrompt, TopUpAlert.NO_PROMPT, after)
+        sayIf(actions.isUnpayable, TopUpAlert.NO_PROMPT, after)
         remindIfDue(after, actions)
     }
 

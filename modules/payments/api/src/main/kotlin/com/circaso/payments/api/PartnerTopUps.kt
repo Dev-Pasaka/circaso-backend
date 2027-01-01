@@ -134,7 +134,7 @@ data class TopUpActionsView(
     val confirmAt: Instant?,
     val cancel: Boolean,
     val mpesaCode: Boolean,
-    /** Nobody can have been asked to pay, and nobody can be: cancelling is what is left. Never a short wait. */
+    /** The partner says nobody was asked to pay, and nobody can be: cancelling is what is left. Never a short wait. */
     val noPrompt: Boolean,
 )
 

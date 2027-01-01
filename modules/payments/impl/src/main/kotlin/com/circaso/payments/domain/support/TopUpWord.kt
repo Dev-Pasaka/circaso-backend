@@ -62,6 +62,7 @@ internal object TopUpWord {
                 missing = null,
                 prompt = prompt,
                 promptedAt = if (isNewPrompt(order.prompt, prompt, now)) now else order.promptedAt,
+                noneWentAt = now.takeIf { order.state == TopUpState.AWAITING_PAYMENT && saysNoneWent(fresh) },
                 expiresAt = fresh.expiresAt?.truncatedTo(ChronoUnit.MICROS) ?: order.expiresAt,
                 payoutTxHash = fresh.payoutTxHash ?: order.payoutTxHash,
                 moneySeenAt = order.moneySeenAt ?: now.takeIf { fresh.status in MONEY_SEEN },
@@ -73,6 +74,9 @@ internal object TopUpWord {
             else -> moved(seen, fresh.status, order.partnerSide?.status)
         }
     }
+
+    /** In this very answer: what it leaves out is no word of it. */
+    private fun saysNoneWent(fresh: TopUpOrder): Boolean = fresh.prompt?.let(PromptSeen::of)?.saysNoneWent == true
 
     private fun isNewPrompt(
         before: PromptSeen?,

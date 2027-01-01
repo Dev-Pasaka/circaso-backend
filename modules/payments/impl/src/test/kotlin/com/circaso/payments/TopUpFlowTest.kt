@@ -371,6 +371,35 @@ class TopUpFlowTest {
         }
 
     @Test
+    fun `a partner that doesn't say whether one went out is for staff, and nobody is told to pay again`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.says { it.copy(prompt = promptOf(attempts = null, most = null, isAvailable = false)) }
+            repeat(3) { h.later(minute) }
+
+            val actions = h.view(order).actions
+            assertFalse(actions.noPrompt, "one may be on the phone")
+            assertFalse(actions.sendPrompt || actions.sendAgain)
+            assertEquals(1, h.alerts.lines.count { it == "top-up NO_PROMPT" })
+        }
+
+    @Test
+    fun `nobody is told to pay again on a reading from before the minute was over`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.says { it.copy(prompt = promptOf(isAvailable = false)) }
+            h.later(Duration.ofSeconds(10))
+            val there = h.partner.found
+            h.partner.found = Resource.error(IntegrationError.Unavailable("acme"))
+            repeat(3) { h.later(minute) }
+            assertFalse(h.view(order).actions.noPrompt, "it may have sent one since")
+
+            h.partner.found = there
+            h.later(minute)
+            assertTrue(h.view(order).actions.noPrompt)
+        }
+
+    @Test
     fun `a prompt the partner refused leaves the order without one, and a claimed one doesn't`() =
         runBlocking<Unit> {
             val order = h.opened()
