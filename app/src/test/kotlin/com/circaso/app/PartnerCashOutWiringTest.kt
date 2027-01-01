@@ -1,9 +1,12 @@
 package com.circaso.app
 
 import com.circaso.infrastructure.api.DatabaseModuleSpec
+import com.circaso.infrastructure.api.OpsJob
+import com.circaso.infrastructure.api.ScheduledJob
 import com.circaso.infrastructure.impl.config.EnvConfig
 import com.circaso.infrastructure.impl.config.EnvSecrets
 import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.SmsGateway
 import com.circaso.integrations.impl.dev.FakeSms
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
@@ -12,7 +15,9 @@ import com.circaso.payments.api.PaymentsAdmin
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
+import com.circaso.wallet.api.NetworkAdmin
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -109,10 +114,14 @@ class PartnerCashOutWiringTest {
         return Buyer(field(registered, "accessToken"), field(registered, "userId"), number)
     }
 
-    private fun HttpRequestBuilder.asBuyer(buyer: Buyer, body: String? = null) {
+    private fun HttpRequestBuilder.asBuyer(
+        buyer: Buyer,
+        body: String? = null,
+        network: Network = Network.TESTNET,
+    ) {
         header("Authorization", "Bearer ${buyer.token}")
         header("X-Client-Version", "android/1.0.0")
-        header("X-Wallet-Network", "TESTNET")
+        header("X-Wallet-Network", network.name)
         body?.let {
             header("Idempotency-Key", UUID.randomUUID().toString())
             contentType(ContentType.Application.Json)
@@ -242,5 +251,119 @@ class PartnerCashOutWiringTest {
             val page = assertNotNull(staff.orders(Network.TESTNET, emptySet(), 10, null).getOrNull())
             assertEquals(1, page.ordersAtRisk, "the one a person must look at")
             open(koin, "OFF", allowed = 0)
+        }
+
+    /** What a deploy leaves: no staff member has touched payments, and Fonbnk's keys are already on the server. */
+    private suspend fun assertOff(koin: Koin) {
+        val admin = koin.get<PaymentsAdmin>()
+        for (network in Network.entries) {
+            val settings = assertNotNull(admin.settings(network).getOrNull())
+            assertEquals("OFF", settings.offRampState, "$network")
+            assertEquals(emptyList(), settings.offRampPartners, "$network")
+            assertEquals(0, settings.ordersAllowed, "$network")
+            assertEquals(emptyList(), admin.previewAccess(network).getOrNull(), "$network")
+        }
+        val mainnet = assertNotNull(admin.settings(Network.MAINNET).getOrNull())
+        assertTrue(mainnet.offered.single { it.name == "fonbnk" }.isAvailable, "the keys are there: only the switch is")
+    }
+
+    @Test
+    fun `a server just deployed offers no partner, asks Fonbnk nothing, and sells to merchants as before`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            val fonbnk = RecordedFonbnk()
+            val deployed = env + fonbnk.keys
+            var started: Koin? = null
+            application {
+                fonbnk.install(this)
+                circasoServe(AppConfig(), EnvConfig(deployed), EnvSecrets(deployed))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            assertOff(koin)
+            val ramp = koin.get<RampAdmin>()
+            val seller = signUp(koin.get<SmsGateway>() as FakeSms)
+            client.post("/v1/wallet") { asBuyer(seller, "{}") }
+            assertTrue("\"status\":\"ACTIVE\"" in read(seller, "/v1/wallet"))
+            val sellerId = UserId(UUID.fromString(seller.userId))
+            koin.get<NetworkAdmin>().setAccess(sellerId, Network.MAINNET, true, UUID.randomUUID(), "test")
+            openMainnet(koin, "PREVIEW")
+            for (network in Network.entries) {
+                val before = ramp.settings(network)
+                // The mainnet never sells without an identity check, so there the merchants' route stops at that.
+                val selling = before.copy(offRampState = "ON", kycRequired = network == Network.MAINNET)
+                assertIs<Resource.Success<*>>(ramp.updateSettings(selling, UUID.randomUUID()))
+
+                assertMerchantsOnly(seller, network)
+
+                val now = ramp.settings(network)
+                val back = before.copy(version = now.version)
+                assertIs<Resource.Success<*>>(ramp.updateSettings(back, UUID.randomUUID()))
+            }
+
+            openMainnet(koin, "OFF")
+            val jobs = koin.getAll<ScheduledJob>().filter { it.name.startsWith("payments.") }
+            assertEquals(4, jobs.size, "${jobs.map { it.name }}")
+            jobs.forEach { it.job() }
+            assertEquals(emptyList(), fonbnk.calls.toList())
+
+            // The recorder does see what the adapter sends, so the empty list above means something.
+            koin.get<PaymentPartners>().named("fonbnk")!!.payoutRoutes(Network.MAINNET)
+            assertTrue(fonbnk.calls.isNotEmpty())
+        }
+
+    /** Whether wallets may use the mainnet, where Fonbnk works. A developer's machine starts without it. */
+    private suspend fun openMainnet(koin: Koin, state: String) {
+        val admin = koin.get<NetworkAdmin>()
+        val now = admin.settings().first { it.network == Network.MAINNET }
+        assertIs<Resource.Success<*>>(admin.updateSettings(now.copy(state = state, appId = "test"), UUID.randomUUID()))
+    }
+
+    /** R1, R2 and R10 for a person on a server where nobody is on a partner's route. */
+    private suspend fun ApplicationTestBuilder.assertMerchantsOnly(seller: Buyer, network: Network) {
+        val status = client.get("/v1/ramp") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("\"offRamp\":{\"open\":true" in status, status)
+        assertTrue("\"route\":\"MERCHANT\"" in status && "\"partner\":null" in status, status)
+
+        val chain = if (network == Network.MAINNET) "BASE" else "BASE-SEPOLIA"
+        val ask =
+            """{"direction":"OFF_RAMP","blockchain":"$chain","fiat":{"amount":"1000"},"phone":"${seller.phone}"}"""
+        val quote = client.post("/v1/ramp/quotes") { asBuyer(seller, ask, network) }.bodyAsText()
+        if (network == Network.MAINNET) {
+            assertTrue("ramp.kyc_required" in quote, quote)
+        } else {
+            assertTrue("\"route\":\"MERCHANT\",\"partnerName\":null,\"partnerFees\":[]" in quote, quote)
+            val order = """{"quoteId":"${field(quote, "quoteId")}","phone":"${seller.phone}"}"""
+            val sold = client.post("/v1/ramp/offramp/orders") { asBuyer(seller, order, network) }.bodyAsText()
+            assertTrue("ramp.no_merchant_available" in sold, "the merchants' own answer, none being online: $sold")
+        }
+
+        val wording = client.get("/v1/ramp/offramp/consent") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("ramp.offramp_unavailable" in wording, wording)
+        val agreed =
+            client.post("/v1/ramp/offramp/consent") {
+                asBuyer(seller, """{"version":"fonbnk-2026-12-31"}""", network)
+            }
+        assertTrue("ramp.offramp_unavailable" in agreed.bodyAsText(), agreed.bodyAsText())
+    }
+
+    @Test
+    fun `the staff process of a server just deployed asks Fonbnk nothing either`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            val fonbnk = RecordedFonbnk()
+            val deployed = env + fonbnk.keys
+            var started: Koin? = null
+            application {
+                fonbnk.install(this)
+                circasoOpsServe(EnvConfig(deployed), EnvSecrets(deployed))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            assertOff(koin)
+            assertTrue(koin.getAll<OpsJob>().none { it.name.startsWith("payments.") })
+            assertEquals(emptyList(), fonbnk.calls.toList())
         }
 }

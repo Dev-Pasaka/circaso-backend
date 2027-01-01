@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.logstash.logback.encoder)
 
     testImplementation(libs.ktor.server.test.host)
+    testImplementation(libs.ktor.client.mock)
     testImplementation(libs.testcontainers)
     testImplementation(testFixtures(project(":infrastructure:impl")))
     testImplementation(testFixtures(project(":modules:assistant:impl"))) // Asha's eval: cases, fake tools, grader
