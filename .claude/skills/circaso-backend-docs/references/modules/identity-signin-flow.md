@@ -173,9 +173,9 @@ There is no in-app recovery. If a user loses their Google/Apple sign-in or the n
 
 - Persistent banner: "Payments resume in 31 h" with a countdown, tap for details. A send attempt during the hold shows the same message instead of the payment sheet.
 
-**Releasing a number from a lost, unverified account:** the user proves the SIM with an SMS code and confirms the old account is abandoned. After a 7-day notice that the old phone can cancel, the old account is closed (its wallets stay inaccessible) and the number becomes free for a new sign-up.
+**Releasing a number from a lost, unverified account:** the user proves the SIM with an SMS code and confirms the old account is abandoned. After a 7-day notice the user verifies the number again, the old account is closed (its wallets stay inaccessible) and the number is theirs. The old account keeps its number and stays open if its owner signed in, refreshed their session or was verified during the notice, if staff lifted a suspension during it, if it holds money, or if the wallet can't say whether it does: the user is then told the number already has an account (`identity.phone_taken`). There is no cancel button or route: using the account is what stops a release.
 
-**Notifications:** push to the old phone and an email to the old sign-in address when a request is opened and again when it completes: "Someone asked to restore your Circaso account. Wasn't you? Tap here."
+**Notifications:** push to the old phone and an email to the old sign-in address when a request is opened and again when it completes: "Someone asked to restore your Circaso account. Wasn't you? Tap here." As built, only the email when a request is opened is sent, for support recovery and for a number release alike; it has a "Contact support" button and no link that cancels.
 
 ## Settings screens
 

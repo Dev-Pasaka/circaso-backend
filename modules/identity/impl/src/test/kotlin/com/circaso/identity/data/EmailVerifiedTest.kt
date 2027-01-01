@@ -381,6 +381,7 @@ class EmailVerifiedTest {
                 providers,
                 it.devices,
                 it.sessions,
+                it.log,
                 it.store,
                 it.vaults,
                 it.keyBackups,

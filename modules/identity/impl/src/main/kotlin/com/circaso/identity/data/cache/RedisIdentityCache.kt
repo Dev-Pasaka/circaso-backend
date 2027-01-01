@@ -192,12 +192,22 @@ class RedisIdentityCache(private val redis: RedisScope) : IdentityCache {
         )
     }
 
-    override suspend fun countPhoneRelease(phoneHmac: String): Boolean =
+    override suspend fun cancelPhoneRelease(phoneHmac: String) {
+        redis.delete("phone-release:$phoneHmac")
+    }
+
+    override suspend fun takeReleaseTurn(phoneHmac: String, turn: String): Boolean =
         redis.setIfAbsent(
             "phone-release-rate:$phoneHmac",
-            "1",
+            turn,
             RELEASE_RATE_TTL,
         )
+
+    /** Two steps are enough: a key that holds [turn] can become another request's only once its 7 days are over. */
+    override suspend fun giveBackReleaseTurn(phoneHmac: String, turn: String) {
+        val key = "phone-release-rate:$phoneHmac"
+        if (redis.get(key) == turn) redis.delete(key)
+    }
 
     private companion object {
         val log: Logger = LoggerFactory.getLogger(RedisIdentityCache::class.java)

@@ -15,6 +15,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.delete
@@ -32,10 +33,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.ConnectException
@@ -401,6 +406,18 @@ class VendorHttpClientsTest {
             assertEquals("ok", client.get("http://vendor/x").text(), "and the circuit is closed")
         }
 
+    /** A caller that goes away once its request has arrived, which [arrived] counts. */
+    private suspend fun leaveOnceAsked(
+        client: HttpClient,
+        url: String,
+        arrived: () -> Int,
+    ) = coroutineScope {
+        val before = arrived()
+        val call = launch { runCatching { client.get(url) { timeout { requestTimeoutMillis = 60_000 } } } }
+        withTimeout(30_000) { while (arrived() == before) delay(5) }
+        call.cancelAndJoin()
+    }
+
     @Test
     fun `timeouts in a row open the circuit, and callers going away don't`() =
         runBlocking<Unit> {
@@ -415,7 +432,7 @@ class VendorHttpClientsTest {
                     requestTimeout = Duration.ofMillis(200)
                     circuitFailureThreshold = 2
                 }
-            repeat(3) { withTimeoutOrNull(50) { client.get("http://vendor/x") } }
+            repeat(3) { leaveOnceAsked(client, "http://vendor/x") { calls.size } }
             repeat(2) { assertFalse(assertFails { client.get("http://vendor/x") } is CircuitOpenException) }
             assertFailsWith<CircuitOpenException> { client.get("http://vendor/x") }
             assertEquals(5, calls.size)
@@ -491,7 +508,7 @@ class VendorHttpClientsTest {
                             requestTimeout = Duration.ofMillis(300)
                             circuitFailureThreshold = 2
                         }
-                    repeat(3) { withTimeoutOrNull(100) { client.get(server.url) } }
+                    repeat(3) { leaveOnceAsked(client, server.url) { server.requests.get() } }
                     repeat(2) { assertFailsWith<HttpRequestTimeoutException> { client.get(server.url) } }
                     assertFailsWith<CircuitOpenException> { client.get(server.url) }
                     assertEquals(5, server.requests.get(), "the three whose caller left count for nothing")
@@ -500,21 +517,73 @@ class VendorHttpClientsTest {
         }
 
     @Test
-    fun `a call whose time runs out between two attempts is not sent again, and only the first one counts`() =
+    fun `a Retry-After longer than the call has left is not waited for, and the caller gets the vendor's answer`() =
+        runBlocking<Unit> {
+            for (retryAfter in listOf("3", "3600", "${Long.MAX_VALUE}")) {
+                calls.clear()
+                val client =
+                    clients(
+                        { status(HttpStatusCode.ServiceUnavailable, HttpHeaders.RetryAfter to retryAfter) },
+                        { ok() },
+                    ).named("v") {
+                        requestTimeout = Duration.ofSeconds(2)
+                        circuitFailureThreshold = 2
+                    }
+
+                val answer = withTimeoutOrNull(1_500) { client.get("http://vendor/x") }
+
+                assertEquals(HttpStatusCode.ServiceUnavailable, answer?.status, "Retry-After: $retryAfter")
+                assertEquals(1, calls.size)
+                assertEquals("ok", client.get("http://vendor/x").text(), "one failure, so still closed")
+            }
+        }
+
+    @Test
+    fun `a call's own time limit decides how long a Retry-After may be`() =
         runBlocking<Unit> {
             val client =
                 clients(
-                    { status(HttpStatusCode.ServiceUnavailable, HttpHeaders.RetryAfter to "1") },
+                    { status(HttpStatusCode.TooManyRequests, HttpHeaders.RetryAfter to "1") },
                     { ok() },
-                ).named("v") {
-                    requestTimeout = Duration.ofMillis(200)
-                    circuitFailureThreshold = 2
+                ).named("v")
+
+            val answer = client.get("http://vendor/x") { timeout { requestTimeoutMillis = 900 } }
+
+            assertEquals(HttpStatusCode.TooManyRequests, answer.status)
+            assertEquals(1, calls.size)
+        }
+
+    @Test
+    fun `a failed connection is not tried again when the wait would outlast the call`() =
+        runBlocking<Unit> {
+            val engine =
+                MockEngine { request ->
+                    calls += request
+                    throw ConnectException("refused")
+                }
+            val client =
+                VendorHttpClients(telemetry, { engine }, retryBaseMillis = 4_000).named("v") {
+                    requestTimeout = Duration.ofSeconds(1)
                 }
 
-            assertFailsWith<HttpRequestTimeoutException> { client.get("http://vendor/x") }
+            assertFailsWith<ConnectException> { client.get("http://vendor/x") }
 
             assertEquals(1, calls.size)
-            assertEquals("ok", client.get("http://vendor/x").text(), "one failure, so still closed")
+        }
+
+    @Test
+    fun `a request that has already timed out is neither sent nor counted`() =
+        runBlocking<Unit> {
+            val client = clients({ ok() }).named("v") { circuitFailureThreshold = 1 }
+
+            assertFails {
+                client.get("http://vendor/x") {
+                    executionContext.cancel(CancellationException("late", HttpRequestTimeoutException("x", 1)))
+                }
+            }
+
+            assertEquals(0, calls.size)
+            assertEquals("ok", client.get("http://vendor/x").text(), "still closed")
         }
 
     @Test

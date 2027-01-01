@@ -24,6 +24,7 @@ import com.circaso.identity.domain.repositories.IdentityStore
 import com.circaso.identity.domain.repositories.ProviderRepository
 import com.circaso.identity.domain.support.IdentityConfig
 import com.circaso.identity.domain.support.SessionOpener
+import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
 import com.circaso.shared.EventBus
@@ -62,6 +63,7 @@ class RegisterDevice(
         val account = accounts.find(userId) ?: return Resource.error(SharedError.TokenInvalid)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
         refusal(account.status)?.let { return Resource.error(it) }
+        if (!command.principal.isCurrentFor(account)) return Resource.error(IdentityError.SessionRevoked)
         val phone = account.phone
         if (phone == null ||
             !cache.isPhoneVerified(userId, command.deviceId)
@@ -130,10 +132,13 @@ class RegisterDevice(
                 null,
             )
         // Everything above was decided on the account as it was read; the lock confirms it is still that version. If
-        // a second request for the same account got there first, this one's reading is stale.
-        val (opened, written) =
-            transactor.run("devices.register") {
-                if (accounts.lock(userId)?.version != account.version) return@run null
+        // a second request for the same account got there first, this one's reading is stale. If the sign-ins were
+        // ended meanwhile (a suspension, a deletion), so was this token.
+        val registration =
+            transactor.attempt("devices.register") {
+                val locked = accounts.lock(userId) ?: return@attempt Resource.error(SharedError.TokenInvalid)
+                if (!command.principal.isCurrentFor(locked)) return@attempt Resource.error(IdentityError.SessionRevoked)
+                if (locked.version != account.version) return@attempt Resource.error(SharedError.InProgress)
                 val opened = sessions.open(activated, command.deviceId, previous)
                 val written = events + opened.replaced.map { bus.envelope(it) }
                 store.write(
@@ -145,8 +150,13 @@ class RegisterDevice(
                         events = written,
                     ),
                 )
-                opened to written
-            } ?: return Resource.error(SharedError.InProgress)
+                Resource.success(opened to written)
+            }
+        val (opened, written) =
+            when (registration) {
+                is Resource.Success -> registration.data
+                is Resource.Error -> return registration
+            }
         // The ended sessions are refused before their sockets are closed, so none can connect again.
         sessions.afterCommit(activated, opened)
         oldSession?.let { cache.revoke(it) }
@@ -169,8 +179,8 @@ class RegisterDevice(
     /**
      * Only a signing-up or active account may register a phone. Without this, an `onboarding` token handed out before a
      * suspension (it lives 15 minutes and has no session to revoke) and a phone verified in that window could register
-     * the phone and turn the suspended account `ACTIVE` again (decision 2026-11-08). The version check under the lock
-     * below covers a suspension landing between this read and the write.
+     * the phone and turn the suspended account `ACTIVE` again (decision 2026-11-08). The session version covers the
+     * rest: a suspension landing between this read and the write, and a token from before one since lifted.
      */
     private fun refusal(status: AccountStatus): IdentityError? =
         when (status) {

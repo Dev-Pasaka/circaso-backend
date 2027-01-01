@@ -259,6 +259,21 @@ class PayHeroPayoutsTest {
     }
 
     @Test
+    fun `an M-Pesa code is logged as sent, digits kept, and nothing else rides along`() {
+        assertEquals("2001", PayHeroPayouts.code(" 2001 "))
+        assertEquals("SFC_IC0003", PayHeroPayouts.code("SFC_IC0003"))
+        assertEquals("-", PayHeroPayouts.code(null))
+        assertEquals("-", PayHeroPayouts.code("  "))
+        assertEquals(16, PayHeroPayouts.code("1234567890123456789").length)
+        assertEquals("abc", PayHeroPayouts.code("a b\nc"))
+        assertEquals(
+            "Reversal of # to #",
+            PayHeroPayouts.masked("Reversal of 4700 to 254712345678"),
+            "M-Pesa's words: every digit masked",
+        )
+    }
+
+    @Test
     fun `when the new lookup gives nothing the legacy one is asked, and its words are read the same`() {
         vendor.answer(
             "$LEGACY$LEGACY_STATUS",

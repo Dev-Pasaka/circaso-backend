@@ -16,11 +16,14 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.greaterEq
+import org.jetbrains.exposed.v1.r2dbc.select
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.jetbrains.exposed.v1.r2dbc.updateReturning
 import org.jetbrains.exposed.v1.r2dbc.upsert
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 
 /**
  * Sessions expire 30 days after their last rotation (`expires_at`): every read hides an expired row at once, and
@@ -62,6 +65,17 @@ class SessionRepositoryImpl(private val database: Database, private val clock: C
                     it[status] = SessionStatus.REVOKED.name
                 }.map { SessionId(it[SessionsTable.sessionId]) }
                 .toList()
+        }
+
+    override suspend fun usedSince(userId: UserId, since: Instant): Boolean =
+        database.tx("sessions.used-since") {
+            // Served by sessions_user_idx (V3): one account's few sessions.
+            SessionsTable
+                .select(SessionsTable.sessionId)
+                .where { (SessionsTable.userId eq userId.value) and (SessionsTable.rotatedAt greaterEq since) }
+                .limit(1)
+                .toList()
+                .isNotEmpty()
         }
 
     /** For the store: writes the session as it is now, inside the open transaction; its 30 days start again. */

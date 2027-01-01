@@ -136,7 +136,14 @@ class PeerGrpcClients(
                             object : ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(listener) {
                                 override fun onClose(status: Status, trailers: Metadata) {
                                     val failed = status.code in FAILURES
-                                    if (failed) breaker.onFailure(pass) else breaker.onSuccess()
+                                    when {
+                                        failed -> breaker.onFailure(pass)
+
+                                        // the caller went away: the peer may be dead or well
+                                        status.code == Status.Code.CANCELLED -> breaker.onAbandoned(pass)
+
+                                        else -> breaker.onSuccess()
+                                    }
                                     val outcome =
                                         if (status.isOk) {
                                             "ok"

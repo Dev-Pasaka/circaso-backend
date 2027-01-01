@@ -11,6 +11,7 @@ import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
+import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SupportRecovery
@@ -53,7 +54,8 @@ interface AccountRepository {
     /**
      * Deletes up to [limit] accounts still `PENDING_PHONE` that were created before [createdBefore], with their
      * logins, devices, sessions and security log, in one transaction. Rows another transaction holds are skipped
-     * this time. Returns how many accounts went; their numbers are free again.
+     * this time, and an account whose login an open support case (I15) is waiting to move is spared while the case is
+     * open. Returns how many accounts went; their numbers are free again.
      */
     suspend fun deleteAbandoned(createdBefore: Instant, limit: Int): Int
 
@@ -132,6 +134,12 @@ interface SessionRepository {
 
     /** Ends every active session of [userId] the same way; the ones this call ended, for the gateway's deny-list. */
     suspend fun revokeAll(userId: UserId): List<SessionId>
+
+    /**
+     * Whether any session of [userId], ended since or not, was opened or refreshed at or after [since]. Reaches back
+     * 30 days at most, when expired sessions are purged.
+     */
+    suspend fun usedSince(userId: UserId, since: Instant): Boolean
 }
 
 interface SecurityLogRepository {
@@ -141,6 +149,13 @@ interface SecurityLogRepository {
         before: UUID?,
         limit: Int,
     ): List<SecurityEvent>
+
+    /** Whether an event of [type] was logged for [userId] at or after [since]. */
+    suspend fun hasSince(
+        userId: UserId,
+        type: SecurityEventType,
+        since: Instant,
+    ): Boolean
 }
 
 /**

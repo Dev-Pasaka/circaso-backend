@@ -29,6 +29,7 @@ import java.net.SocketTimeoutException as JdkSocketTimeoutException
  * | `POST` without one that times out | no: the caller decides |
  * | A WebSocket upgrade, whatever happened | no: the caller decides |
  * | Anything, once the client's whole request timeout has run out | no: the request has ended |
+ * | Anything, when the wait before the retry would outlast that timeout | no: the caller gets this answer |
  */
 object RetryPolicy {
     private val idempotentMethods =
@@ -55,6 +56,14 @@ object RetryPolicy {
 
     private fun timedOut(e: Throwable) =
         e is HttpRequestTimeoutException || e is SocketTimeoutException || e is JdkSocketTimeoutException
+
+    /** The vendor's `Retry-After` in seconds when it is longer than our own [backoffMillis]. A date is not read. */
+    fun waitMillis(retryAfter: String?, backoffMillis: Long): Long {
+        val asked = retryAfter?.toLongOrNull()?.coerceIn(0, Long.MAX_VALUE / MILLIS_IN_SECOND) ?: 0
+        return maxOf(asked * MILLIS_IN_SECOND, backoffMillis)
+    }
+
+    private const val MILLIS_IN_SECOND = 1_000L
 
     /** Exponential backoff with jitter: half the step plus a random half, capped. [retry] counts from 1. */
     fun backoffMillis(

@@ -71,7 +71,10 @@ fun Route.authController(auth: AuthService) {
                 "identity.device_proof_invalid",
                 "identity.support_account_not_on_mobile",
             ),
-            notes = "No bearer token; the phone proves itself by signing `refreshToken|timestamp` with its device key.",
+            notes =
+                "No bearer token; the phone proves itself by signing `refreshToken|timestamp` with its device key. " +
+                    "If the answer was lost, send it again with the same refresh token within an hour: you get " +
+                    "the new refresh token you missed.",
         )
 
         authenticate(Scope.APP) {

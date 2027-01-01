@@ -15,6 +15,7 @@ import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SignInResult
 import com.circaso.identity.domain.models.Verification
 import com.circaso.identity.domain.ports.IdentityCache
+import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountRepository
@@ -50,6 +51,7 @@ class SignInWithProvider(
     private val sessions: SessionOpener,
     private val proofs: DeviceProofs,
     private val tokens: TokenIssuer,
+    private val phones: PhoneProtection,
     private val bus: EventBus,
     private val clock: Clock,
 ) {
@@ -75,6 +77,7 @@ class SignInWithProvider(
 
         val (account, newEmail) = findOrCreate(command, identity)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
+        if (account.status != AccountStatus.DELETED) keepNumber(account)
         return when (account.status) {
             AccountStatus.RECOVERY_PENDING -> Resource.error(IdentityError.RecoveryPending)
             AccountStatus.SUSPENDED -> Resource.error(IdentityError.AccountSuspended)
@@ -83,6 +86,15 @@ class SignInWithProvider(
             AccountStatus.PENDING_PHONE -> pendingPhone(account, command, newEmail)
             AccountStatus.ACTIVE -> active(account, command, newEmail)
         }
+    }
+
+    /**
+     * The owner came back, so a release of the account's number (I16) is off. Done as the sign-in starts, because one
+     * on a new phone stops at "verify your number" and opens no session, and an owner who lost the SIM gets no
+     * further. A suspended owner is refused below but has come back all the same: they may get the account back later.
+     */
+    private suspend fun keepNumber(account: Account) {
+        account.phone?.let { cache.cancelPhoneRelease(phones.hmac(it)) }
     }
 
     /** The login's account, and the email to store for the login once this sign-in has given an app session. */

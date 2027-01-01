@@ -13,12 +13,10 @@ import com.circaso.identity.domain.models.NextStep
 import com.circaso.identity.domain.models.ProviderLink
 import com.circaso.identity.domain.models.RefreshCommand
 import com.circaso.identity.domain.models.RegisterDeviceCommand
-import com.circaso.identity.domain.models.SessionStatus
 import com.circaso.identity.domain.models.StartPhoneCommand
 import com.circaso.identity.domain.models.VerifyCodeCommand
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.support.DeviceProofs
-import com.circaso.identity.domain.support.SessionOpener
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
@@ -38,7 +36,8 @@ import kotlin.test.assertTrue
 
 /**
  * The use cases on the PostgreSQL data layer (the in-memory flows are in `SignInFlowTest`): the sign-up to sign-out
- * path, and the races the transactions settle (two taps, two sign-ups for one number, two refreshes of one token).
+ * path, and the races the transactions settle (two taps, two sign-ups for one number). Refreshes that race are in
+ * `LostRefreshAnswerTest`.
  */
 class PostgresFlowTest {
     private val pg = PostgresIdentity()
@@ -125,22 +124,6 @@ class PostgresFlowTest {
                     .error.code,
             )
             assertEquals(1, count("SELECT count(*) FROM identity.accounts WHERE phone = '$number'"))
-        }
-
-    @Test
-    fun `two refreshes with one token, one rotates and the other is a reuse that ends the session`() =
-        runBlocking<Unit> {
-            val h = harness()
-            val phone = Phone()
-            val registered = h.signUp("amina", phone, number)
-            val refresh = registered.session.refreshToken!!
-
-            val outcomes =
-                (1..2).map { async(Dispatchers.Default) { h.refresh(refreshCommand(phone, refresh)) } }.awaitAll()
-
-            assertEquals(1, outcomes.count { it is Resource.Success })
-            val sessionId = SessionOpener.sessionIdOf(refresh)!!
-            assertEquals(SessionStatus.REVOKED, pg.sessions.find(sessionId)!!.status)
         }
 
     @Test
@@ -247,4 +230,4 @@ private class TogetherAt(private val inner: Transactor, private val operation: S
 }
 
 private fun IdentityPorts.copyWith(transactor: Transactor) =
-    IdentityPorts(transactor, accounts, providers, devices, sessions, store, vaults, keyBackups)
+    IdentityPorts(transactor, accounts, providers, devices, sessions, log, store, vaults, keyBackups)

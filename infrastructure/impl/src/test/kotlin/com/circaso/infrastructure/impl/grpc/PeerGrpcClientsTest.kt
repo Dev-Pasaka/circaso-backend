@@ -17,7 +17,11 @@ import io.grpc.stub.ClientCalls
 import io.grpc.stub.ServerCalls
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -202,6 +206,40 @@ class PeerGrpcClientsTest {
             isBroken = false
 
             assertEquals("ok", call(channel))
+        }
+    }
+
+    @Test
+    fun `a cancelled call says nothing about the peer, so a cancelled probe doesn't close the circuit`() {
+        serve { call, _ ->
+            Result.failure((if (call == 3) Status.CANCELLED else Status.INTERNAL).asRuntimeException())
+        }
+        var now = Instant.EPOCH
+        val clock =
+            object : Clock() {
+                override fun instant(): Instant = now
+
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = this
+            }
+        PeerGrpcClients(clock = clock, builderFor = { InProcessChannelBuilder.forName(it) }).use { clients ->
+            val channel =
+                clients.channel("echo") {
+                    target = serverName
+                    tls = false
+                    circuitFailureThreshold = 2
+                }
+            repeat(2) { assertFailsWith<StatusRuntimeException> { call(channel) } }
+            now = now.plusSeconds(31)
+
+            val probe = assertFailsWith<StatusRuntimeException> { call(channel) }
+            assertEquals(Status.Code.CANCELLED, probe.status.code)
+
+            assertFailsWith<StatusRuntimeException> { call(channel) } // the next probe, which fails
+            assertEquals(4, calls.get())
+            assertFailsWith<StatusRuntimeException> { call(channel) }
+            assertEquals(4, calls.get(), "one failed probe is enough: the circuit was never closed")
         }
     }
 

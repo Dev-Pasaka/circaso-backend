@@ -23,6 +23,7 @@ import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
 import io.ktor.serialization.kotlinx.json.json
@@ -71,6 +72,7 @@ class VendorHttpClients(
                 connectTimeoutMillis = config.connectTimeout.toMillis()
                 requestTimeoutMillis = config.requestTimeout.toMillis()
             }
+            install(CallTimePlugin)
             defaultRequest { config.baseUrl?.let { url(it) } }
             if (config.webSockets) install(WebSockets) { pingIntervalMillis = config.pingInterval.toMillis() }
 
@@ -78,11 +80,18 @@ class VendorHttpClients(
             // so every attempt is logged, counted by the breaker, and a failing vendor is cut off between retries.
             install(HttpRequestRetry) {
                 maxRetries = config.maxAttempts - 1
-                retryOnExceptionIf { request, cause -> RetryPolicy.retryAfterException(request, cause) }
-                retryIf { request, response -> RetryPolicy.retryAfterStatus(request, response.status.value) }
-                delayMillis(
-                    respectRetryAfterHeader = true,
-                ) { retry -> RetryPolicy.backoffMillis(retry, retryBaseMillis) }
+                retryOnExceptionIf { request, cause ->
+                    RetryPolicy.retryAfterException(request, cause) &&
+                        request.attributes.callTime.choose(RetryPolicy.backoffMillis(retryCount, retryBaseMillis))
+                }
+                retryIf { request, response ->
+                    val retryAfter = response.headers[HttpHeaders.RetryAfter]
+                    RetryPolicy.retryAfterStatus(request, response.status.value) &&
+                        request.attributes.callTime.choose(
+                            RetryPolicy.waitMillis(retryAfter, RetryPolicy.backoffMillis(retryCount, retryBaseMillis)),
+                        )
+                }
+                delayMillis(respectRetryAfterHeader = false) { request.attributes.callTime.waitMillis }
             }
             install(CircuitBreakerPlugin) { this.breaker = breaker }
             if (config.webSockets) install(handshakeTimeout(vendor, config.handshakeTimeout))
