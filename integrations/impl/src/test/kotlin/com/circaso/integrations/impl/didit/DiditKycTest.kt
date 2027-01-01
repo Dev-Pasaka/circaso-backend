@@ -1,5 +1,9 @@
 package com.circaso.integrations.impl.didit
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.KycDeclineReason
@@ -12,6 +16,7 @@ import com.circaso.integrations.impl.text
 import com.circaso.shared.Resource
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.runBlocking
+import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -455,7 +460,14 @@ class DiditKycTest {
                         "AGE_BELOW_MINIMUM",
                     ),
                 "face_matches" to listOf("INJECTION_ATTACK_DETECTED", "FRAME_INJECTION_SUSPECTED"),
-                "ip_analyses" to listOf("DEVICE_FINGERPRINT_IN_BLOCKLIST", "IP_ADDRESS_IN_BLOCKLIST"),
+                "ip_analyses" to
+                    listOf(
+                        "DEVICE_FINGERPRINT_IN_BLOCKLIST",
+                        "IP_ADDRESS_IN_BLOCKLIST",
+                        "DEVICE_EMULATOR_DETECTED",
+                        "DEVICE_DEBUGGER_ATTACHED",
+                        "AUTOMATION_FRAMEWORK_DETECTED",
+                    ),
             )
         for ((check, risks) in refused) {
             for (risk in risks) assertEquals(KycDeclineReason.REFUSED, reason(check, risk), "$risk on $check")
@@ -463,9 +475,19 @@ class DiditKycTest {
     }
 
     @Test
-    fun `a risk we don't know, or one without its level, is taken as the strict case`() {
-        assertEquals(KycDeclineReason.REFUSED, reason("id_verifications", "SOMETHING_NEW"))
-        assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", "SOMETHING_NEW", level = "warning"))
+    fun `a risk we don't know refuses nobody by itself - the check that failed says why`() {
+        assertEquals(KycDeclineReason.DOCUMENT, reason("id_verifications", "SOMETHING_NEW"))
+        assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", "SOMETHING_NEW", level = null))
+        assertEquals(KycDeclineReason.FACE_MATCH, reason("face_matches", "SOMETHING_NEW", level = "warning"))
+        assertEquals(KycDeclineReason.OTHER, reason("ip_analyses", "SOMETHING_NEW"))
+        val attack =
+            """"liveness_checks":[{"status":"Declined","warnings":[{"risk":"SOMETHING_NEW"},""" +
+                """{"risk":"LIVENESS_FACE_ATTACK"}]}]"""
+        assertEquals(KycDeclineReason.REFUSED, reason(attack), "one we know still counts beside it")
+    }
+
+    @Test
+    fun `a risk we know without its level, or with a new one, is taken as a decline`() {
         assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", "DUPLICATED_FACE", level = null))
         assertEquals(KycDeclineReason.REFUSED, reason("ip_analyses", "DEVICE_APP_TAMPERED", level = "new"))
     }
@@ -477,9 +499,93 @@ class DiditKycTest {
         }
         // Somebody who is both a user and a merchant is a duplicate to Didit: that alone ends nothing.
         assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", "DUPLICATED_FACE", "warning"))
-        for (risk in listOf("POSSIBLE_FACE_IN_BLOCKLIST", "INJECTION_ATTACK_DETECTED")) {
+        for (risk in listOf("FACE_IN_BLOCKLIST", "INJECTION_ATTACK_DETECTED")) {
             assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", risk, "information"), risk)
         }
+        assertEquals(KycDeclineReason.REFUSED, reason("id_verifications", "ID_DOCUMENT_IN_BLOCKLIST", "information"))
+    }
+
+    @Test
+    fun `a possible face, an address or a device on a blocklist that was only noted ends nothing`() {
+        for (risk in listOf("POSSIBLE_FACE_IN_BLOCKLIST", "POSSIBLE_FRONT_CAMERA_FACE_IN_BLOCKLIST")) {
+            assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", risk, "information"), risk)
+            assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", risk, "warning"), risk)
+        }
+        val device = listOf("IP_ADDRESS_IN_BLOCKLIST", "DEVICE_FINGERPRINT_IN_BLOCKLIST", "DEVICE_EMULATOR_DETECTED")
+        for (risk in device) assertEquals(KycDeclineReason.OTHER, reason("ip_analyses", risk, "information"), risk)
+    }
+
+    @Test
+    fun `a screening hit counts only when it may have declined the session`() {
+        val face = """"face_matches":[{"status":"Declined"}]"""
+
+        fun screened(status: String, level: String) =
+            reason(
+                """"aml_screenings":[{"status":"$status","warnings":[{"risk":"POSSIBLE_MATCH_FOUND",""" +
+                    """"log_type":"$level"}]}],$face""",
+            )
+        assertEquals(KycDeclineReason.SCREENING, screened("Declined", "information"))
+        assertEquals(KycDeclineReason.SCREENING, screened("In Review", "warning"))
+        assertEquals(KycDeclineReason.FACE_MATCH, screened("Approved", "warning"), "screening itself passed")
+        assertEquals(KycDeclineReason.FACE_MATCH, screened("In Review", "information"), "only noted")
+    }
+
+    /** What the log says while a decision with [features] is read; every line's level and words. */
+    private fun logged(status: String, features: String): List<Pair<Level, String>> {
+        val lines = ListAppender<ILoggingEvent>().apply { start() }
+        val log = LoggerFactory.getLogger(DiditKyc::class.java) as Logger
+        log.addAppender(lines)
+        try {
+            decision("""{"session_id":"$sessionId","status":"$status","vendor_data":"user:42",$features}""")
+        } finally {
+            log.detachAppender(lines)
+        }
+        return lines.list.map { it.level to it.formattedMessage }
+    }
+
+    @Test
+    fun `a risk we don't know is told to the people on call, by name only when it looks like one`() {
+        fun warned(vararg risks: String) =
+            """"id_verifications":[{"status":"Approved","warnings":[""" +
+                risks.joinToString { """{"risk":"$it"}""" } + "]}]"
+
+        val told = logged("Approved", warned("SOMETHING_NEW", "AB1234567", "Jane Invented")).single()
+        assertEquals(Level.ERROR, told.first)
+        assertTrue("SOMETHING_NEW" in told.second && "withheld=2" in told.second, told.second)
+        assertFalse("AB1234567" in told.second || "Jane" in told.second, "it could be somebody's number or name")
+        assertEquals(Level.ERROR, logged("Declined", warned("SOMETHING_NEW")).first().first)
+        assertTrue(logged("Approved", warned("IMAGE_TOO_BLURRY")).isEmpty())
+    }
+
+    @Test
+    fun `a refusal is logged by its kind, with nothing about the person`() {
+        val features =
+            """"liveness_checks":[{"status":"Declined","warnings":[{"risk":"FACE_IN_BLOCKLIST"}]}],""" +
+                """"id_verifications":[{"status":"Declined","document_number":"12345678"}]"""
+        val line = logged("Declined", features).single()
+        assertEquals(Level.INFO, line.first)
+        assertTrue("reason=REFUSED" in line.second && "kinds=[BLOCKLIST]" in line.second, line.second)
+        for (secret in listOf("12345678", "user:42", sessionId)) assertFalse(secret in line.second)
+    }
+
+    @Test
+    fun `a device analysis of a shape we don't know never makes the decision unreadable`() {
+        val shapes =
+            listOf(
+                """{"status":"Approved"}""",
+                """"none"""",
+                """[{"status":"Approved","warnings":{"risk":"X"}}]""",
+                """["x",7]""",
+                """[{"status":["Approved"]}]""",
+            )
+        for (shape in shapes) {
+            val approved = decision("""{"session_id":"$sessionId","status":"Approved","ip_analyses":$shape}""")
+            assertEquals(KycStatus.APPROVED, (approved as Resource.Success).data.status, shape)
+            val features = """"face_matches":[{"status":"Declined"}],"ip_analyses":$shape"""
+            assertEquals(KycDeclineReason.FACE_MATCH, reason(features), shape)
+            assertEquals(Level.ERROR, logged("Approved", """"ip_analyses":$shape""").single().first, shape)
+        }
+        assertTrue(logged("Approved", """"ip_analyses":null""").isEmpty())
     }
 
     @Test

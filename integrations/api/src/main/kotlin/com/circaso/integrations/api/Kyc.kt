@@ -131,8 +131,8 @@ enum class KycDeclineReason {
     SCREENING,
 
     /**
-     * Another try must not be offered: a blocklist, an attack on the camera or the selfie, somebody else's identity,
-     * an age outside the limits, or a risk we don't know. Never said to the person as such.
+     * Another try must not be offered: a blocklist, an attack on the camera or the selfie, somebody else's identity or
+     * an age outside the limits. Never said to the person as such.
      */
     REFUSED,
     OTHER,

@@ -254,7 +254,16 @@ class DiditPersonRulesTest {
     @Test
     fun `the log names a code we don't know, and nothing that isn't shaped like one`() {
         val risks = listOf("SOMETHING_NEW", "IMAGE_TOO_BLURRY", "Invented Name 12345678", "")
-        assertEquals(setOf("SOMETHING_NEW"), DiditWarnings.unknownIn(risks.map { Warning(it) }))
+        val unknown = DiditWarnings.unknownIn(risks.map { Warning(it) })
+        assertEquals(setOf("SOMETHING_NEW") to 2, unknown.codes to unknown.withheld)
+    }
+
+    @Test
+    fun `a device analysis that can't be read hands nobody over`() {
+        val reply =
+            """{"status":"Approved","vendor_data":"user:1","ip_analyses":{"status":"Approved"}}"""
+        val read = personIn(reply).copy(idVerifications = listOf(idCard))
+        assertEquals(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_SUSPECT), DiditPersonRules.personOf(read))
     }
 
     @Test
