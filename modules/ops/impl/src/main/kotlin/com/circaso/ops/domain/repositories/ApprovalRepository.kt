@@ -77,4 +77,14 @@ interface ApprovalRepository {
     suspend fun adminsTold(told: Approval, at: Instant): Approval?
 
     suspend fun ownerTold(id: UUID, at: Instant): Approval?
+
+    /** The ADMINs whose email about [id] was taken, by staff id, with the time the last one to them gave. */
+    suspend fun adminsAnnounced(id: UUID): Map<UUID, Instant>
+
+    /** The email service took the email to [staffId], which gave [from]. */
+    suspend fun adminAnnounced(
+        id: UUID,
+        staffId: UUID,
+        from: Instant,
+    )
 }

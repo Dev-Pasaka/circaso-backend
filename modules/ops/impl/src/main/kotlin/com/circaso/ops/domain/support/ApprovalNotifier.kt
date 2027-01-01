@@ -5,6 +5,7 @@ import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
 import com.circaso.ops.domain.models.Approval
 import com.circaso.ops.domain.models.ApprovalAction
+import com.circaso.ops.domain.models.Staff
 import com.circaso.ops.domain.ports.ApprovalAlerts
 import com.circaso.ops.domain.repositories.ApprovalRepository
 import com.circaso.ramp.api.MerchantId
@@ -13,6 +14,7 @@ import com.circaso.shared.Resource
 import com.circaso.shared.StaffRole
 import com.circaso.shared.UserId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -39,6 +41,15 @@ class ApprovalNotifier(
     private val alerts: ApprovalAlerts,
     private val clock: Clock,
 ) {
+    /**
+     * [tell], for as long as the ADMIN who just asked can be kept waiting ([OpsSettings.noticeLimit]). The job sends
+     * the rest: an email cut off here is sent again with the same key, so it arrives once.
+     */
+    suspend fun tellBriefly(approval: Approval): Approval =
+        withTimeoutOrNull(settings.noticeLimit.toMillis()) { tell(approval) }
+            ?: trying(approval, alerts::adminsNotTold) { approvals.find(approval.id) }
+            ?: approval
+
     /** One try at whatever is missing, if it is due; the request as it stands after it. A failure never surfaces. */
     suspend fun tell(approval: Approval): Approval {
         val claimed = trying(approval, alerts::adminsNotTold) { claim(approval) } ?: return approval
@@ -53,38 +64,80 @@ class ApprovalNotifier(
         return approvals.claimNotices(approval.id, now, announcement(approval, now), now.plus(pause))
     }
 
-    /** The earliest confirmation the emails of this try give. */
+    /**
+     * The earliest confirmation the emails of this try give, which is never later than the real one: when 48 hours no
+     * longer fit before the long wait is over, it is that wait's own end, and telling the ADMINs doesn't move it.
+     */
     private fun announcement(approval: Approval, now: Instant): Instant {
         val waitsUntil = approval.waitsUntil ?: return approval.requested.at
         if (approval.notices.adminsToldAt != null || !waitsUntil.isAfter(now)) return waitsUntil
         val earliest = now.plus(settings.soleAdminWait)
-        return approval.notices.announcedFrom?.takeUnless { it.isBefore(earliest) }
-            ?: earliest.plus(settings.noticeSlack).truncatedTo(ChronoUnit.MINUTES)
+        val next = earliest.plus(settings.noticeSlack).truncatedTo(ChronoUnit.MINUTES)
+        return approval.notices.announcedFrom?.takeUnless { it.isBefore(earliest) } ?: minOf(next, waitsUntil)
     }
 
-    /** To every active ADMIN, those too new to confirm and the requester included. */
+    /**
+     * To every active ADMIN who hasn't had an email yet, those too new to confirm and the requester included. Nobody
+     * gets a second one while somebody else can't be reached; see [correct] for the only one there can be.
+     */
     private suspend fun tellAdmins(approval: Approval): Approval? {
         val from = approval.notices.announcedFrom
         if (approval.notices.adminsToldAt != null || from == null) return null
-        val isWaiting = approval.waitsUntil?.isAfter(clock.instant()) == true
         val announced =
-            if (isWaiting) {
+            if (approval.waitsUntil?.isAfter(clock.instant()) == true) {
                 approval.copy(waitsUntil = from, expiresAt = from.plus(settings.soleAdminWindow))
             } else {
                 approval
             }
-        val notice = Email.ResetRequestedAdmin(approval.requested.email, inWords(from), inWords(announced.expiresAt))
+        val told = approvals.adminsAnnounced(approval.id)
         val admins = roster.all(MAX_STAFF).filter { it.active && it.role == StaffRole.ADMIN }
-        val failures =
-            admins.mapNotNull { admin ->
-                val key = "approval-${approval.id}-${admin.id}-${from.epochSecond}"
-                (email.send(admin.email, notice, key) as? Resource.Error)?.error?.code
-            }
+        val missing = admins.filter { it.id !in told }
+        val outdated = admins.filter { it.id in told && told[it.id] != from }
+        // Late in the long wait the time no longer depends on who is reached.
+        val isCertain = approval.waitsUntil == null || !from.isBefore(approval.waitsUntil)
+
+        val failure = missing.mapNotNull { write(it, announced, from) }.firstOrNull()
         val at = clock.instant()
-        val isTooLate = isWaiting && from.isBefore(at.plus(settings.soleAdminWait))
-        if (failures.isEmpty() && !isTooLate) return approvals.adminsTold(announced, at)
-        alerts.adminsNotTold(approval, failures.firstOrNull() ?: TOO_LATE)
-        return null
+        val isTooLate = !isCertain && missing.isNotEmpty() && from.isBefore(at.plus(settings.soleAdminWait))
+        if (failure != null || isTooLate) {
+            alerts.adminsNotTold(approval, failure ?: TOO_LATE)
+            if (isCertain) correct(outdated, announced, from)
+            return null
+        }
+        return approvals.adminsTold(announced, at)?.also { correct(outdated, it, from) }
+    }
+
+    /**
+     * The second and last email an ADMIN can get: theirs gave an earlier time than the one that now holds. That is no
+     * reason to wait, as they heard of the request, so one that fails is only an alert.
+     */
+    private suspend fun correct(
+        outdated: List<Staff>,
+        approval: Approval,
+        from: Instant,
+    ) {
+        val failure = outdated.mapNotNull { write(it, approval, from) }.firstOrNull() ?: return
+        alerts.adminsNotTold(approval, failure)
+    }
+
+    /** The error code when the email service didn't take it. Each one it took is written down at once. */
+    private suspend fun write(
+        admin: Staff,
+        approval: Approval,
+        from: Instant,
+    ): String? {
+        val notice = Email.ResetRequestedAdmin(approval.requested.email, inWords(from), inWords(approval.expiresAt))
+        val key = "approval-${approval.id}-${admin.id}-${from.epochSecond}"
+        return when (val sent = email.send(admin.email, notice, key)) {
+            is Resource.Success -> {
+                approvals.adminAnnounced(approval.id, admin.id, from)
+                null
+            }
+
+            is Resource.Error -> {
+                sent.error.code
+            }
+        }
     }
 
     /** Never in anybody's way: whoever confirms sees that the owner wasn't told. */

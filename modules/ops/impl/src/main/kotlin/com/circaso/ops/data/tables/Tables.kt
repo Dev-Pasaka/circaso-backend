@@ -88,3 +88,11 @@ object ApprovalsTable : Table("ops.approvals") {
         uniqueIndex("approvals_pending_key", action, targetId, environment) { state inList listOf("OPEN", "CONFIRMED") }
     }
 }
+
+/** The ADMINs an approval was announced to, so that nobody gets the email again because of somebody else's. */
+object ApprovalNoticesTable : Table("ops.approval_notices") {
+    val approvalId = javaUUID("approval_id").references(ApprovalsTable.approvalId)
+    val staffId = javaUUID("staff_id")
+    val announcedFrom = timestamp("announced_from")
+    override val primaryKey = PrimaryKey(approvalId, staffId)
+}

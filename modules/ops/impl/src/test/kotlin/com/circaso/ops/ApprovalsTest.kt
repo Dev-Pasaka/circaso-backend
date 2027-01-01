@@ -203,6 +203,7 @@ class ApprovalsTest {
                 expiresAt = row.expiresAt.minus(by),
                 notices = row.notices.copy(announcedFrom = row.notices.announcedFrom?.minus(by)),
             )
+        harness.approvals.announced.replaceAll { _, from -> from.minus(by) }
     }
 
     @Test

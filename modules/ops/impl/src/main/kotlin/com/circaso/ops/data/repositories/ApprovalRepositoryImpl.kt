@@ -1,6 +1,7 @@
 package com.circaso.ops.data.repositories
 
 import com.circaso.infrastructure.api.Database
+import com.circaso.ops.data.tables.ApprovalNoticesTable
 import com.circaso.ops.data.tables.ApprovalsTable
 import com.circaso.ops.data.tables.StaffTable
 import com.circaso.ops.domain.models.Approval
@@ -36,6 +37,7 @@ import org.jetbrains.exposed.v1.r2dbc.insertIgnore
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.jetbrains.exposed.v1.r2dbc.update
 import org.jetbrains.exposed.v1.r2dbc.updateReturning
+import org.jetbrains.exposed.v1.r2dbc.upsert
 import org.slf4j.LoggerFactory
 import java.time.Instant
 import java.util.UUID
@@ -229,6 +231,30 @@ class ApprovalRepositoryImpl(private val database: Database) : ApprovalRepositor
         database.tx("approvals.owner-told") {
             change((ApprovalsTable.approvalId eq id) and ApprovalsTable.ownerToldAt.isNull()) { it[ownerToldAt] = at }
         }
+
+    override suspend fun adminsAnnounced(id: UUID): Map<UUID, Instant> =
+        database.tx("approvals.admins-announced") {
+            ApprovalNoticesTable
+                .selectAll()
+                .where { ApprovalNoticesTable.approvalId eq id }
+                .map { it[ApprovalNoticesTable.staffId] to it[ApprovalNoticesTable.announcedFrom] }
+                .toList()
+                .toMap()
+        }
+
+    override suspend fun adminAnnounced(
+        id: UUID,
+        staffId: UUID,
+        from: Instant,
+    ) {
+        database.tx("approvals.admin-announced") {
+            ApprovalNoticesTable.upsert {
+                it[approvalId] = id
+                it[ApprovalNoticesTable.staffId] = staffId
+                it[announcedFrom] = from
+            }
+        }
+    }
 
     private fun isUntold(now: Instant): Op<Boolean> =
         (ApprovalsTable.state eq ApprovalState.OPEN.name) and

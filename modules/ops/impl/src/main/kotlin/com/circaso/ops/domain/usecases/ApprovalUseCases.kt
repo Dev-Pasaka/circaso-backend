@@ -81,7 +81,7 @@ class RequestApproval(
                 }
             }
         return opened.map { written ->
-            val approval = notifier.tell(written)
+            val approval = notifier.tellBriefly(written)
             if (approval.waitsUntil != null) alerts.waitsForItsRequester(approval)
             rules.views(listOf(approval), actor).single()
         }

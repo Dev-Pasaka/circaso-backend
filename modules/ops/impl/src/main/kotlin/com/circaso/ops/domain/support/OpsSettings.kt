@@ -23,4 +23,6 @@ data class OpsSettings(
     val untoldWait: Duration = Duration.ofDays(7),
     /** An email says the time before it is sent: how long the sending may take and what it says still be true. */
     val noticeSlack: Duration = Duration.ofMinutes(15),
+    /** How long the answer to a request waits for its emails; `ops.approval-notices` sends the rest. */
+    val noticeLimit: Duration = Duration.ofSeconds(10),
 )

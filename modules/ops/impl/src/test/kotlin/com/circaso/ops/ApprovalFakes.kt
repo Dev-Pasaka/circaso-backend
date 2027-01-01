@@ -12,6 +12,8 @@ import com.circaso.ops.domain.models.Staff
 import com.circaso.ops.domain.repositories.ApprovalRepository
 import com.circaso.shared.DomainError
 import com.circaso.shared.Resource
+import kotlinx.coroutines.delay
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -136,6 +138,20 @@ class MemoryApprovals(private val staff: MemoryStaff) : ApprovalRepository {
             ?.takeIf { it.notices.ownerToldAt == null }
             ?.let { it.copy(notices = it.notices.copy(ownerToldAt = at)) }
             ?.also { rows[id] = it }
+
+    /** The time each admin was last told, by request and staff id. */
+    val announced = mutableMapOf<Pair<UUID, UUID>, Instant>()
+
+    override suspend fun adminsAnnounced(id: UUID) =
+        announced.filterKeys { (approval, _) -> approval == id }.mapKeys { (key, _) -> key.second }
+
+    override suspend fun adminAnnounced(
+        id: UUID,
+        staffId: UUID,
+        from: Instant,
+    ) {
+        announced[id to staffId] = from
+    }
 }
 
 /** Resend: what it took, by address, and what it refuses. */
@@ -148,11 +164,15 @@ class FakeMail : EmailGateway {
     val unset = mutableSetOf<EmailTemplate>()
     val failing = mutableSetOf<String>()
 
+    /** How long it takes over each. */
+    var pause: Duration = Duration.ZERO
+
     override suspend fun send(
         to: String,
         email: Email,
         idempotencyKey: String?,
     ): Resource<EmailReceipt> {
+        delay(pause.toMillis())
         if (email.template in unset || to in failing) return Resource.error(IntegrationError.Unavailable("Resend"))
         sent += Sent(to, email, idempotencyKey)
         return Resource.success(EmailReceipt("sent-${sent.size}", "fake"))

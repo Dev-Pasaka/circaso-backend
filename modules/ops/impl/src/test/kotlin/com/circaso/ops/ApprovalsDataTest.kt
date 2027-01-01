@@ -240,6 +240,21 @@ class ApprovalsDataTest {
         }
 
     @Test
+    fun `which admins were told of a request, and what, is kept for each`() =
+        runBlocking<Unit> {
+            val (asks, other) = admin("a@circaso.com") to admin("b@circaso.com")
+            val (asked, another) = request(asks) to request(asks)
+            open(asked)
+            open(another)
+            assertTrue(approvals.adminsAnnounced(asked.id).isEmpty())
+            approvals.adminAnnounced(asked.id, asks.id, now)
+            approvals.adminAnnounced(asked.id, other.id, now)
+            approvals.adminAnnounced(asked.id, other.id, until)
+            approvals.adminAnnounced(another.id, other.id, now)
+            assertEquals(mapOf(asks.id to now, other.id to until), approvals.adminsAnnounced(asked.id))
+        }
+
+    @Test
     fun `a request that is decided is announced to nobody`() =
         runBlocking<Unit> {
             val asks = admin("a@circaso.com")

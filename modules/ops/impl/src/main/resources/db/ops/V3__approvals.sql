@@ -38,3 +38,11 @@ CREATE TABLE ops.approvals (
 -- One request at a time for one action on one target; settles two admins asking at once.
 CREATE UNIQUE INDEX approvals_pending_key ON ops.approvals (action, target_id, environment)
     WHERE state IN ('OPEN', 'CONFIRMED');
+
+-- The ADMINs whose email about an approval was taken, so that nobody gets it again because of somebody else's.
+CREATE TABLE ops.approval_notices (
+    approval_id    uuid        NOT NULL REFERENCES ops.approvals (approval_id),
+    staff_id       uuid        NOT NULL,                -- as approvals.requested_by: maybe without a row in ops.staff
+    announced_from timestamptz NOT NULL,                -- the earliest time their last email gave
+    PRIMARY KEY (approval_id, staff_id)
+);
