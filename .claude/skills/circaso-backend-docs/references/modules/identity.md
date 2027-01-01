@@ -60,7 +60,15 @@ interface GroupMembership {
 }
 ```
 
-The contract never hands out a user's phone number, and events carry only `phoneHmac`: HMAC-SHA256 of the E.164 number under the phone-HMAC key in `Secrets`, the same key users uses for waiting contacts. A module can match a number it already holds, but never learns one it doesn't.
+```kotlin
+// The number an ACTIVE PERSON's account was verified with, only for payments (2027-01-01): a payment partner sends its
+// M-Pesa prompt there. Never logged, stored in the clear by the caller or put on an event; toString hides it.
+interface VerifiedPhones {
+    suspend fun of(userId: UserId): VerifiedPhone?
+}
+```
+
+Apart from `VerifiedPhones`, the contract never hands out a user's phone number, and events carry only `phoneHmac`: HMAC-SHA256 of the E.164 number under the phone-HMAC key in `Secrets`, the same key users uses for waiting contacts. A module can match a number it already holds, but never learns one it doesn't.
 
 ### Integrations used
 

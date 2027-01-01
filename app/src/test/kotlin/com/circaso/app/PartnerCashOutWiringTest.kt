@@ -261,6 +261,9 @@ class PartnerCashOutWiringTest {
             assertEquals("OFF", settings.offRampState, "$network")
             assertEquals(emptyList(), settings.offRampPartners, "$network")
             assertEquals(0, settings.ordersAllowed, "$network")
+            assertEquals("OFF", settings.onRampState, "$network")
+            assertEquals(emptyList(), settings.onRampPartners, "$network")
+            assertEquals(0, settings.onRampOrdersAllowed, "$network")
             assertEquals(emptyList(), admin.previewAccess(network).getOrNull(), "$network")
         }
         val mainnet = assertNotNull(admin.settings(Network.MAINNET).getOrNull())
@@ -304,7 +307,7 @@ class PartnerCashOutWiringTest {
 
             openMainnet(koin, "OFF")
             val jobs = koin.getAll<ScheduledJob>().filter { it.name.startsWith("payments.") }
-            assertEquals(4, jobs.size, "${jobs.map { it.name }}")
+            assertEquals(5, jobs.size, "${jobs.map { it.name }}")
             jobs.forEach { it.job() }
             assertEquals(emptyList(), fonbnk.calls.toList())
 

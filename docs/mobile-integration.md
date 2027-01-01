@@ -9,6 +9,14 @@ For **Claude Code working in the Circaso mobile app** (Kotlin Multiplatform: one
 - **Status words used below:** **READY** (backend finished, safe to build on), **DEV STUB** (the HTTP contract is final but a vendor behind it is faked on dev), **PARTIAL** (works, with a named gap), **MISSING** (not built in the backend; do not invent an endpoint).
 - If the backend says something different from this file, the backend wins: tell Pasaka and fix the file.
 
+> **Changed on 2027-01-01, buying through a payment partner (three new routes R11 to R13, new optional fields on R1, R2, R3, the order and `order.updated`, new error codes; additive, nothing changes for people on the merchant route). Built and switched off until staff open it:**
+> 1. **What it is.** For people staff open it to, "Buy USDC with M-Pesa" is sold by a company (the *partner*, first Fonbnk) instead of a merchant. **R1's `onRamp.route`** says which.
+> 2. **The app must say it can do it:** `acceptsPartner: true` on R2. Somebody on the partner route never gets a merchant's price, so without it R2 answers `ramp.partner_unavailable` and `canTrade` is false.
+> 3. **Making the order sends no M-Pesa request.** The person taps to have it sent (R11), and taps "I've paid" after paying (R12). `actions` on the order says which buttons to show.
+> 4. **New order states** for `route` `PARTNER`: `AWAITING_PAYMENT`, `CHECKING`, `DELAYED`, beside `CREATING`, `PAID`, `COMPLETED`, `REFUNDING`, `REFUNDED`, `EXPIRED`, `CANCELLED`, `FAILED`, `REVIEW`.
+> 5. **Never say "you weren't charged"** unless `charge` is `NONE`.
+> 6. All of it is in section 7, "Buying through a payment partner".
+
 > **Changed on 2026-12-31, cash-out through a payment partner (one new route pair R10, new optional fields on R1, R2 and the order, new error codes; additive, nothing changes for people on the merchant route). The backend is built and stays switched off until staff open it:**
 > 1. **What it is.** For people staff open it to, "Sell USDC for M-Pesa" is paid by a company (the *partner*, first Fonbnk) instead of a Circaso merchant. Same routes (R1, R2, R4 to R7), same W4, same state names. **R1's `offRamp.route`** says which: `MERCHANT` (or missing: today's flow, untouched) or `PARTNER`. A person on the partner route never falls back to merchants.
 > 2. **Two things to do once before the first sale:** agree to share some details with the partner (**R10**, new), and, if `offRamp.partner.emailConfirmed` is false, **"Confirm your email to continue"**, one Google or Apple sign-in with the existing I1 and I2.
@@ -721,11 +729,14 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `POST /v1/ramp/kyc`<br>**R0** Verify identity (start or continue) | `app` | — → KycResponse | **READY** | Send an `Idempotency-Key`. `{ status, required, canStart, reason, retryAt, submitted, session }`. While `session` is not null a check is open: start Didit's SDK with `session.sessionToken` (`session.url` is the hosted page, the fallback); both work until `session.expiresAt`. Calling again returns the **same** open check. With `session: null` there is nothing to do now (`VERIFIED`, `IN_REVIEW`, `PENDING` with `submitted: true`: finished and waiting for the decision, or a decline trying again can't fix). **Works whatever the ramp's state** (`OFF`, `PREVIEW`, KYC not required): verifying is not a trade. Errors: `ramp.account_restricted`, `ramp.blocked`, `ramp.kyc_attempts_exceeded` (429), `ramp.kyc_unavailable` (502), `ramp.kyc_not_configured` (503). See "Identity verification (KYC)" below. |
 | `GET /v1/ramp/kyc`<br>**R0** My identity verification | `app` | — → VerificationDto | **READY** | `{ status, required, canStart, reason, retryAt, submitted }`, the same as R1's `verification`. **Call it when the SDK closes**, and keep calling it while the "we're checking" screen is open: while a check is undecided it asks Didit itself (at most every 5 s), so `submitted` and then the outcome show at once, before the frame. Never returns a link. Works whatever the ramp's state, so the profile can show it to everyone; `canStart` is false for a barred person. No error of its own (where verification isn't set up it still answers the state; R0 `POST` is what says `ramp.kyc_not_configured`). |
 | `GET /v1/ramp`<br>**R1** Can I buy or sell now | `app` | — → RampStatusResponse | **READY** | **Selling (2026-11-23):** `offRamp` `{ open, merchantOnline, canSell, limits }` on its own switch; `offRampAvailable` is `canSell`. Answers when either buying or selling is open to the person; `canTrade` stays buying's. `canTrade` is every gate at once (verified or not required, not blocked, account active, a merchant online, no open order). **`verification`** `{ status, required, canStart, reason, retryAt, submitted }` is the identity check in full (`submitted`: finished by the person, waiting for the decision); **`blocked`** is a bar on the account or its identity. `kyc` (`VERIFIED` \| `NONE` \| `NOT_REQUIRED`) is the short form older apps read. Also `accountActive`, `merchantOnline`, `openOrderId`, `limits`, `feePercent`, `blockchains`. **Fee bands (2026-11-24, additive):** `feeBands` (buying, by the KES paid) and `offRamp.feeBands` (selling, by the KES value of what is sold), each `[{ "from": Amount, "to": Amount | null, "feePercent": "1.5" }]`: the band an amount falls in sets the rate for all of it. `feePercent` is now buying's first band; always show the quote's own `feePercent`, which is the one that applies. `403 ramp.unavailable`: neither buying nor selling is open to this person: hide the feature. |
-| `POST /v1/ramp/quotes`<br>**R2** Price an amount | `app` | QuoteRequest → QuoteResponse | **READY** | `{ direction: "ON_RAMP", blockchain, fiat: { amount } }` (whole shillings) or `crypto: { amount }`. The `fee` is inside `pay`, and so (since 2026-11-24) is `providerFee`, PayHero's fee for the prompt: `fiat` is the total prompted, with the fee taken out of it; `crypto` adds the fee on top. **Selling** (`direction: "OFF_RAMP"`): see "Selling USDC for M-Pesa" below; adds `providerFee` and `worth`, and `ramp.payout_fee_unavailable`. Reserves nothing. Errors: `ramp.unavailable`, `ramp.blocked`, `ramp.kyc_required`, `ramp.account_restricted`, `ramp.chain_unsupported`, `ramp.amount_invalid`, `ramp.limit_exceeded`, `ramp.offramp_unavailable`, `ramp.pricing_unavailable`. |
+| `POST /v1/ramp/quotes`<br>**R2** Price an amount | `app` | QuoteRequest → QuoteResponse | **READY** | **Buying through a payment partner** needs `acceptsPartner: true` (2027-01-01, its own part below). `{ direction: "ON_RAMP", blockchain, fiat: { amount } }` (whole shillings) or `crypto: { amount }`. The `fee` is inside `pay`, and so (since 2026-11-24) is `providerFee`, PayHero's fee for the prompt: `fiat` is the total prompted, with the fee taken out of it; `crypto` adds the fee on top. **Selling** (`direction: "OFF_RAMP"`): see "Selling USDC for M-Pesa" below; adds `providerFee` and `worth`, and `ramp.payout_fee_unavailable`. Reserves nothing. Errors: `ramp.unavailable`, `ramp.blocked`, `ramp.kyc_required`, `ramp.account_restricted`, `ramp.chain_unsupported`, `ramp.amount_invalid`, `ramp.limit_exceeded`, `ramp.offramp_unavailable`, `ramp.pricing_unavailable`. |
 | `POST /v1/ramp/onramp/orders`<br>**R3** Buy | `app` | StartOnRampRequest → OrderResponse | **READY** | `{ quoteId, phone }`; `phone` must be the account's own verified number. Sends the M-Pesa prompt. The same quote again returns the same order and no second prompt. Errors: the R2 gates, `ramp.quote_not_found`, `ramp.quote_expired` (ask R2 again), `ramp.order_in_progress`, `ramp.phone_not_yours`, `ramp.wallet_required`, `ramp.too_many_prompts`, `ramp.limit_exceeded`, `ramp.no_merchant_available`, `ramp.merchant_unavailable` (409: the payment couldn't be started with any seller; nothing was taken, no prompt was sent; offer "Try again" with a new quote), `ramp.collections_unavailable` (502: M-Pesa is out of reach), `ramp.custody_unavailable`. |
 | `GET /v1/ramp/orders/{orderId}`<br>**R4** One order | `app` | — → OrderResponse | **READY** | `state`: `RESERVED`, `PAYMENT_REQUESTED`, `PAID`, `RELEASING`, `COMPLETED`, `EXPIRED`, `CANCELLED`, `FAILED`, `REVIEW` (a person at Circaso is looking; point to Support). `txHash` once completed. A sale has its own states, `deposit`, `providerFee` and `receipt`: see below. |
 | `POST /v1/ramp/offramp/orders`<br>**R7** Sell USDC for M-Pesa | `app` | StartOffRampRequest → OrderResponse | **READY** (2026-11-23) | `{ quoteId, phone }` from an `OFF_RAMP` quote; answers `AWAITING_TRANSFER` with `deposit` (where and what to send with W4). See "Selling USDC for M-Pesa" below. |
 | `GET` and `POST /v1/ramp/offramp/consent`<br>**R10** Agree to share details with the payment partner | `app` | `GET`: — → ConsentResponse; `POST`: ConsentRequest → ConsentResponse | **READY** (2026-12-31; off until staff open it) | Only when R1's `offRamp.route` is `PARTNER`. The wording comes from the server with its `version`; `POST { version }` records the agreement. Errors: `ramp.offramp_unavailable`, `ramp.consent_outdated`, `request.malformed`. See "Selling through a payment partner". |
+| `POST /v1/ramp/orders/{orderId}/prompt`<br>**R11** Send the M-Pesa request | `app` | — → OrderResponse | **READY** (2027-01-01; off until staff open it) | Only for a purchase with `route` `PARTNER`, while `actions.sendPrompt` or `actions.sendAgain` is true. Errors: `ramp.order_not_found`, `ramp.prompt_not_available`, `ramp.blocked`, `ramp.partner_unavailable`. See "Buying through a payment partner". |
+| `POST /v1/ramp/orders/{orderId}/confirm`<br>**R12** I've paid | `app` | — → OrderResponse | **READY** (as R11) | Only on the person's tap, while `actions.confirm` is true. Errors: `ramp.order_not_found`, `ramp.confirm_not_available`, `ramp.partner_unavailable`. |
+| `POST /v1/ramp/orders/{orderId}/mpesa-code`<br>**R13** The M-Pesa code, for support | `app` | MpesaCodeRequest → OrderResponse | **READY** (as R11) | `{ code }`, ten letters and digits, while `actions.mpesaCode` is true. Changes nothing about the order. Errors: `ramp.order_not_found`, `ramp.mpesa_code_invalid`, `ramp.mpesa_code_not_needed`. |
 | `GET /v1/ramp/orders`<br>**R5** My orders | `app` | — → OrdersResponse | **READY** | Newest first; `?limit=` (≤200), `?cursor=` from the previous page's `next`. |
 | `POST /v1/ramp/orders/{orderId}/cancel`<br>**R6** Cancel before paying | `app` | — → OrderResponse | **READY** | While the prompt is still open on the phone it answers `ramp.order_not_cancellable`: dismissing the prompt ends the order by itself. A sale: only while `AWAITING_TRANSFER` and before your transfer was confirmed. |
 
@@ -1079,6 +1090,74 @@ The same quote again returns the same order. `deposit` is there only while `AWAI
 | anything else | `PAYING_OUT`, then `COMPLETED` within about half a minute, with a `receipt` |
 
 Not sending at all gives `EXPIRED`. The dev server never offers it.
+
+#### Buying through a payment partner (2027-01-01)
+
+**Status: ready; off everywhere until staff open it to a person.** The person pays the partner from **their own verified M-Pesa number**, and the partner sends USDC to their own Circaso wallet.
+
+**The flow.** R1 (`onRamp.route` is `PARTNER`) → identity verified (R0, as today) → R2 with `acceptsPartner: true` → R3 → R11 → the person enters their M-Pesa PIN → R12 → frames.
+
+**R1** gains `onRamp`:
+
+```json
+"onRamp": {
+  "open": true, "canBuy": true, "route": "PARTNER",
+  "partner": {
+    "name": "Fonbnk", "blockchains": ["BASE"],
+    "limits": { "payMin": { "unit": "KES", "amountMinor": "10000", "amount": "100" }, "payMax": { }, "payStep": null,
+                "receiveMin": { "unit": "USDC", "amountMinor": "1000000", "amount": "1" }, "receiveMax": { } }
+  }
+}
+```
+
+- Use `onRamp.canBuy` for the Buy button, and keep `canTrade` for a server without `onRamp`. It is false while the person has an open order in either direction: open `openOrderId`.
+- `partner.limits` null, or `partner` null with `route` `PARTNER`: the partner can't sell just now and `canBuy` is false. Show "Buying isn't available right now. Try again soon." There is no merchant instead.
+
+**R2.** Send `acceptsPartner: true`. **`route` on the answer** is `PARTNER` for these people and `MERCHANT` for everybody else; sending the field is harmless for them. For `PARTNER`: `rate` is the shillings for each USDC after every fee, `partnerFees` lists the fees already inside `pay`, `fee` and `providerFee` are `0`, and `maskedPhone` is the number that will be asked to pay. The person can't choose another number.
+
+**R3.** `{ quoteId }`; `phone` is ignored for a partner's price. The order comes back `AWAITING_PAYMENT`, or `CREATING` when the partner hasn't answered yet: wait for the frame, or read R4. **No M-Pesa request has been sent.** The same quote again returns the same order.
+
+**`actions`** on the order decides every button. Read it from each answer and frame-driven reload; never work it out from the state.
+
+| Field | Button |
+| --- | --- |
+| `sendPrompt` | "Send M-Pesa request" (R11), the first one |
+| `sendAgain` (from `sendAgainAt`) | "Send it again" (R11) |
+| `confirm` (from `confirmAt`) | "I've paid" (R12). Only ever on the person's tap |
+| `cancel` | "Cancel" (R6) |
+| `mpesaCode` | "Enter your M-Pesa code" (R13), for support |
+
+When a `...At` time arrives, read R4 again rather than switching the button on yourself. **If R11 answers 200 with `sendPrompt` and `sendAgain` both false, the request may be on its way:** say "Check your phone for the M-Pesa request". Never send it again by yourself, also not after a timeout.
+
+| State | Means | Show |
+| --- | --- | --- |
+| `CREATING` | Being set up with the partner | "Preparing your order…" |
+| `AWAITING_PAYMENT` | The partner waits for the M-Pesa payment | The buttons in `actions`, and a countdown to `expiresAt` |
+| `CHECKING` | The person said they paid, or the partner is checking | "Checking your payment…" Promise no time |
+| `PAID` | The partner has the shillings | "Payment received. Your USDC is on its way." |
+| `DELAYED` | The same, and it takes longer | "This is taking longer than usual. We'll tell you when it's done." |
+| `COMPLETED` | The partner sent the USDC; `txHash` when known | "Your USDC is here." The wallet's own `payment.received` is the push |
+| `REFUNDING`, `REFUNDED` | The USDC couldn't be sent; the shillings go, or went, back | "Your M-Pesa payment is on its way back" / "has been sent back" |
+| `EXPIRED`, `CANCELLED`, `FAILED` | Ended without a payment the partner knows of | By `charge`, below |
+| `REVIEW` | A person at Circaso is looking | "We're checking this with the payment company." Offer R13 and Support |
+
+**`charge`** is what is known about the person's money: `NONE` (the partner never had the order: only then say "You weren't charged"), `UNKNOWN` ("If you paid, don't pay again. We're still checking for your payment."), `CHARGED`, `RETURNED`. An order that ended can still move for **7 days** if a late payment turns up, also while a newer order is open: take each `order.updated` by its `orderId`.
+
+**R6** is done only when the partner says so: the answer can still be `AWAITING_PAYMENT` with `actions.cancel` false, and a request on the phone can still be paid until then.
+
+**Frames and pushes.** `order.updated` has `route: "PARTNER"`. With `reminder: "DID_YOU_PAY"` nothing moved: a request went out, the time is nearly over, and the person is asked once. Pushed for that, and for `FAILED`, `EXPIRED`, `REFUNDING` and `REFUNDED`.
+
+| Code | When | Show |
+| --- | --- | --- |
+| `ramp.partner_kyc_required` (403) | R2, R3: the partner wants to check the person's identity on its own page | "Our payment partner needs to check your identity first." |
+| `ramp.partner_kyc_refused` (403) | R2, R3: the partner doesn't take this amount from this person now | The server's `message` |
+| `ramp.phone_unsupported` (400) | The account's number isn't a Safaricom one | The server's `message` |
+| `ramp.limit_exceeded` (400) | Outside the partner's live limits, on either side | The server's `message`; read R1 again |
+| `ramp.price_changed` (409) | R3: the partner didn't keep the price | R2 again. No M-Pesa request went out |
+| `ramp.partner_unavailable` (502) | The partner can't be reached or can't take this now; or R2 without `acceptsPartner`. After R3, read R1: open `openOrderId` if there is one | "Buying isn't available right now." Never a retry of R11 or R12 by itself |
+| `ramp.prompt_not_available` (409) | R11 when `actions` doesn't allow it | Read R4 |
+| `ramp.confirm_not_available` (409) | R12 too early, or the order moved | Read R4 |
+| `ramp.mpesa_code_invalid` (400), `ramp.mpesa_code_not_needed` (409) | R13 | The server's `message` |
 
 ### Group wallets (Spaces phase 2)
 
