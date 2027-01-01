@@ -3,6 +3,7 @@ package com.circaso.identity.domain.models
 import com.circaso.identity.api.AccountKind
 import com.circaso.identity.api.AccountStatus
 import com.circaso.identity.api.SessionId
+import com.circaso.integrations.api.SocialIdentity
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.DeviceId
 import com.circaso.shared.PhoneNumber
@@ -42,7 +43,33 @@ data class ProviderLink(
     val subject: String,
     val email: String?,
     val linkedAt: Instant,
-)
+    /** Whether the provider said [email] is verified; false for a login without an email. */
+    val emailVerified: Boolean = false,
+) {
+    companion object {
+        /** The login [identity] proves, as an account's link made at [linkedAt]. */
+        fun of(
+            userId: UserId,
+            identity: SocialIdentity,
+            linkedAt: Instant,
+        ) = ProviderLink(
+            userId = userId,
+            provider = identity.provider,
+            subject = identity.subject,
+            email = identity.email,
+            linkedAt = linkedAt,
+            emailVerified = identity.email != null && identity.emailVerified,
+        )
+    }
+}
+
+/**
+ * A verified email a sign-in brought that isn't the one stored for its login. It is stored only once that sign-in has
+ * given an app session: until then the token alone must not move where the owner's security alerts go.
+ */
+class SignInEmailChange(val provider: SocialProvider, val subject: String, val email: String) {
+    override fun toString(): String = "SignInEmailChange(***)"
+}
 
 enum class DeviceStatus { ACTIVE, REPLACED, REMOVED }
 
@@ -130,7 +157,20 @@ data class SecurityEvent(
     val detail: String?,
 )
 
-enum class RecoveryStatus { RECEIVED, VERIFYING, NOTICE_SENT, RELINKED, REJECTED, CANCELLED }
+enum class RecoveryStatus {
+    RECEIVED,
+    VERIFYING,
+    NOTICE_SENT,
+    RELINKED,
+    REJECTED,
+    CANCELLED,
+    ;
+
+    companion object {
+        /** Still being decided: the person who asked must keep the account that holds their new login. */
+        val OPEN = setOf(RECEIVED, VERIFYING, NOTICE_SENT)
+    }
+}
 
 data class SupportRecovery(
     val userId: UserId,

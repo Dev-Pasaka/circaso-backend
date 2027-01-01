@@ -24,6 +24,7 @@ import com.circaso.ramp.domain.repositories.QuoteRepository
 import com.circaso.ramp.domain.support.Engine
 import com.circaso.ramp.domain.support.Gates
 import com.circaso.ramp.domain.support.KesWithdrawals
+import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.Periods
 import com.circaso.ramp.domain.support.RoutingCommand
 import com.circaso.ramp.domain.support.SaleFlow
@@ -58,6 +59,7 @@ class StartOffRamp(
     private val engine: Engine,
     private val kesFloat: KesFloat,
     private val clock: Clock,
+    private val partners: PartnerRoute,
 ) {
     suspend operator fun invoke(command: StartOffRampCommand): Resource<OrderView> {
         val now = clock.instant()
@@ -77,7 +79,9 @@ class StartOffRamp(
             return Resource.error(RampError.QuoteNotFound)
         }
         if (quote.direction != Direction.OFF_RAMP) return Resource.error(RampError.QuoteNotFound)
-        if (orders.openOf(command.userId) != null) return Resource.error(RampError.OrderInProgress)
+        if (orders.openOf(command.userId) != null || partners.openOrderId(command.userId) != null) {
+            return Resource.error(RampError.OrderInProgress)
+        }
         // Only the account's own verified number is paid: a sale never pays out to anyone else.
         if (accounts.resolvePhones(setOf(command.phone))[command.phone] != command.userId) {
             return Resource.error(RampError.PhoneNotYours)
@@ -208,17 +212,20 @@ class StartOffRamp(
  * The wallet's `wallet.TransferConfirmed` for a transfer that names a ramp order (W4 `rampOrderId`): the sale's
  * funding is recorded and checked with the custodian ([SaleFunding]), then paid out at once when this node can. A
  * repeated event changes nothing: the transfer is recorded once and the guards hold. A transfer that names an order
- * the ramp doesn't have moved real USDC somewhere: the people on call are told.
+ * neither the ramp nor payments has moved real USDC somewhere: the people on call are told.
  */
 class HandleSaleTransfer(
     private val orders: OrderRepository,
     private val funding: SaleFunding,
     private val payouts: SalePayouts,
     private val alerts: RampAlerts,
+    private val partners: PartnerRoute,
 ) {
     suspend operator fun invoke(rampOrderId: UUID, transferId: UUID): Resource<Unit> {
         val order = orders.find(RampOrderId(rampOrderId))
         if (order == null) {
+            // A payment partner's order (E3): payments hears the same event.
+            if (partners.cashOut?.isOrder(rampOrderId) == true) return Resource.success(Unit)
             alerts.stuck("transfer $transferId for order $rampOrderId", "unknown_ramp_order")
             return Resource.success(Unit)
         }

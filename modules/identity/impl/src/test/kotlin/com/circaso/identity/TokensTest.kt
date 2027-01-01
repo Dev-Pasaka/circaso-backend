@@ -19,6 +19,7 @@ import java.time.ZoneOffset
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 
 /**
@@ -126,4 +127,21 @@ class TokensTest {
         assertNull(tokens.verify(sign(header, payload.replace(",\"ver\":3", ""))), "missing ver")
         assertNull(tokens.verify(sign(header, payload, otherKey)), "wrong signature")
     }
+
+    @Test
+    fun `the refresh secret that follows a token is the same on every instance and needs the server's key`() {
+        val token = "rt_$sessionId.secret"
+        val sameKey = Ed25519Tokens(secrets, local = false, clock = clock)
+        val otherKey = Ed25519Tokens(noSecrets, local = true, clock = clock)
+
+        assertEquals(tokens.nextRefreshSecret(token), sameKey.nextRefreshSecret(token))
+        assertEquals(43, tokens.nextRefreshSecret(token).length, "32 bytes, as a random secret has")
+        assertNotEquals(tokens.nextRefreshSecret(token), tokens.nextRefreshSecret("${token}x"))
+        assertNotEquals(tokens.nextRefreshSecret(token), otherKey.nextRefreshSecret(token))
+    }
+
+    private val noSecrets =
+        object : Secrets {
+            override fun get(name: String): String? = null
+        }
 }

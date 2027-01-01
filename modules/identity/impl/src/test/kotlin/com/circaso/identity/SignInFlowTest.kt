@@ -9,7 +9,9 @@ import com.circaso.identity.domain.models.DeviceProof
 import com.circaso.identity.domain.models.DeviceStatus
 import com.circaso.identity.domain.models.NextStep
 import com.circaso.identity.domain.models.RefreshCommand
+import com.circaso.identity.domain.models.RefreshedSession
 import com.circaso.identity.domain.models.RegisterDeviceCommand
+import com.circaso.identity.domain.models.SignInCommand
 import com.circaso.identity.domain.models.StartPhoneCommand
 import com.circaso.identity.domain.models.VerifyCarrierCommand
 import com.circaso.identity.domain.models.VerifyCodeCommand
@@ -17,17 +19,22 @@ import com.circaso.identity.domain.ports.AttestationMode
 import com.circaso.identity.domain.support.DeviceProofs
 import com.circaso.integrations.api.EmailTemplate
 import com.circaso.integrations.api.SocialProvider
+import com.circaso.shared.CircasoJson
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.Scope
 import com.circaso.shared.decode
+import com.circaso.web.DefaultResponse
+import com.circaso.web.toDefaultResponse
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.serializer
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SignInFlowTest {
@@ -245,12 +252,13 @@ class SignInFlowTest {
             val sessionId = copied.principalOf(session.accessToken).sessionId
             val refresh = session.refreshToken!!
 
-            suspend fun use(token: String) {
+            suspend fun use(token: String): Resource<RefreshedSession> {
                 val stamp = DeviceProof(Instant.now(), ByteArray(0))
                 val proof = DeviceProof(stamp.timestamp, phone.sign(DeviceProofs.refreshPayload(token, stamp)))
-                copied.refresh(RefreshCommand(token, phone.deviceId, proof))
+                return copied.refresh(RefreshCommand(token, phone.deviceId, proof))
             }
-            use(refresh)
+            val newer = use(refresh).data().session.refreshToken!!
+            use(newer)
             assertTrue(copied.store.events.none { it.type == SignedOut.TYPE }, "a refresh keeps the session")
             use(refresh)
             use(refresh)
@@ -281,9 +289,11 @@ class SignInFlowTest {
             assertNotEquals(oldRefresh, rotated.session.refreshToken)
             assertEquals(Scope.AGENT, h.principalOf(rotated.agentSession.accessToken).scope)
 
-            // The old token again: someone holds a copy, so the whole session ends, the new token included.
+            // The first token after the second was used: someone holds a copy, so the whole session ends, the newest
+            // token included. (The first alone may come back for a while: `LostRefreshAnswerTest`.)
+            val newest = h.refresh(command(rotated.session.refreshToken!!)).data()
             assertEquals("identity.session_revoked", h.refresh(command(oldRefresh)).errorCode())
-            assertEquals("identity.session_revoked", h.refresh(command(rotated.session.refreshToken!!)).errorCode())
+            assertEquals("identity.session_revoked", h.refresh(command(newest.session.refreshToken!!)).errorCode())
         }
 
     @Test
@@ -340,6 +350,78 @@ class SignInFlowTest {
                 h.startPhone(StartPhoneCommand(onboarding, phone("+254733000111"))).errorCode(),
             )
         }
+
+    @Test
+    fun `signing in to a deleted account says whose it was, to its own login only, and nothing else`() =
+        runTest {
+            val h = Harness()
+            val amina = Phone()
+            val own = h.signUp("amina", amina, number)
+            h.signUp("brian", Phone(), "+254733000111")
+            h.delete(h.principalOf(own.session.accessToken)).data()
+
+            // On a phone that never held the account, without its device proof: the login alone proves whose it is.
+            val refused = h.signInWithProvider(h.command("dev:amina:amina@example.com:Amina", Phone()))
+            val envelope = (refused as Resource.Error).error.toDefaultResponse<Unit>()
+            val json = CircasoJson.encodeToString(DefaultResponse.serializer(Unit.serializer()), envelope)
+            assertEquals(
+                """{"httpStatusCode":404,"status":false,"message":"This account was deleted.",""" +
+                    """"code":"identity.account_deleted","details":{"retryAfterSeconds":null,"fields":[],""" +
+                    """"userId":"${own.account.userId}"},"requestId":null,"data":null}""",
+                json,
+            )
+
+            val unproven = h.signInWithProvider(h.command("forged:amina", amina))
+            assertEquals("identity.provider_token_invalid", unproven.errorCode())
+            assertNull((unproven as Resource.Error).error.details)
+            assertEquals(NextStep.VERIFY_PHONE, h.signIn("stranger", amina).next, "another login learns nothing")
+        }
+
+    @Test
+    fun `a sign-in refused for another reason names no account`() =
+        runTest {
+            for (status in listOf(AccountStatus.SUSPENDED, AccountStatus.BLOCKED, AccountStatus.RECOVERY_PENDING)) {
+                val h = Harness()
+                val phone = Phone()
+                val account = h.signUp("amina", phone, number).account
+                h.store.accounts[account.userId] =
+                    h.store.accounts
+                        .getValue(account.userId)
+                        .copy(status = status)
+
+                val refused = h.signInWithProvider(h.command("dev:amina:amina@example.com:Amina", phone))
+                assertNull((refused as Resource.Error).error.details, "$status")
+            }
+        }
+
+    @Test
+    fun `registering a phone on a deleted account names no account`() =
+        runTest {
+            val h = Harness()
+            val phone = Phone()
+            val account = h.signUp("amina", phone, number).account
+            val onboarding = h.principalOf(h.signIn("amina", phone).session.accessToken)
+            h.delete(onboarding).data()
+
+            val command =
+                RegisterDeviceCommand(
+                    onboarding,
+                    phone.deviceId,
+                    phone.publicKey,
+                    "ES256",
+                    null,
+                    null,
+                    "android",
+                    "Pixel",
+                    "1.0.0",
+                )
+            val refused = h.registerDevice(command)
+            assertEquals("identity.account_deleted", refused.errorCode(), "${account.status}")
+            assertNull((refused as Resource.Error).error.details)
+        }
+
+    private suspend fun Harness.command(idToken: String, phone: Phone) =
+        SignInCommand(SocialProvider.GOOGLE, idToken, nonce(), null, phone.info(), null)
 
     @Test
     fun `one number belongs to one account`() =

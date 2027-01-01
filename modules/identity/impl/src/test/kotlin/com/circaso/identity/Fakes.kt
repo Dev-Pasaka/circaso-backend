@@ -12,11 +12,13 @@ import com.circaso.identity.domain.models.GroupKeyPosition
 import com.circaso.identity.domain.models.KeyBackupRoot
 import com.circaso.identity.domain.models.PinVault
 import com.circaso.identity.domain.models.ProviderLink
+import com.circaso.identity.domain.models.RecoveryStatus
 import com.circaso.identity.domain.models.SavedNames
 import com.circaso.identity.domain.models.SecurityEvent
 import com.circaso.identity.domain.models.SecurityEventType
 import com.circaso.identity.domain.models.Session
 import com.circaso.identity.domain.models.SessionStatus
+import com.circaso.identity.domain.models.SignInEmailChange
 import com.circaso.identity.domain.models.SupportRecovery
 import com.circaso.identity.domain.ports.Hints
 import com.circaso.identity.domain.ports.IdentityCache
@@ -153,12 +155,20 @@ class MemoryStore :
         val due =
             accounts.values
                 .filter { it.status == AccountStatus.PENDING_PHONE && it.createdAt < createdBefore }
+                .filterNot { hasOpenRecovery(it.userId) }
                 .take(limit)
         due.forEach { account ->
             accounts.remove(account.userId)
             links.removeAll { it.userId == account.userId }
         }
         return due.size
+    }
+
+    private fun hasOpenRecovery(userId: UserId): Boolean {
+        val open = recoveries.values.filter { it.status in RecoveryStatus.OPEN }
+        return links.any { link ->
+            link.userId == userId && open.any { it.newProvider == link.provider && it.newSubject == link.subject }
+        }
     }
 
     override suspend fun dueForDeletion(now: Instant, limit: Int) =
@@ -182,11 +192,36 @@ class MemoryStore :
 
     override suspend fun claim(link: ProviderLink): Boolean {
         val owner = ownerOf(link.provider, link.subject)
-        if (owner != null) return owner == link.userId
+        if (owner != null && owner != link.userId) return false
+        if (owner != null) {
+            val email = link.email ?: return true
+            if (refreshEmailVerified(link.provider, link.subject, email, link.emailVerified)) {
+                replaceEmail(link.userId, SignInEmailChange(link.provider, link.subject, email))
+            }
+            return true
+        }
         links.removeAll { it.userId == link.userId && it.provider == link.provider }
         links += link
         return true
     }
+
+    override suspend fun refreshEmailVerified(
+        provider: SocialProvider,
+        subject: String,
+        email: String,
+        verified: Boolean,
+    ): Boolean {
+        val stored = links.firstOrNull { it.provider == provider && it.subject == subject } ?: return false
+        if (!stored.email.equals(email, ignoreCase = true)) return verified
+        links.replaceAll { if (it == stored) it.copy(emailVerified = verified) else it }
+        return false
+    }
+
+    override suspend fun replaceEmail(userId: UserId, change: SignInEmailChange) =
+        links.replaceAll {
+            val isLogin = it.userId == userId && it.provider == change.provider && it.subject == change.subject
+            if (isLogin) it.copy(email = change.email, emailVerified = true) else it
+        }
 
     override suspend fun links(userId: UserId) = links.filter { it.userId == userId }
 
@@ -302,6 +337,7 @@ class MemoryCache : IdentityCache {
     val hints = ConcurrentHashMap<UserId, Hints>()
     val locked = ConcurrentHashMap.newKeySet<UserId>()
     val releases = ConcurrentHashMap<String, PhoneRelease>()
+    private val releaseTurns = ConcurrentHashMap<String, String>()
     private val counters = ConcurrentHashMap<String, Long>()
 
     private fun count(key: String) = counters.merge(key, 1L, Long::plus)!!
@@ -329,7 +365,14 @@ class MemoryCache : IdentityCache {
         otps.computeIfPresent(verificationId) { _, v -> v.copy(proven = true) }
     }
 
+    /** The next deletion of a code fails, once. */
+    var nextOtpDeletionFails = false
+
     override suspend fun deleteOtp(verificationId: String) {
+        if (nextOtpDeletionFails) {
+            nextOtpDeletionFails = false
+            error("Redis is down")
+        }
         otps.remove(verificationId)
     }
 
@@ -389,19 +432,55 @@ class MemoryCache : IdentityCache {
 
     override suspend fun hints(userId: UserId) = hints[userId]
 
-    override suspend fun countRecoveryRequest(phoneHmac: String) = count("recovery:$phoneHmac")
+    /** New emails waiting for their sign-in, by the onboarding session; a test clears it to let them expire. */
+    val emailChanges = ConcurrentHashMap<SessionId, SignInEmailChange>()
 
-    override suspend fun savePhoneRelease(phoneHmac: String, release: PhoneRelease) {
-        releases[phoneHmac] = release
+    override suspend fun saveEmailChange(onboarding: SessionId, change: SignInEmailChange) {
+        emailChanges[onboarding] = change
     }
 
-    override suspend fun phoneRelease(phoneHmac: String) = releases[phoneHmac]
+    override suspend fun takeEmailChange(onboarding: SessionId) = emailChanges.remove(onboarding)
+
+    override suspend fun countRecoveryRequest(phoneHmac: String) = count("recovery:$phoneHmac")
+
+    /** Stands in for the next save, once: it fails, before or after running the save it is given. */
+    var nextReleaseSave: (suspend (save: () -> Unit) -> Unit)? = null
+
+    /** The next read of a release, or the next answer to a claim of the 7-day limit, fails, once. */
+    var nextReleaseReadFails = false
+    var nextReleaseClaimAnswerLost = false
+
+    override suspend fun savePhoneRelease(phoneHmac: String, release: PhoneRelease) {
+        val save = { releases[phoneHmac] = release }
+        val instead = nextReleaseSave ?: return save()
+        nextReleaseSave = null
+        instead(save)
+    }
+
+    override suspend fun phoneRelease(phoneHmac: String): PhoneRelease? {
+        if (nextReleaseReadFails) {
+            nextReleaseReadFails = false
+            error("Redis is down")
+        }
+        return releases[phoneHmac]
+    }
 
     override suspend fun cancelPhoneRelease(phoneHmac: String) {
         releases.remove(phoneHmac)
     }
 
-    override suspend fun countPhoneRelease(phoneHmac: String) = counters.putIfAbsent("release:$phoneHmac", 1L) == null
+    override suspend fun takeReleaseTurn(phoneHmac: String, turn: String): Boolean {
+        val claimed = releaseTurns.putIfAbsent(phoneHmac, turn) == null
+        if (nextReleaseClaimAnswerLost) {
+            nextReleaseClaimAnswerLost = false
+            error("Redis didn't answer")
+        }
+        return claimed
+    }
+
+    override suspend fun giveBackReleaseTurn(phoneHmac: String, turn: String) {
+        releaseTurns.remove(phoneHmac, turn)
+    }
 
     override suspend fun countVaultOpening(userId: UserId) = count("vault-open:$userId")
 

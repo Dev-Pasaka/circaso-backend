@@ -41,6 +41,7 @@ class RolesTest {
     private val log = harness.logs.add(user)
     private val feeDestination = Uuid7.generate()
     private val merchant = harness.ramp.add()
+    private val paymentOrder = harness.paymentOrders.add("FUNDED", 0).orderId
 
     init {
         harness.groups.groups[chat] = OpsGroup(chat, 3, user, EPOCH)
@@ -141,6 +142,24 @@ class RolesTest {
                 "/v1/ops/email-templates/WELCOME",
                 Permission.EMAIL_TEMPLATES_MANAGE,
                 """{"providerTemplateId":"tpl_welcome","reason":"published in Resend"}""",
+            ),
+            Call("GET", "/v1/ops/payments/settings?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/preview?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/partners/acme/check?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/orders?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/orders/$paymentOrder", Permission.PAYMENTS_READ),
+            Call("POST", "/v1/ops/payments/orders/$paymentOrder/check", Permission.PAYMENTS_MANAGE),
+            Call(
+                "PUT",
+                "/v1/ops/payments/settings?network=TESTNET",
+                Permission.PAYMENTS_MANAGE,
+                """{"offRampState":"PREVIEW","offRampPartners":["acme"],"version":0,"reason":"first look"}""",
+            ),
+            Call(
+                "PUT",
+                "/v1/ops/payments/preview/$user?network=TESTNET",
+                Permission.PAYMENTS_MANAGE,
+                """{"enabled":true,"reason":"staff tester"}""",
             ),
             Call("GET", "/v1/ops/ramp/merchants", Permission.RAMP_READ),
             Call("GET", "/v1/ops/ramp/settings?network=TESTNET", Permission.RAMP_READ),

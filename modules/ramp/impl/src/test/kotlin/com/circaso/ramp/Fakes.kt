@@ -57,6 +57,7 @@ import com.circaso.integrations.api.TreasuryWallet
 import com.circaso.integrations.api.TreasuryWalletRequest
 import com.circaso.integrations.api.UnclearPerson
 import com.circaso.messaging.api.ChatId
+import com.circaso.payments.api.CashOutOrder
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
 import com.circaso.ramp.domain.models.CodeCheck
@@ -182,6 +183,13 @@ class RecordingFrames : FrameSender {
 
     override suspend fun orderUpdated(order: Order) {
         states += order.state
+    }
+
+    /** The states told of sales through a payment partner. */
+    val sales = mutableListOf<String>()
+
+    override suspend fun saleUpdated(sale: CashOutOrder) {
+        sales += sale.state
     }
 
     override suspend fun kycUpdated(

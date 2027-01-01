@@ -10,6 +10,7 @@ import com.circaso.identity.domain.ports.PhoneProtection
 import com.circaso.identity.domain.ports.VENDOR_CHECKED_CODE
 import com.circaso.identity.domain.repositories.AccountRepository
 import com.circaso.identity.domain.support.IdentityConfig
+import com.circaso.identity.domain.support.isCurrentFor
 import com.circaso.identity.domain.support.randomToken
 import com.circaso.identity.domain.support.sha256Hex
 import com.circaso.integrations.api.NoVendorVerification
@@ -39,6 +40,7 @@ class StartPhoneVerification(
     suspend operator fun invoke(command: StartPhoneCommand): Resource<StartPhoneResult> {
         val userId = command.principal.userId
         val account = accounts.find(userId) ?: return Resource.error(SharedError.TokenInvalid)
+        if (!command.principal.isCurrentFor(account)) return Resource.error(IdentityError.SessionRevoked)
         if (account.isSupport) return Resource.error(IdentityError.SupportAccountNotOnMobile)
         if (account.status == AccountStatus.ACTIVE &&
             account.phone != command.phone

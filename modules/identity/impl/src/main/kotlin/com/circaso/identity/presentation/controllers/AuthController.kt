@@ -56,7 +56,8 @@ fun Route.authController(auth: AuthService) {
             ),
             notes =
                 "No token needed. `next` is `VERIFY_PHONE`, `REVERIFY_PHONE`, `REGISTER_DEVICE` or `DONE`; the " +
-                    "session is an `onboarding` session unless `next` is `DONE`.",
+                    "session is an `onboarding` session unless `next` is `DONE`. With `identity.account_deleted`, " +
+                    "`details.userId` is the deleted account's id.",
         )
 
         post("refresh") {
@@ -70,7 +71,10 @@ fun Route.authController(auth: AuthService) {
                 "identity.device_proof_invalid",
                 "identity.support_account_not_on_mobile",
             ),
-            notes = "No bearer token; the phone proves itself by signing `refreshToken|timestamp` with its device key.",
+            notes =
+                "No bearer token; the phone proves itself by signing `refreshToken|timestamp` with its device key. " +
+                    "If the answer was lost, send it again with the same refresh token within an hour: you get " +
+                    "the new refresh token you missed.",
         )
 
         authenticate(Scope.APP) {

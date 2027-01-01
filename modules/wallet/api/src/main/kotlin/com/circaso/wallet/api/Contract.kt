@@ -15,6 +15,12 @@ interface Wallets {
     suspend fun transfer(transferId: TransferId): TransferSummary?
 
     /**
+     * The transfer that pays the cash-out order [orderId] (W4 `rampOrderId`), whose event may have been missed: the
+     * one that isn't `FAILED`, of which there is at most one. An `EXPIRED` one is included, since it may yet land.
+     */
+    suspend fun transferForOrder(orderId: UUID): TransferSummary? = null
+
+    /**
      * The group's own wallet (decision 2026-11-03, Spaces phase 2), for chama: a target and a payout need one. Null
      * when the group never set one up.
      */
@@ -86,8 +92,9 @@ data class MembershipCharge(val paymentId: UUID, val spaceId: UUID, val amountMi
 
 /**
  * Asked by the wallet about the off-ramp sale a payment says it funds (W17/W4 `rampOrderId`; decision 2026-11-24, Cash
- * Out carries no wallet fee). Ramp implements it and its Koin module binds it, as spaces does [SpaceWalletPolicy]; the
- * wallet never names ramp, and without a binding every payment is priced as it always was.
+ * Out carries no wallet fee). Ramp implements it for its merchants' sales and payments for its partners' orders
+ * (2026-12-31); each binds its own in Koin under its own name and answers for its own orders only. The wallet never
+ * names either, and without a binding every payment is priced as it always was.
  */
 fun interface RampSaleDeposits {
     /**
@@ -95,6 +102,21 @@ fun interface RampSaleDeposits {
      * deadline), or null: unknown, a purchase, already funded, expired, cancelled or the chain's USDC unknown.
      */
     suspend fun awaiting(orderId: UUID): SaleDeposit?
+
+    /**
+     * Whether [orderId] is one of this module's orders that takes exactly what [awaiting] says or nothing: the wallet
+     * then refuses any other payment naming it (`wallet.ramp_order_mismatch`) instead of pricing it. True whatever the
+     * order's state, for good. A merchant's sale answers false, since the ramp can refund a wrong payment from the
+     * merchant's float; what reaches a partner's address is out of Circaso's hands.
+     */
+    suspend fun mustMatch(orderId: UUID): Boolean = false
+
+    /**
+     * Who sells in [orderId], whatever its state and for good; null when it isn't one of this module's sales. The
+     * wallet refuses a payment naming a sale that is nobody's or isn't the payer's (`wallet.ramp_order_mismatch`):
+     * nothing would ever match that USDC to an order, and at a partner's address nobody could give it back.
+     */
+    suspend fun payerOf(orderId: UUID): UserId? = null
 }
 
 /**
@@ -141,6 +163,8 @@ data class TransferSummary(
     val updatedAt: Instant? = null,
     /** The ramp order it funds (W4 `rampOrderId`, added 2026-11-23); opaque to the wallet. */
     val rampOrderId: UUID? = null,
+    /** The contract of the coin that moves (added 2026-12-31): a symbol alone doesn't prove which coin it is. */
+    val tokenAddress: String? = null,
 )
 
 /**

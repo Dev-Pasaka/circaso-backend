@@ -18,6 +18,7 @@ import com.circaso.shared.Scope
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Clock
+import java.time.Duration
 import java.util.Base64
 
 internal fun sha256Hex(text: String): String =
@@ -53,12 +54,17 @@ data class OpenedSession(val issued: IssuedSession, val ended: List<Session>) {
  * The rule every way of getting an app session shares: the user token and the agent token are issued together
  * and share one session id; a phone has one live session, so opening another ends the previous one; a refresh
  * token is `rt_<sessionId>.<secret>` and only its hash is kept.
+ *
+ * A session's first secret is random; each later one is derived from the token it replaces
+ * ([TokenIssuer.nextRefreshSecret]), which is what lets [missedAnswer] recognise the token just before the live one
+ * and answer it again. For [retryWindow] after the rotation only.
  */
 class SessionOpener(
     private val tokens: TokenIssuer,
     private val sessions: SessionRepository,
     private val cache: IdentityCache,
     private val clock: Clock,
+    private val retryWindow: Duration,
 ) {
     /** The phone's live session as Redis remembers it; read before the transaction, which can't call Redis. */
     suspend fun previous(account: Account, deviceId: DeviceId): SessionId? =
@@ -94,12 +100,37 @@ class SessionOpener(
         return OpenedSession(issue(account, session, refreshString(id, secret)), ended)
     }
 
-    /** Same session, new refresh secret and new token pair; the old refresh token stops working. */
-    fun rotate(account: Account, session: Session): IssuedSession {
-        val secret = randomToken()
-        val refresh = refreshString(session.sessionId, secret)
+    /** Same session, the refresh token that follows [presented] (the live one) and a new token pair. */
+    fun rotate(
+        account: Account,
+        session: Session,
+        presented: String,
+    ): IssuedSession {
+        val refresh = successor(session.sessionId, presented)
         return issue(account, session.copy(currentTokenHash = sha256Hex(refresh), rotatedAt = clock.instant()), refresh)
     }
+
+    /**
+     * The answer the phone may have missed, when [presented] is the token the live one replaced and that was no longer
+     * than [retryWindow] ago: the live refresh token again, with a new pair of access tokens. Null for any other token.
+     *
+     * Because the live token must be the one that follows [presented], this can only be true while it has never been
+     * used itself. The session doesn't change, so asking again doesn't start the window over.
+     */
+    fun missedAnswer(
+        account: Account,
+        session: Session,
+        presented: String,
+    ): IssuedSession? {
+        if (sinceRotation(session) > retryWindow) return null
+        val refresh = successor(session.sessionId, presented)
+        return if (session.isLive(refresh)) issue(account, session, refresh) else null
+    }
+
+    fun sinceRotation(session: Session): Duration = Duration.between(session.rotatedAt, clock.instant())
+
+    private fun successor(sessionId: SessionId, presented: String): String =
+        refreshString(sessionId, tokens.nextRefreshSecret(presented))
 
     /** After the commit: remember the live session and deny the ended ones to the gateway. */
     suspend fun afterCommit(account: Account, opened: OpenedSession) {
@@ -143,12 +174,19 @@ class SessionOpener(
     }
 }
 
-/** What a refresh's transaction decided (I7): rotate, refuse, or end the session because an old token came back. */
+/** Whether [refreshToken] is the session's live one; compared in constant time. */
+internal fun Session.isLive(refreshToken: String): Boolean =
+    MessageDigest.isEqual(sha256Hex(refreshToken).toByteArray(), currentTokenHash.toByteArray())
+
+/** What a refresh's transaction decided (I7): rotate, answer again, refuse, or end the session on a reused token. */
 sealed interface RefreshOutcome {
     data class Rotated(val issued: IssuedSession) : RefreshOutcome
 
+    /** The phone gets the answer it missed, of the rotation made [rotatedAgo]. */
+    data class AnsweredAgain(val issued: IssuedSession, val rotatedAgo: Duration) : RefreshOutcome
+
     /** [events], written with it, close the session's socket. */
-    data class Reused(val session: Session, val events: List<EventEnvelope>) : RefreshOutcome
+    data class Reused(val session: Session, val events: List<EventEnvelope>, val rotatedAgo: Duration) : RefreshOutcome
 
     data class Refused(val error: IdentityError) : RefreshOutcome
 }

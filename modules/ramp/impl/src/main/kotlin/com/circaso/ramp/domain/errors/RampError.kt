@@ -151,6 +151,47 @@ sealed class RampError(
         ErrorKind.INVALID,
     )
 
+    /** The same code with the partner's live limits in it, which only the partner knows (E3). */
+    class PartnerLimitExceeded(message: String, details: ErrorDetails?) :
+        RampError("ramp.limit_exceeded", message, ErrorKind.INVALID, details)
+
+    /** Selling through a payment partner (E3): a Safaricom M-Pesa number is needed. */
+    data object PhoneUnsupported : RampError(
+        "ramp.phone_unsupported",
+        "Cashing out works with Safaricom M-Pesa numbers only.",
+        ErrorKind.INVALID,
+    )
+
+    data object ConsentRequired : RampError(
+        "ramp.consent_required",
+        "Agree to share your details with the payment company first.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object ConsentOutdated : RampError(
+        "ramp.consent_outdated",
+        "This text has changed. Read it again.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object EmailUnconfirmed : RampError(
+        "ramp.email_unconfirmed",
+        "Confirm your email to continue.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PriceChanged : RampError(
+        "ramp.price_changed",
+        "The price changed. Nothing was taken. Ask for a new one.",
+        ErrorKind.CONFLICT,
+    )
+
+    data object PartnerUnavailable : RampError(
+        "ramp.partner_unavailable",
+        "Cashing out isn't available right now. Nothing left your wallet.",
+        ErrorKind.UPSTREAM,
+    )
+
     data object QuoteNotFound : RampError("ramp.quote_not_found", "We couldn't find that quote.", ErrorKind.NOT_FOUND)
 
     data object QuoteExpired : RampError(

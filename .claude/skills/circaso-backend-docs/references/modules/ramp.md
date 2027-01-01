@@ -332,7 +332,7 @@ The `log` providers print what they were asked and answer with made-up reference
 
 ### Depends on
 
-`shared`, `infrastructure:api`, `integrations:api`, `identity:api` (account status, the verified phone check) and `wallet:api` (a user's deposit address on a chain; `TransferConfirmed` and `Wallets.transfer` for the off-ramp). **Wallet never depends on ramp:** `rampOrderId` on W4 and on `TransferConfirmed` is an opaque id to the wallet.
+`shared`, `infrastructure:api`, `integrations:api`, `identity:api` (account status, the verified phone check) and `wallet:api` (a user's deposit address on a chain; `TransferConfirmed` and `Wallets.transfer` for the off-ramp). **Wallet never depends on ramp:** `rampOrderId` on W4 and on `TransferConfirmed` is an opaque id to the wallet, which asks whoever binds `RampSaleDeposits` about it.
 
 ### Changes to other modules (all additive)
 
@@ -343,7 +343,7 @@ The `log` providers print what they were asked and answer with made-up reference
 | `integrations` `dev` | A fake and a logging treasury, bound by `treasuryModule` when custody isn't `circle` | Local runs and tests |
 | `ops` | RO1–RO5 on the ops gateway, calling `ramp:api` `RampAdmin`; the `ramp.release` `OpsJob` | Staff routes; signing |
 | gateway | The ramp's app routes inside `walletNetwork { }`; `/v1/hooks/{vendor}/{key}` | The network of a request; a callback address per merchant |
-| `wallet` W4, `TransferConfirmed`, `TransferSummary` | Optional `rampOrderId`; the wallet stores and echoes it, and checks nothing about it | Off-ramp |
+| `wallet` W4, `TransferConfirmed`, `TransferSummary` | Optional `rampOrderId`; the wallet stores and echoes it, and asks `RampSaleDeposits` whether it is the payer's sale | Off-ramp |
 | `integrations:api` | `MerchantFloat`, `MobileCollections`, `CollectionNotifications`, `KycProvider`, `KycNotifications` | — |
 | `shared` | `FiatAmount`; `Scope.MERCHANT` (**Proposed**, with merchant accounts and portal sign-in) | Quotes; the portal |
 | gateway | Webhook vendors `payhero`, `didit`; push wording for `ramp/*`; docs tags "Ramp", "Merchant portal" | — |
@@ -879,8 +879,8 @@ Ramp implements `RealtimeReplay` with its `realtime` table. Merchants get no fra
 | `ramp.chain_unsupported` | INVALID → 400 | A chain the ramp doesn't offer |
 | `ramp.amount_invalid` | INVALID → 400 | Zero, negative, not whole shillings, or both sides given and disagreeing |
 | `ramp.limit_exceeded` | INVALID → 400 | Under the minimum, over the per-order or daily limit |
-| `ramp.quote_not_found` | NOT_FOUND → 404 | No such quote, or not this user's |
-| `ramp.quote_expired` | CONFLICT → 409 | The quote's 60 s are over: ask again |
+| `ramp.quote_not_found` | NOT_FOUND → 404 | Somebody else's quote, another network's, or not one to sell with |
+| `ramp.quote_expired` | CONFLICT → 409 | The quote's 60 s are over, or no such quote: ask again. The same for a merchant's and a partner's |
 | `ramp.phone_not_yours` | INVALID → 400 | The number isn't the account's verified one |
 | `ramp.order_in_progress` | CONFLICT → 409 | The user already has an open order |
 | `ramp.no_merchant_available` | CONFLICT → 409 | Nobody online has the float for this amount |
@@ -2137,3 +2137,17 @@ Splitting an order across merchants; currencies other than KES and providers oth
 
 
 **No cooling-off for USDC addresses by default (2026-12-30).** The owner's call, with M-Pesa numbers': `withdraw_destination_delay_hours` defaults to 0 and V20 set it to 0 on both networks and made addresses saved earlier usable (frozen ones stay frozen). Staff can still set a delay (0 to 720 hours) in the admin; it applies to addresses added after that, and the portal shows the wait only when it is above 0. The "address added" email no longer promises a cooling-off period ("Usable from" stays: it is the save time when there is no delay).
+
+## As built: selling through a payment partner (2026-12-31, `feat/partner-cash-out`)
+
+People staff open it to sell their USDC to a company instead of a merchant ([payments.md](payments.md) → "Cash-out"). The routes, the state names and W4 are the same; the app reads `offRamp.route` on R1 (`docs/mobile-integration.md` → "Selling through a payment partner").
+
+- **Who goes where.** `PartnerRoute` asks `PartnerCashOut.isOpenTo` each time. Somebody on the partner route never gets a merchant for a sale, not even when the partner is down, and a merchant's quote they hold from before is `ramp.quote_expired`. A retry of R7 for an order already made with a merchant still answers that order. Everybody else sees no change.
+- **R1** gains `offRamp.route` and `offRamp.partner`. It answers for these people even when buying is closed to them and no merchant sells. `canSell` also needs the consent and the email, so an older app shows selling as not available.
+- **R2, R7** go to payments. `rate` is the shillings for each USDC after every fee, rounded down; `fee` and `providerFee` are 0; `partnerFees` are never added to anything. R7 passes on the caller's IP address (`CF-Connecting-IP`, else the peer), which isn't stored.
+- **R4, R5, R6** find an order in either place. R5 merges both lists by time and pages them with the same cursor.
+- **R10** `GET` and `POST /ramp/offramp/consent`.
+- **One open order a person**, over both routes and for buying too. Both sides ask each other before they write; two requests in the same instant, one on each side, can both pass, which leaves two orders and loses nothing.
+- **Bound here for payments:** `CashOutPolicy` (the block list, the identity check, an open merchant order) and `CashOutOrderListener` (sends `order.updated`).
+- A confirmed transfer that names a payments order isn't an unknown order here, so nobody is alerted. `ramp.release`, `ramp.payouts` and the merchants' books never see a partner's order.
+- **Codes added:** `ramp.consent_required`, `ramp.consent_outdated`, `ramp.email_unconfirmed` (403, 409, 403), `ramp.phone_unsupported` (400), `ramp.price_changed` (409), `ramp.partner_unavailable` (502).

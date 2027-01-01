@@ -2,9 +2,11 @@ package com.circaso.ramp.data.cache
 
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.RedisScope
+import com.circaso.payments.api.CashOutOrder
 import com.circaso.ramp.api.KycUpdatedFrame
 import com.circaso.ramp.api.OrderUpdatedFrame
 import com.circaso.ramp.api.RampFrames
+import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.data.tables.RealtimeTable
 import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.KycView
@@ -49,24 +51,34 @@ class RealtimeFramesImpl(
     RealtimeLog {
     private val log = LoggerFactory.getLogger(RealtimeFramesImpl::class.java)
 
-    override suspend fun orderUpdated(order: Order) {
+    override suspend fun orderUpdated(order: Order) =
+        send(order.userId, order.state.name) { seq, at -> order.toEnvelope(seq, at) }
+
+    override suspend fun saleUpdated(sale: CashOutOrder) =
+        send(sale.userId, sale.state) { seq, at -> sale.toEnvelope(seq, at) }
+
+    private suspend fun send(
+        userId: UserId,
+        state: String,
+        envelopeAt: (Long, Instant) -> RealtimeEnvelope,
+    ) {
         try {
-            val seq = redis.incrementRenewing("seq:${order.userId}", SEQ_TTL)
+            val seq = redis.incrementRenewing("seq:$userId", SEQ_TTL)
             val sentAt = clock.instant()
-            val envelope = order.toEnvelope(seq, sentAt)
+            val envelope = envelopeAt(seq, sentAt)
             database.tx("realtime.keep") {
                 RealtimeTable.insert {
-                    it[userId] = order.userId.value
+                    it[RealtimeTable.userId] = userId.value
                     it[this.seq] = seq
                     it[frame] = CircasoJson.encodeToString(RealtimeEnvelope.serializer(), envelope)
                     it[this.sentAt] = sentAt
                 }
             }
-            realtime.deliver(order.userId, envelope)
+            realtime.deliver(userId, envelope)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.warn("ramp frame not sent: state={} error={}", order.state, e.javaClass.simpleName)
+            log.warn("ramp frame not sent: state={} error={}", state, e.javaClass.simpleName)
         }
     }
 
@@ -153,6 +165,25 @@ internal fun Order.toEnvelope(seq: Long, ts: Instant): RealtimeEnvelope =
             // A sale is paid in USDC and received in shillings; a purchase the other way round.
             pay = if (direction == Direction.OFF_RAMP) Amounts.usdc(assetMinor) else Amounts.fiat(fiat),
             receive = if (direction == Direction.OFF_RAMP) Amounts.fiat(fiat) else Amounts.usdc(assetMinor),
+            failureReason = failureReason,
+        ),
+        OrderUpdatedFrame.serializer(),
+        ts,
+    )
+
+/** The same for a sale through a payment partner, which has no merchant to name either. */
+internal fun CashOutOrder.toEnvelope(seq: Long, ts: Instant): RealtimeEnvelope =
+    RealtimeEnvelope.of(
+        RampFrames.MODULE,
+        RampFrames.ORDER_UPDATED,
+        seq,
+        OrderUpdatedFrame(
+            orderId = RampOrderId(orderId),
+            direction = Direction.OFF_RAMP.name,
+            state = state,
+            blockchain = blockchain,
+            pay = Amounts.usdc(pay.amountMinor.longValueExact()),
+            receive = Amounts.fiat(receive),
             failureReason = failureReason,
         ),
         OrderUpdatedFrame.serializer(),

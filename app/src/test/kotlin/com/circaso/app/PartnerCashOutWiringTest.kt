@@ -1,0 +1,369 @@
+package com.circaso.app
+
+import com.circaso.infrastructure.api.DatabaseModuleSpec
+import com.circaso.infrastructure.api.OpsJob
+import com.circaso.infrastructure.api.ScheduledJob
+import com.circaso.infrastructure.impl.config.EnvConfig
+import com.circaso.infrastructure.impl.config.EnvSecrets
+import com.circaso.infrastructure.testing.TestPostgres
+import com.circaso.integrations.api.PaymentPartners
+import com.circaso.integrations.api.SmsGateway
+import com.circaso.integrations.impl.dev.FakeSms
+import com.circaso.payments.api.OpsPaymentSettingsUpdate
+import com.circaso.payments.api.PaymentOrdersAdmin
+import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.ramp.api.RampAdmin
+import com.circaso.shared.Network
+import com.circaso.shared.Resource
+import com.circaso.shared.UserId
+import com.circaso.shared.getOrNull
+import com.circaso.wallet.api.NetworkAdmin
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import org.koin.core.Koin
+import org.koin.dsl.koinApplication
+import org.koin.ktor.ext.getKoin
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.utility.DockerImageName
+import java.security.KeyPairGenerator
+import java.util.Base64
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Selling through a payment partner, with the whole app booted for real as on a developer's machine (E3, decision
+ * 2026-12-31): the `local` partner, the `log` custody and every module, their events and jobs in between. Only the
+ * app's own routes are called, as `docs/mobile-integration.md` describes them.
+ */
+class PartnerCashOutWiringTest {
+    private companion object {
+        val redis: GenericContainer<*> =
+            GenericContainer(DockerImageName.parse("valkey/valkey:8-alpine")).withExposedPorts(6379).also { it.start() }
+
+        init {
+            koinApplication { modules(businessModules(EnvConfig(emptyMap()))) }
+                .koin
+                .getAll<DatabaseModuleSpec>()
+                .forEach(TestPostgres::migrate)
+        }
+    }
+
+    private val env =
+        mapOf(
+            "CIRCASO_ENV" to "local",
+            "REDIS_URL" to "redis://${redis.host}:${redis.getMappedPort(6379)}",
+            "INTEGRATIONS_SMS_PROVIDER" to "fake",
+            "INTEGRATIONS_CUSTODY_LOG_PAYS" to "true",
+            "RAMP_CREDENTIALS_MASTER_KEY" to "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "WARMUP_WORKERS" to "1",
+            "WARMUP_ROUNDS" to "1",
+        ) + TestPostgres.env().filterKeys { it.startsWith("DATABASE_") }
+
+    private fun field(body: String, name: String): String =
+        assertNotNull(Regex("\"$name\":\"([^\"]+)\"").find(body), "$name in $body").groupValues[1]
+
+    private class Buyer(val token: String, val userId: String, val phone: String)
+
+    /** A person signs up the way the app does: social sign-in, their phone verified by SMS, a device registered. */
+    private suspend fun ApplicationTestBuilder.signUp(sms: FakeSms): Buyer {
+        val deviceId = UUID.randomUUID().toString()
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        val address = "198.51.100.${(1..254).random()}"
+        val number = "+254712${(100000..999999).random()}"
+
+        suspend fun call(
+            path: String,
+            body: String,
+            token: String? = null,
+        ) = client.post(path) {
+            contentType(ContentType.Application.Json)
+            header("Idempotency-Key", UUID.randomUUID().toString())
+            header("X-Client-Version", "android/1.0.0")
+            header("CF-Connecting-IP", address)
+            token?.let { header("Authorization", "Bearer $it") }
+            setBody(body)
+        }
+        val nonce = field(call("/v1/auth/nonce", "{}").bodyAsText(), "nonce")
+        val social =
+            """{"provider":"google","idToken":"dev:${UUID.randomUUID()}:buyer@example.com:Buyer","nonce":"$nonce",""" +
+                """"device":{"deviceId":"$deviceId","platform":"android","model":"Pixel","appVersion":"1.0.0"}}"""
+        val onboarding = field(call("/v1/auth/social", social).bodyAsText(), "accessToken")
+        val started = call("/v1/auth/phone/start", """{"phone":"$number"}""", onboarding).bodyAsText()
+        val code = Regex("[0-9]{6}").find(sms.sent.last().text)!!.value
+        val verify = """{"verificationId":"${field(started, "verificationId")}","code":"$code"}"""
+        call("/v1/auth/phone/verify", verify, onboarding)
+        val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
+        val device =
+            """{"deviceId":"$deviceId","publicKey":"$publicKey","keyAlgorithm":"ES256",""" +
+                """"pushToken":"fcm:${UUID.randomUUID()}","model":"Pixel"}"""
+        val registered = call("/v1/devices", device, onboarding).bodyAsText()
+        return Buyer(field(registered, "accessToken"), field(registered, "userId"), number)
+    }
+
+    private fun HttpRequestBuilder.asBuyer(
+        buyer: Buyer,
+        body: String? = null,
+        network: Network = Network.TESTNET,
+    ) {
+        header("Authorization", "Bearer ${buyer.token}")
+        header("X-Client-Version", "android/1.0.0")
+        header("X-Wallet-Network", network.name)
+        body?.let {
+            header("Idempotency-Key", UUID.randomUUID().toString())
+            contentType(ContentType.Application.Json)
+            setBody(it)
+        }
+    }
+
+    private suspend fun ApplicationTestBuilder.read(buyer: Buyer, path: String): String =
+        client.get(path) { asBuyer(buyer) }.bodyAsText()
+
+    private suspend fun ApplicationTestBuilder.send(
+        buyer: Buyer,
+        path: String,
+        body: String,
+    ): String {
+        val answer = client.post(path) { asBuyer(buyer, body) }
+        assertEquals(HttpStatusCode.OK, answer.status, answer.bodyAsText())
+        return answer.bodyAsText()
+    }
+
+    private suspend fun open(
+        koin: Koin,
+        state: String,
+        allowed: Int,
+    ) {
+        val admin = koin.get<PaymentsAdmin>()
+        val now = assertNotNull(admin.settings(Network.TESTNET).getOrNull())
+        val update = OpsPaymentSettingsUpdate(Network.TESTNET, state, listOf("local"), now.version, allowed)
+        assertIs<Resource.Success<*>>(admin.updateSettings(update, UUID.randomUUID()))
+    }
+
+    /** Sells for [shillings] as the app does, and waits for the order to reach one of [ends]. */
+    private suspend fun ApplicationTestBuilder.sell(
+        buyer: Buyer,
+        shillings: Int,
+        ends: Set<String>,
+    ): String {
+        val ask =
+            """{"direction":"OFF_RAMP","blockchain":"BASE-SEPOLIA","fiat":{"amount":"$shillings"},""" +
+                """"phone":"${buyer.phone}"}"""
+        val quote = send(buyer, "/v1/ramp/quotes", ask)
+        assertTrue("\"route\":\"PARTNER\"" in quote && "\"partnerName\":\"Test partner\"" in quote, quote)
+        val order =
+            send(
+                buyer,
+                "/v1/ramp/offramp/orders",
+                """{"quoteId":"${field(quote, "quoteId")}","phone":"${buyer.phone}"}""",
+            )
+        assertEquals("AWAITING_TRANSFER", field(order, "state"))
+        val orderId = field(order, "orderId")
+        val deposit = Regex("\"deposit\":(\\{[^}]*})").find(order)!!.groupValues[1]
+
+        val wrong = client.post("/v1/wallet/transfers") { pay(buyer, orderId, deposit, "1000000") }
+        assertTrue("wallet.ramp_order_mismatch" in wrong.bodyAsText(), wrong.bodyAsText())
+        val paid = client.post("/v1/wallet/transfers") { pay(buyer, orderId, deposit, field(deposit, "amountMinor")) }
+        assertEquals(HttpStatusCode.OK, paid.status, paid.bodyAsText())
+        var body = ""
+        repeat(120) {
+            body = read(buyer, "/v1/ramp/orders/$orderId")
+            if (field(body, "state") in ends) return body
+            delay(500)
+        }
+        return body
+    }
+
+    /** W4 naming the order, with the order's id as its key. */
+    private fun HttpRequestBuilder.pay(
+        buyer: Buyer,
+        orderId: String,
+        deposit: String,
+        minor: String,
+    ) {
+        asBuyer(buyer)
+        header("Idempotency-Key", if (minor == field(deposit, "amountMinor")) orderId else UUID.randomUUID().toString())
+        contentType(ContentType.Application.Json)
+        setBody(
+            """{"blockchain":"BASE-SEPOLIA","to":{"address":"${field(deposit, "address")}"},""" +
+                """"amount":{"asset":"USDC","amountMinor":"$minor"},"rampOrderId":"$orderId"}""",
+        )
+    }
+
+    @Test
+    fun `a person cashes out through the local partner, once paid and once with it running out first`() =
+        testApplication {
+            var started: Koin? = null
+            application {
+                circasoServe(AppConfig(), EnvConfig(env), EnvSecrets(env))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            val ramp = koin.get<RampAdmin>()
+            val unverified = ramp.settings(Network.TESTNET).copy(kycRequired = false)
+            assertIs<Resource.Success<*>>(ramp.updateSettings(unverified, UUID.randomUUID()))
+            open(koin, "ON", allowed = 0)
+
+            val buyer = signUp(koin.get<SmsGateway>() as FakeSms)
+            client.post("/v1/wallet") { asBuyer(buyer, "{}") }
+            assertTrue("\"status\":\"ACTIVE\"" in read(buyer, "/v1/wallet"))
+            assertTrue("\"merchantOnline\":false" in read(buyer, "/v1/ramp"), "no orders are allowed yet")
+
+            open(koin, "ON", allowed = 2)
+            // Every server follows a change of the settings within ten seconds.
+            var status = ""
+            repeat(30) {
+                if ("\"merchantOnline\":true" !in status) {
+                    delay(500)
+                    status = read(buyer, "/v1/ramp")
+                }
+            }
+            assertTrue("\"route\":\"PARTNER\"" in status && "\"emailConfirmed\":true" in status, status)
+            assertTrue("\"canSell\":false" in status, status)
+            val version = field(read(buyer, "/v1/ramp/offramp/consent"), "version")
+            send(buyer, "/v1/ramp/offramp/consent", """{"version":"$version"}""")
+            assertTrue("\"canSell\":true" in read(buyer, "/v1/ramp"))
+
+            val paid = sell(buyer, 1_000, setOf("COMPLETED", "REVIEW", "FAILED"))
+            assertEquals("COMPLETED", field(paid, "state"), paid)
+            assertTrue(field(paid, "receipt").startsWith("TEST"), paid)
+
+            val late = sell(buyer, 1_003, setOf("COMPLETED", "REVIEW", "FAILED"))
+            assertEquals("REVIEW" to "sent_after_expiry", field(late, "state") to field(late, "failureReason"))
+            val list = read(buyer, "/v1/ramp/orders")
+            assertEquals(2, Regex("\"orderId\"").findAll(list).count(), list)
+
+            val staff = koin.get<PaymentOrdersAdmin>()
+            val page = assertNotNull(staff.orders(Network.TESTNET, emptySet(), 10, null).getOrNull())
+            assertEquals(1, page.ordersAtRisk, "the one a person must look at")
+            open(koin, "OFF", allowed = 0)
+        }
+
+    /** What a deploy leaves: no staff member has touched payments, and Fonbnk's keys are already on the server. */
+    private suspend fun assertOff(koin: Koin) {
+        val admin = koin.get<PaymentsAdmin>()
+        for (network in Network.entries) {
+            val settings = assertNotNull(admin.settings(network).getOrNull())
+            assertEquals("OFF", settings.offRampState, "$network")
+            assertEquals(emptyList(), settings.offRampPartners, "$network")
+            assertEquals(0, settings.ordersAllowed, "$network")
+            assertEquals(emptyList(), admin.previewAccess(network).getOrNull(), "$network")
+        }
+        val mainnet = assertNotNull(admin.settings(Network.MAINNET).getOrNull())
+        assertTrue(mainnet.offered.single { it.name == "fonbnk" }.isAvailable, "the keys are there: only the switch is")
+    }
+
+    @Test
+    fun `a server just deployed offers no partner, asks Fonbnk nothing, and sells to merchants as before`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            val fonbnk = RecordedFonbnk()
+            val deployed = env + fonbnk.keys
+            var started: Koin? = null
+            application {
+                fonbnk.install(this)
+                circasoServe(AppConfig(), EnvConfig(deployed), EnvSecrets(deployed))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            assertOff(koin)
+            val ramp = koin.get<RampAdmin>()
+            val seller = signUp(koin.get<SmsGateway>() as FakeSms)
+            client.post("/v1/wallet") { asBuyer(seller, "{}") }
+            assertTrue("\"status\":\"ACTIVE\"" in read(seller, "/v1/wallet"))
+            val sellerId = UserId(UUID.fromString(seller.userId))
+            koin.get<NetworkAdmin>().setAccess(sellerId, Network.MAINNET, true, UUID.randomUUID(), "test")
+            openMainnet(koin, "PREVIEW")
+            for (network in Network.entries) {
+                val before = ramp.settings(network)
+                // The mainnet never sells without an identity check, so there the merchants' route stops at that.
+                val selling = before.copy(offRampState = "ON", kycRequired = network == Network.MAINNET)
+                assertIs<Resource.Success<*>>(ramp.updateSettings(selling, UUID.randomUUID()))
+
+                assertMerchantsOnly(seller, network)
+
+                val now = ramp.settings(network)
+                val back = before.copy(version = now.version)
+                assertIs<Resource.Success<*>>(ramp.updateSettings(back, UUID.randomUUID()))
+            }
+
+            openMainnet(koin, "OFF")
+            val jobs = koin.getAll<ScheduledJob>().filter { it.name.startsWith("payments.") }
+            assertEquals(4, jobs.size, "${jobs.map { it.name }}")
+            jobs.forEach { it.job() }
+            assertEquals(emptyList(), fonbnk.calls.toList())
+
+            // The recorder does see what the adapter sends, so the empty list above means something.
+            koin.get<PaymentPartners>().named("fonbnk")!!.payoutRoutes(Network.MAINNET)
+            assertTrue(fonbnk.calls.isNotEmpty())
+        }
+
+    /** Whether wallets may use the mainnet, where Fonbnk works. A developer's machine starts without it. */
+    private suspend fun openMainnet(koin: Koin, state: String) {
+        val admin = koin.get<NetworkAdmin>()
+        val now = admin.settings().first { it.network == Network.MAINNET }
+        assertIs<Resource.Success<*>>(admin.updateSettings(now.copy(state = state, appId = "test"), UUID.randomUUID()))
+    }
+
+    /** R1, R2 and R10 for a person on a server where nobody is on a partner's route. */
+    private suspend fun ApplicationTestBuilder.assertMerchantsOnly(seller: Buyer, network: Network) {
+        val status = client.get("/v1/ramp") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("\"offRamp\":{\"open\":true" in status, status)
+        assertTrue("\"route\":\"MERCHANT\"" in status && "\"partner\":null" in status, status)
+
+        val chain = if (network == Network.MAINNET) "BASE" else "BASE-SEPOLIA"
+        val ask =
+            """{"direction":"OFF_RAMP","blockchain":"$chain","fiat":{"amount":"1000"},"phone":"${seller.phone}"}"""
+        val quote = client.post("/v1/ramp/quotes") { asBuyer(seller, ask, network) }.bodyAsText()
+        if (network == Network.MAINNET) {
+            assertTrue("ramp.kyc_required" in quote, quote)
+        } else {
+            assertTrue("\"route\":\"MERCHANT\",\"partnerName\":null,\"partnerFees\":[]" in quote, quote)
+            val order = """{"quoteId":"${field(quote, "quoteId")}","phone":"${seller.phone}"}"""
+            val sold = client.post("/v1/ramp/offramp/orders") { asBuyer(seller, order, network) }.bodyAsText()
+            assertTrue("ramp.no_merchant_available" in sold, "the merchants' own answer, none being online: $sold")
+        }
+
+        val wording = client.get("/v1/ramp/offramp/consent") { asBuyer(seller, network = network) }.bodyAsText()
+        assertTrue("ramp.offramp_unavailable" in wording, wording)
+        val agreed =
+            client.post("/v1/ramp/offramp/consent") {
+                asBuyer(seller, """{"version":"fonbnk-2026-12-31"}""", network)
+            }
+        assertTrue("ramp.offramp_unavailable" in agreed.bodyAsText(), agreed.bodyAsText())
+    }
+
+    @Test
+    fun `the staff process of a server just deployed asks Fonbnk nothing either`() =
+        testApplication {
+            TestPostgres.truncate("payments")
+            val fonbnk = RecordedFonbnk()
+            val deployed = env + fonbnk.keys
+            var started: Koin? = null
+            application {
+                fonbnk.install(this)
+                circasoOpsServe(EnvConfig(deployed), EnvSecrets(deployed))
+                started = getKoin()
+            }
+            client.get("/health/live")
+            val koin = started!!
+            assertOff(koin)
+            assertTrue(koin.getAll<OpsJob>().none { it.name.startsWith("payments.") })
+            assertEquals(emptyList(), fonbnk.calls.toList())
+        }
+}

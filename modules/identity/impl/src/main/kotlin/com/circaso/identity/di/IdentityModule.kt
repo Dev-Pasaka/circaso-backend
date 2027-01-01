@@ -5,9 +5,12 @@ import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.DeletionGuard
 import com.circaso.identity.api.DeviceSignatures
 import com.circaso.identity.api.PushRegistrations
+import com.circaso.identity.api.SignInEmails
 import com.circaso.identity.api.SupportAccounts
 import com.circaso.identity.api.TokenVerifier
 import com.circaso.identity.data.cache.RedisIdentityCache
+import com.circaso.identity.data.logging.LoggedRefreshLog
+import com.circaso.identity.data.logging.LoggedReleaseLog
 import com.circaso.identity.data.repositories.AccountAdminRepositoryImpl
 import com.circaso.identity.data.repositories.AccountRepositoryImpl
 import com.circaso.identity.data.repositories.DatabaseTransactor
@@ -42,6 +45,8 @@ import com.circaso.identity.domain.ports.AttestationVerifier
 import com.circaso.identity.domain.ports.DeviceKeyVerifier
 import com.circaso.identity.domain.ports.IdentityCache
 import com.circaso.identity.domain.ports.PhoneProtection
+import com.circaso.identity.domain.ports.RefreshLog
+import com.circaso.identity.domain.ports.ReleaseLog
 import com.circaso.identity.domain.ports.TokenIssuer
 import com.circaso.identity.domain.ports.Transactor
 import com.circaso.identity.domain.repositories.AccountAdminRepository
@@ -80,6 +85,7 @@ import com.circaso.identity.domain.usecases.GetRecoveryCase
 import com.circaso.identity.domain.usecases.GetSavedNames
 import com.circaso.identity.domain.usecases.GetSecurityOverview
 import com.circaso.identity.domain.usecases.GetSecuritySummary
+import com.circaso.identity.domain.usecases.GetSignInEmail
 import com.circaso.identity.domain.usecases.GetVaultStatus
 import com.circaso.identity.domain.usecases.IssueNonce
 import com.circaso.identity.domain.usecases.LinkProvider
@@ -123,6 +129,7 @@ import com.circaso.identity.presentation.api.AccountAdminImpl
 import com.circaso.identity.presentation.api.AccountDirectoryImpl
 import com.circaso.identity.presentation.api.DeviceSignaturesImpl
 import com.circaso.identity.presentation.api.PushRegistrationsImpl
+import com.circaso.identity.presentation.api.SignInEmailsImpl
 import com.circaso.identity.presentation.api.SupportAccountsImpl
 import com.circaso.identity.presentation.api.TokenVerifierImpl
 import com.circaso.identity.presentation.controllers.accountController
@@ -270,7 +277,7 @@ fun identityModule(config: Config): Module =
         single { ExpiredRows(get(named("identity.database"))) }
 
         // domain: helpers and use cases
-        single { SessionOpener(get(), get(), get(), clock) }
+        single { SessionOpener(get(), get(), get(), clock, identity.refreshRetryWindow) }
         single {
             PhoneOwnership(
                 get(),
@@ -325,7 +332,8 @@ fun identityModule(config: Config): Module =
                 clock,
             )
         }
-        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single<RefreshLog> { LoggedRefreshLog() }
+        single { RefreshSession(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SignOut(get(), get(), get(), get(), get(), get(), get()) }
         single { UpdatePushToken(get(), get(), get(), get()) }
         single { UpdateVoipToken(get(), get(), get(), get()) }
@@ -341,15 +349,17 @@ fun identityModule(config: Config): Module =
         }
         single { RequestAccountDeletion(get(), get()) }
         single { RequestWebAccountDeletion(get(), get(), get(), get(), get(), clock) }
-        single { RequestSupportRecovery(get(), get(), get(), get(), get(), get()) }
-        single { RequestPhoneRelease(get(), get(), get(), get(), get(), get(), get(), clock) }
-        single { GetRecoveryCase(get(), get()) }
+        single { RequestSupportRecovery(get(), get(), get(), get(), get(), get(), get()) }
+        single<ReleaseLog> { LoggedReleaseLog() }
+        single { RequestPhoneRelease(get(), get(), get(), get(), get(), get(), get(), get(), clock, get()) }
+        single { GetRecoveryCase(get(), get(), get()) }
         single { GetPublicKeys(get()) }
         single { VerifyAccessToken(get(), get()) }
         single { VerifyAccessTokenAlongside(get(), get()) }
         single { GetAccountStatus(get()) }
         single { GetAccountKind(get()) }
         single { GetAccountCreatedAt(get()) }
+        single { GetSignInEmail(get(), get()) }
         // SupportProfiles is users' (bound in its module, wired by `app`): identity never depends on users.
         single { CreateSupportAccount(get(), get(), get(), get(), get(), clock) }
         single { ListSupportAccounts(get(), get()) }
@@ -393,7 +403,7 @@ fun identityModule(config: Config): Module =
         single { AccountService(get(), get(), get(), get(), get()) }
         single { IdentityAgentService(get()) }
         single { RecoveryService(get(), get()) }
-        single { DirectoryService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { DirectoryService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SupportAccountService(get(), get()) }
         single { MaintenanceService(get(), get()) }
         single { RampEventsService(get()) }
@@ -464,6 +474,7 @@ fun identityModule(config: Config): Module =
         single<AccountDirectory> { AccountDirectoryImpl(get()) }
         single<DeviceSignatures> { DeviceSignaturesImpl(get()) }
         single<PushRegistrations> { PushRegistrationsImpl(get()) }
+        single<SignInEmails> { SignInEmailsImpl(get()) }
 
         // identity:api's staff contracts, for the ops module behind the ops gateway; never mounted on the app gateway
         // (decision 2026-11-08). OPS1 and OPS2 moved there from the app's routes.

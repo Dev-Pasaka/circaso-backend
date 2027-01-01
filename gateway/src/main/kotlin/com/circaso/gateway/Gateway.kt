@@ -1,5 +1,6 @@
 package com.circaso.gateway
 
+import com.circaso.identity.api.Principal
 import com.circaso.identity.api.TokenVerifier
 import com.circaso.infrastructure.api.RedisScopes
 import com.circaso.shared.DomainError
@@ -165,7 +166,7 @@ private suspend fun admit(
     val (verified, alongside) =
         try {
             deps.verifier.verifyAlongside(token) { p ->
-                val principal = CallPrincipal(p.userId, p.deviceId, p.sessionId.value, p.scope)
+                val principal = p.toCallPrincipal()
                 scopeRefusal(principal, path, method)?.let(Admission::Refused)
                     ?: admissions.count(call, path, method, principal).also { counted = it }
             }
@@ -182,11 +183,13 @@ private suspend fun admit(
 
         is Resource.Success -> {
             val p = verified.data
-            call.attributes.put(CallPrincipalKey, CallPrincipal(p.userId, p.deviceId, p.sessionId.value, p.scope))
+            call.attributes.put(CallPrincipalKey, p.toCallPrincipal())
             alongside ?: Admission.Refused(SharedError.Internal)
         }
     }
 }
+
+private fun Principal.toCallPrincipal() = CallPrincipal(userId, deviceId, sessionId.value, scope, sessionVersion)
 
 /** The scope rules: what a caller with [principal] (or none) may not reach. */
 private fun scopeRefusal(

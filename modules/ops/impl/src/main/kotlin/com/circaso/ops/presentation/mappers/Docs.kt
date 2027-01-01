@@ -14,6 +14,7 @@ const val TAG_DIAGNOSTICS = "Ops · Diagnostic logs"
 const val TAG_STAFF = "Ops · Staff and audit"
 const val TAG_FEES = "Ops · Fees and limits"
 const val TAG_RAMP = "Ops · Ramp"
+const val TAG_PAYMENTS = "Ops · Payments"
 const val TAG_EMAIL_TEMPLATES = "Ops · Email templates"
 const val TAG_APPROVALS = "Ops · Approvals"
 

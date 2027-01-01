@@ -739,11 +739,11 @@ class RampTest {
 
             assertEquals(RampError.OrderNotFound, ramp.getOrder(bob, orders[0].orderId).error())
             val firstPage = ramp.listOrders(ramp.amina, TESTNET, 2, null).getOrNull()!!
-            assertEquals(listOf(orders[2].orderId, orders[1].orderId), firstPage.map { it.order.orderId })
-            val last = firstPage.last().order
-            val cursor = PageCursor(last.createdAt, last.orderId.value)
+            assertEquals(listOf(orders[2].orderId, orders[1].orderId), firstPage.map { RampOrderId(it.id) })
+            val last = firstPage.last()
+            val cursor = PageCursor(last.createdAt, last.id)
             val secondPage = ramp.listOrders(ramp.amina, TESTNET, 2, cursor).getOrNull()!!
-            assertEquals(listOf(orders[0].orderId), secondPage.map { it.order.orderId })
+            assertEquals(listOf(orders[0].orderId), secondPage.map { RampOrderId(it.id) })
             assertTrue(ramp.listOrders(ramp.amina, Network.MAINNET, 10, null).getOrNull()!!.isEmpty())
         }
 

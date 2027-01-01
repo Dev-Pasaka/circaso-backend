@@ -25,6 +25,12 @@ object Metrics {
     /** Live voice: from the end of the user's speech to the first of Asha's audio sent to the phone, per turn. */
     const val ASSISTANT_LIVE_FIRST_AUDIO = "circaso_assistant_live_first_audio_seconds"
 
+    /** Requests to a payment partner that are never sent twice, by how each ended (E2). */
+    const val PAYMENTS_CALLS = "circaso_payments_calls_total" // partner, kind, outcome
+
+    /** Those whose outcome nobody knows yet. */
+    const val PAYMENTS_UNSETTLED_CALLS = "circaso_payments_unsettled_calls" // partner (gauge)
+
     /** Label keys that would leak personal data or explode the series count; the implementation rejects them. */
     val forbiddenLabels: Set<String> = setOf("userId", "user", "phone", "handle", "email", "ip", "token", "deviceId")
 }

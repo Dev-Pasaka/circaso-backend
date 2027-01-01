@@ -17,6 +17,7 @@ import com.circaso.web.authenticate
 import com.circaso.web.installJson
 import com.circaso.web.installRequestId
 import com.circaso.web.installStatusPages
+import com.circaso.web.principal
 import com.circaso.web.respondDefault
 import com.circaso.web.userId
 import io.ktor.client.request.get
@@ -48,6 +49,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 private const val REVOKED = "revoked"
+
+/** Not the default, so a version lost on the way shows. */
+private const val SESSION_VERSION = 7
 
 class GatewayTest {
     private class MemoryRedis(override val prefix: String = "gw") : RedisScope {
@@ -136,7 +140,7 @@ class GatewayTest {
             override suspend fun verify(accessToken: String): Resource<Principal> {
                 if (accessToken == REVOKED) return Resource.error(SharedError.TokenInvalid)
                 val scope = Scope.fromWire(accessToken) ?: return Resource.error(SharedError.TokenInvalid)
-                return Resource.success(Principal(user, DeviceId.new(), SessionId.new(), scope))
+                return Resource.success(Principal(user, DeviceId.new(), SessionId.new(), scope, SESSION_VERSION))
             }
 
             override suspend fun <T> verifyAlongside(
@@ -223,6 +227,12 @@ class GatewayTest {
                             call.respondDefault(DefaultResponse(status = true, data = "made"))
                         }
                     }
+                    authenticate(Scope.ONBOARDING) {
+                        get("/onboarding/version") {
+                            val version = call.principal().sessionVersion.toString()
+                            call.respondDefault(DefaultResponse(status = true, data = version))
+                        }
+                    }
                     authenticate(Scope.AGENT) {
                         get(
                             "/agent/contacts",
@@ -256,6 +266,14 @@ class GatewayTest {
             val response = client.get("/v1/me") { header("Authorization", "Bearer onboarding") }
             assertEquals(HttpStatusCode.Forbidden, response.status)
             assertTrue(response.bodyAsText().contains("auth.scope_insufficient"))
+        }
+
+    @Test
+    fun `the route sees the session version the token was issued at`() =
+        gatewayApp {
+            val response = client.get("/v1/onboarding/version") { header("Authorization", "Bearer onboarding") }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.bodyAsText().contains("\"$SESSION_VERSION\""))
         }
 
     @Test

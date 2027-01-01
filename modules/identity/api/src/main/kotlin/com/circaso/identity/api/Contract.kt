@@ -31,6 +31,11 @@ data class Principal(
     val deviceId: DeviceId,
     val sessionId: SessionId,
     val scope: Scope,
+    /**
+     * The account's session version when the token was issued. An `onboarding` token has no session to revoke, so
+     * identity compares this with the account instead. The default is a new account's.
+     */
+    val sessionVersion: Int = 1,
 )
 
 /** The gateway, on every request. */
@@ -80,6 +85,24 @@ interface AccountDirectory {
      * start one, decision 2026-11-04). Null if there is no such account; implementations that can't say answer null.
      */
     suspend fun createdAt(userId: UserId): Instant? = null
+}
+
+/**
+ * The email of a person's Google or Apple sign-in, for one purpose: handing it to a payment partner the user agreed to
+ * (decision 2026-12-31). Never log it, store it or put it on an event; ask again each time it is needed.
+ */
+interface SignInEmails {
+    /**
+     * Null unless the account is an `ACTIVE` [AccountKind.PERSON] with a linked sign-in whose email Google or Apple
+     * verified. With several, the earliest linked of those. A person who last signed in before this was recorded has
+     * none until they sign in again. It may be an Apple private relay address, handed out as it is.
+     */
+    suspend fun of(userId: UserId): SignInEmail?
+}
+
+/** Not a data class or a value class, so [value] shows up in no generated `toString`: it has to be asked for. */
+class SignInEmail(val value: String) {
+    override fun toString(): String = "SignInEmail(***)"
 }
 
 /** Device-bound actions; wallet transactions are signed with the Circle PIN instead. */

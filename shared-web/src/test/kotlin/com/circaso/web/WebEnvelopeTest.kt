@@ -163,6 +163,7 @@ class WebEnvelopeTest {
             assertEquals(HttpStatusCode.TooManyRequests, response.status)
             assertEquals("600", response.headers[HttpHeaders.RetryAfter])
             assertEquals(600, body["details"]!!.jsonObject["retryAfterSeconds"]!!.jsonPrimitive.int)
+            assertFalse("userId" in body["details"]!!.jsonObject, "only an error that has one shows it")
         }
 
     @Test

@@ -19,6 +19,8 @@ data class QuoteRequest(
     val blockchain: String,
     val fiat: AmountDto? = null,
     val crypto: AmountDto? = null,
+    /** Selling where R1's `offRamp.route` is `PARTNER`: the M-Pesa number to pay, the account's own. Else ignored. */
+    val phone: String? = null,
 )
 
 @Serializable
@@ -46,6 +48,12 @@ data class QuoteResponse(
     val providerFee: RampAmount? = null,
     /** Selling only: `pay` at `rate`, before the two fees: `worth − fee − providerFee` is `receive`, rounded down. */
     val worth: RampAmount? = null,
+    /** `MERCHANT`, or `PARTNER` when a payment partner pays the sale (2026-12-31). */
+    val route: String = "MERCHANT",
+    /** The payment partner's name; null for a merchant's price. */
+    val partnerName: String? = null,
+    /** The partner's fees, each in its own unit, already inside the price. Never add them to anything. */
+    val partnerFees: List<RampAmount> = emptyList(),
 )
 
 /** R7 request: the sale's quote and the M-Pesa number to pay, which must be the account's own verified number. */
@@ -94,6 +102,10 @@ data class OrderResponse(
     val deposit: DepositDto? = null,
     /** Selling: the M-Pesa receipt of your payout, once `COMPLETED`. */
     val receipt: String? = null,
+    /** As on the quote. A `PARTNER` sale's `merchantName` is "Circaso": show `partnerName`. */
+    val route: String = "MERCHANT",
+    val partnerName: String? = null,
+    val partnerFees: List<RampAmount> = emptyList(),
 )
 
 @Serializable
@@ -200,6 +212,56 @@ data class OffRampStatusDto(
     val limits: LimitsDto,
     /** Selling's fee by the KES value of what is sold (2026-11-24); one band when flat. */
     val feeBands: List<FeeBandDto> = emptyList(),
+    /**
+     * `MERCHANT`, or `PARTNER` when this person's sales are paid by a payment partner (2026-12-31). Then
+     * `merchantOnline` says whether the partner can take a sale now, and `canSell` includes the consent and the email.
+     */
+    val route: String = "MERCHANT",
+    val partner: PartnerDto? = null,
+)
+
+/** R1's `offRamp.partner`: who pays, from which chains, its live limits, and what the person still has to do. */
+@Serializable
+data class PartnerDto(
+    val name: String,
+    val blockchains: List<String>,
+    /** Null while the partner can't take a sale. */
+    val limits: PartnerLimitsDto? = null,
+    val consent: ConsentStateDto,
+    /** Whether Circaso holds an email Google or Apple verified; without one R7 is `ramp.email_unconfirmed`. */
+    val emailConfirmed: Boolean,
+)
+
+@Serializable
+data class PartnerLimitsDto(
+    val payMin: RampAmount,
+    val payMax: RampAmount,
+    val receiveMin: RampAmount,
+    val receiveMax: RampAmount,
+    /** What is received must be a multiple of this; null: any amount. */
+    val receiveStep: RampAmount? = null,
+)
+
+@Serializable
+data class ConsentStateDto(val required: Boolean, val version: String)
+
+/** R10 request: the version of the wording the person agreed to. */
+@Serializable
+data class ConsentRequest(val version: String)
+
+/**
+ * R10 response. `shares`: `EMAIL`, `IP_ADDRESS`, `COUNTRY`, `PHONE`, `WALLET_ADDRESS`. `agreedAt` is when they agreed
+ * to this version.
+ */
+@Serializable
+data class ConsentResponse(
+    val partner: String,
+    val version: String,
+    val required: Boolean,
+    val agreedAt: String? = null,
+    val title: String,
+    val text: String,
+    val shares: List<String>,
 )
 
 /**

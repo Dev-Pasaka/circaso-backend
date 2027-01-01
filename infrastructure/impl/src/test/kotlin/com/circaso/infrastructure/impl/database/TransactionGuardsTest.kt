@@ -73,6 +73,9 @@ class TransactionGuardsTest {
         pools.close()
     }
 
+    /** The lines so far, copied under the lock the appender adds them with: the pools go on logging meanwhile. */
+    private fun captured(): List<ILoggingEvent> = synchronized(logs) { logs.list.toList() }
+
     @Test
     fun `a failed statement names the operation, SQLSTATE and constraint, and never the value`() =
         runBlocking<Unit> {
@@ -94,7 +97,7 @@ class TransactionGuardsTest {
             assertNull(failure.cause, "no cause that could quote the statement or the row")
             assertFalse(marker in failure.toString(), failure.toString())
             val logged =
-                logs.list.joinToString("\n") { event ->
+                captured().joinToString("\n") { event ->
                     event.formattedMessage + event.argumentArray.orEmpty().joinToString() +
                         (event.throwableProxy?.let(ThrowableProxyUtil::asString) ?: "")
                 }

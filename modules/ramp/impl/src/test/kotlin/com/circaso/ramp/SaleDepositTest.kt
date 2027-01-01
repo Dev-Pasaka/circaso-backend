@@ -2,6 +2,7 @@ package com.circaso.ramp
 
 import com.circaso.ramp.domain.models.OrderState
 import com.circaso.ramp.domain.usecases.FindSaleDeposit
+import com.circaso.ramp.domain.usecases.FindSaleSeller
 import com.circaso.shared.Resource
 import kotlinx.coroutines.test.runTest
 import java.util.UUID
@@ -55,6 +56,20 @@ class SaleDepositTest {
             third.transfer(funded)
             assertNotNull(third.now(funded).walletTransferId)
             assertNull(FindSaleDeposit(third.orders, third.usdc, third.clock)(funded.orderId.value))
+        }
+
+    @Test
+    fun `whose sale it is stays known when it is over, and a purchase or an unknown id is nobody's`() =
+        runTest {
+            val seller = FindSaleSeller(ramp.orders)
+            ramp.openSelling()
+            val sale = ramp.sale()
+            ramp.cancelOrder(ramp.amina, sale.orderId).data()
+            assertEquals(ramp.amina, seller(sale.orderId.value))
+            assertNull(seller(UUID.randomUUID()))
+
+            val bought = ramp.buy().data()
+            assertNull(seller(bought.order.orderId.value))
         }
 
     @Test

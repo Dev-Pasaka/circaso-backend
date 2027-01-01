@@ -37,6 +37,7 @@ import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.notInList
+import org.jetbrains.exposed.v1.core.notInSubQuery
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.javatime.JavaLocalDateColumnType
 import org.jetbrains.exposed.v1.r2dbc.select
@@ -64,6 +65,7 @@ class AccountAdminRepositoryImpl(private val database: Database) : AccountAdminR
             ProviderLinksTable
                 .selectAll()
                 .where { ProviderLinksTable.userId inList ids.map { it.value } }
+                .orderBy(ProviderLinksTable.linkedAt to SortOrder.ASC, ProviderLinksTable.provider to SortOrder.ASC)
                 .map { it.toProviderLink() }
                 .toList()
                 .groupBy { it.userId }
@@ -142,7 +144,8 @@ class AccountAdminRepositoryImpl(private val database: Database) : AccountAdminR
                 .select(count)
                 .where {
                     (AccountsTable.status eq AccountStatus.PENDING_PHONE.name) and
-                        (AccountsTable.createdAt less createdBefore)
+                        (AccountsTable.createdAt less createdBefore) and
+                        (AccountsTable.userId notInSubQuery openRecoveryRequesters())
                 }.map { it[count] }
                 .single()
         }

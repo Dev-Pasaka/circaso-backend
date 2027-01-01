@@ -38,6 +38,10 @@ sealed class IntegrationError(override val code: String, override val message: S
             ErrorKind.INVALID,
         )
 
+    /** Payments: the partner refused a price or a read, for a [reason] of ours. */
+    class PartnerRefused(val reason: PartnerRefusal) :
+        IntegrationError("integrations.partner_refused", "The payment partner refused the request.", ErrorKind.INVALID)
+
     /** The provider can't work in this language (a voice that speaks English only, asked for Swahili). */
     class UnsupportedLanguage(language: String) :
         IntegrationError(

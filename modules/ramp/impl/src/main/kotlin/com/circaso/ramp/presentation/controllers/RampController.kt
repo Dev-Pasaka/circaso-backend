@@ -11,6 +11,7 @@ import com.circaso.ramp.presentation.dto.StartOnRampRequest
 import com.circaso.ramp.presentation.dto.VerificationDto
 import com.circaso.ramp.presentation.mappers.cursorOf
 import com.circaso.ramp.presentation.mappers.orderIdOf
+import com.circaso.ramp.presentation.mappers.toAnyResponse
 import com.circaso.ramp.presentation.mappers.toCommand
 import com.circaso.ramp.presentation.mappers.toDto
 import com.circaso.ramp.presentation.mappers.toResponse
@@ -24,8 +25,10 @@ import com.circaso.web.principal
 import com.circaso.web.respondDefault
 import com.circaso.web.toDefaultResponse
 import com.circaso.web.walletNetwork
+import io.ktor.server.request.header
 import io.ktor.server.request.receive
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
@@ -38,6 +41,9 @@ private const val KYC = "ramp.kyc_required"
 private const val RESTRICTED = "ramp.account_restricted"
 private const val BLOCKED = "ramp.blocked"
 private const val NOT_FOUND = "ramp.order_not_found"
+private const val PHONE_UNSUPPORTED = "ramp.phone_unsupported"
+private const val PHONE_NOT_YOURS = "ramp.phone_not_yours"
+private const val PARTNER_UNAVAILABLE = "ramp.partner_unavailable"
 private const val DEFAULT_LIMIT = 50
 private const val MAX_LIMIT = 200
 
@@ -70,7 +76,10 @@ fun Route.rampController(ramp: RampService) {
                         "`blocked` is a bar on the account or its identity: say so and point to support. " +
                         "`offRamp` is selling, on its own switch: `offRamp.canSell` is every gate for a sale, and " +
                         "`offRamp.limits` selling's own limits. `ramp.unavailable` means neither buying nor selling " +
-                        "is open to you on this network: hide the feature.",
+                        "is open to you on this network: hide the feature. " +
+                        "`offRamp.route` `PARTNER` (2026-12-31): this " +
+                        "person's sales are paid by a payment partner; `offRamp.partner` has its name, chains and " +
+                        "live limits, whether R10's consent is needed and whether the email is confirmed.",
             )
 
             route("/kyc") {
@@ -128,7 +137,7 @@ fun Route.rampController(ramp: RampService) {
                 val userId = call.principal().userId
                 val request = call.receive<QuoteRequest>()
                 val result = request.toCommand(userId, call.walletNetwork()).flatMap { ramp.quote(it) }
-                call.respondDefault(result.toDefaultResponse { it.toResponse() })
+                call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
             }.docs<QuoteRequest, QuoteResponse>(
                 "R2 · Price an amount",
                 TAG,
@@ -143,6 +152,9 @@ fun Route.rampController(ramp: RampService) {
                     "ramp.offramp_unavailable",
                     "ramp.pricing_unavailable",
                     "ramp.payout_fee_unavailable",
+                    PHONE_UNSUPPORTED,
+                    PHONE_NOT_YOURS,
+                    PARTNER_UNAVAILABLE,
                     MALFORMED,
                 ),
                 notes =
@@ -154,7 +166,11 @@ fun Route.rampController(ramp: RampService) {
                         "`expiresAt` " +
                         "and reserves nothing. `ramp.offramp_unavailable`: selling isn't open to you on this " +
                         "network. `ramp.payout_fee_unavailable` (502): the payout provider's charge can't be read " +
-                        "right now, try again later.",
+                        "right now, try again later. **Selling through a payment partner** (R1 `offRamp.route` " +
+                        "`PARTNER`, 2026-12-31): also send `phone`, the account's own Safaricom number. `rate` is " +
+                        "then what each USDC gives after every fee, `fee` and `providerFee` are `0`, and " +
+                        "`partnerFees` lists the partner's fees, already inside the price: never add them to " +
+                        "anything. `ramp.partner_unavailable` (502): try again in a moment.",
             )
 
             post("onramp/orders") {
@@ -196,8 +212,13 @@ fun Route.rampController(ramp: RampService) {
             post("offramp/orders") {
                 val userId = call.principal().userId
                 val request = call.receive<StartOffRampRequest>()
-                val result = request.toCommand(userId, call.walletNetwork()).flatMap { ramp.sell(it) }
-                call.respondDefault(result.toDefaultResponse { it.toResponse() })
+                val result =
+                    request
+                        .toCommand(
+                            userId,
+                            call.walletNetwork(),
+                        ).flatMap { ramp.sell(it, call.callerAddress()) }
+                call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
             }.docs<StartOffRampRequest, OrderResponse>(
                 "R7 · Sell USDC for M-Pesa",
                 TAG,
@@ -214,6 +235,11 @@ fun Route.rampController(ramp: RampService) {
                     "ramp.limit_exceeded",
                     "ramp.no_merchant_available",
                     "ramp.custody_unavailable",
+                    "ramp.consent_required",
+                    "ramp.email_unconfirmed",
+                    "ramp.price_changed",
+                    PHONE_UNSUPPORTED,
+                    PARTNER_UNAVAILABLE,
                     MALFORMED,
                 ),
                 notes =
@@ -227,7 +253,10 @@ fun Route.rampController(ramp: RampService) {
                         "must be your account's own verified number. `ramp/order.updated` frames follow: `FUNDED`, " +
                         "`PAYING_OUT`, `COMPLETED` (with `receipt`), or `REFUNDING` then `REFUNDED` when the seller " +
                         "couldn't pay (your USDC comes back to your wallet). Repeating the request with the same " +
-                        "quote returns the same order.",
+                        "quote returns the same order. **Through a payment partner** (`route` `PARTNER`) the " +
+                        "`deposit` is the partner's: pay exactly that, always with `rampOrderId`, and never twice. " +
+                        "The person must have agreed (R10) and have a confirmed email. `FUNDED` means the partner " +
+                        "is being told, `REVIEW` that a person is checking.",
             )
 
             route("/orders") {
@@ -248,7 +277,7 @@ fun Route.rampController(ramp: RampService) {
                     get {
                         val userId = call.principal().userId
                         val result = orderIdOf(call.parameters["orderId"]).flatMap { ramp.order(userId, it) }
-                        call.respondDefault(result.toDefaultResponse { it.toResponse() })
+                        call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
                     }.docs<NoBody, OrderResponse>(
                         "R4 · One order",
                         TAG,
@@ -259,7 +288,7 @@ fun Route.rampController(ramp: RampService) {
                     post("cancel") {
                         val userId = call.principal().userId
                         val result = orderIdOf(call.parameters["orderId"]).flatMap { ramp.cancel(userId, it) }
-                        call.respondDefault(result.toDefaultResponse { it.toResponse() })
+                        call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
                     }.docs<NoBody, OrderResponse>(
                         "R6 · Cancel before you pay",
                         TAG,
@@ -275,3 +304,7 @@ fun Route.rampController(ramp: RampService) {
         }
     }
 }
+
+/** Where the request came from: Cloudflare says so, as for the gateway's rate limits; on a machine without it, the peer. */
+private fun RoutingCall.callerAddress(): String =
+    request.header("CF-Connecting-IP")?.trim()?.takeIf { it.isNotEmpty() } ?: request.local.remoteHost

@@ -15,6 +15,9 @@ object ProviderLinksTable : Table("identity.provider_links") {
     val subject = text("subject")
     val email = text("email").nullable()
     val linkedAt = timestamp("linked_at")
+
+    /** V12: what the provider last said about the [email] stored in this row, never about another one. */
+    val emailVerified = bool("email_verified").default(false)
     override val primaryKey = PrimaryKey(userId, provider)
 
     init {
