@@ -89,6 +89,7 @@ class FakeTopUps(private val person: UserId) : PartnerTopUps {
                 confirmAt = null,
                 cancel = state == "AWAITING_PAYMENT",
                 mpesaCode = state == "CHECKING",
+                noPrompt = false,
             ),
         expiresAt = LATER,
         txHash = null,

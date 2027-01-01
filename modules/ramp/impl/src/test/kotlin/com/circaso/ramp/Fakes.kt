@@ -111,6 +111,8 @@ import com.circaso.wallet.api.GroupWalletSummary
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.TransferSummary
 import com.circaso.wallet.api.Wallets
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.SocketTimeoutException
@@ -122,8 +124,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.random.Random
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.json.Json
 
 const val USDC_CONTRACT = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 

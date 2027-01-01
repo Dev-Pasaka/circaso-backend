@@ -402,16 +402,16 @@ import com.circaso.shared.RealtimeModule
 import com.circaso.shared.WalletNetwork
 import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.web.RouteContributor
-import java.time.Clock
-import java.time.Duration
-import java.util.UUID
-import kotlin.random.Random
 import kotlinx.coroutines.withContext
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
 import org.koin.dsl.module
 import org.slf4j.LoggerFactory
+import java.time.Clock
+import java.time.Duration
+import java.util.UUID
+import kotlin.random.Random
 
 /** Schema `ramp`: its tables, its Flyway scripts and its outbox. */
 internal val rampDatabaseSpec =

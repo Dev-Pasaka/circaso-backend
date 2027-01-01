@@ -39,11 +39,13 @@ class SettingsAndGateTest {
     private val rows = MemorySettings()
     private val alerts = RecordingAlerts()
     private val preview = MemoryPreview()
-    private val partners = FakePartners("acme" to FakePaymentPartner(setOf(Network.TESTNET)))
+    private val acme = FakePaymentPartner(setOf(Network.TESTNET)).also { it.topUps = FakeTopUps() }
+    private val partners = FakePartners("acme" to acme)
+    private val wordings = topUpWordingsFor("acme" to true)
     private val book = SettingsBook(rows, alerts, clock)
     private val gate = PaymentGate(book, preview)
     private val get = GetSettings(rows, book, partners)
-    private val update = UpdateSettings(rows, book, partners, clock)
+    private val update = UpdateSettings(rows, book, partners, wordings, clock)
     private val user = UserId.new()
 
     private suspend fun set(state: OffRampState, names: List<String> = listOf("acme")) =

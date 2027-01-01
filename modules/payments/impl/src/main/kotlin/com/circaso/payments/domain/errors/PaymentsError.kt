@@ -252,6 +252,13 @@ sealed class PaymentsError(
             ErrorDetails(fields = listOf(FieldError(field, problem))),
         )
 
+    /** `ON` closes the merchants to everybody, so without a partner that lets anybody in nobody could top up at all. */
+    data object TopUpWordingNotApproved : PaymentsError(
+        "payments.top_up_wording_not_approved",
+        "Topping up can't be on for everybody yet: none of its partners is ready with an approved wording. Use PREVIEW.",
+        ErrorKind.CONFLICT,
+    )
+
     data object SettingsChanged : PaymentsError(
         "payments.settings_changed",
         "Someone else changed these settings. Read them again.",

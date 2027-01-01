@@ -123,6 +123,7 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
             "ops.reason_required",
             "payments.settings_invalid",
             "payments.settings_changed",
+            "payments.top_up_wording_not_approved",
             MALFORMED,
             FORBIDDEN,
         ),
@@ -132,7 +133,9 @@ private fun Route.paymentsWrites(payments: PaymentsService) {
                 "longer the one in force is `payments.settings_changed`. In force everywhere within about ten " +
                 "seconds. Switching off stops new payouts only: those already started are finished. Turning " +
                 "payments `OFF` is accepted even when a partner is no longer in `offered`. `ordersAllowed` left out " +
-                "stays as it is; each order takes one. `onRampState` and `onRampPartners` left out stay as they are.",
+                "stays as it is; each order takes one. `onRampState` and `onRampPartners` left out stay as they are. " +
+                "`ON` needs a partner that is ready with an approved wording, else " +
+                "`payments.top_up_wording_not_approved`; use `PREVIEW` until then.",
     )
 
     put("preview/{userId}") {

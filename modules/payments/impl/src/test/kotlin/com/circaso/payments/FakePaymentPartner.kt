@@ -20,6 +20,8 @@ import com.circaso.integrations.api.PayoutRoute
 import com.circaso.payments.api.SharedDetail
 import com.circaso.payments.domain.support.PartnerWording
 import com.circaso.payments.domain.support.PartnerWordings
+import com.circaso.payments.domain.support.TopUpWording
+import com.circaso.payments.domain.support.TopUpWordings
 import com.circaso.shared.Asset
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
@@ -287,3 +289,11 @@ class FakePartners(private val all: Map<String, PaymentPartner>) : PaymentPartne
 
     override fun named(name: String): PaymentPartner? = all[name]
 }
+
+/** Words for topping up through each partner named, and whether they are approved. */
+fun topUpWordingsFor(vararg names: Pair<String, Boolean>): TopUpWordings =
+    TopUpWordings(
+        names.associate { (name, isApproved) ->
+            name to TopUpWording(checkNotNull(wordingsFor(name).of(name)), isApproved)
+        },
+    )

@@ -1138,6 +1138,13 @@ Not sending at all gives `EXPIRED`. The dev server never offers it.
 | `confirm` (from `confirmAt`) | "I've paid" (R13). Only ever on the person's tap |
 | `cancel` | "Cancel" (R6) |
 | `mpesaCode` | "Enter your M-Pesa code" (R14), for support |
+| `noPrompt` | No button: **no M-Pesa request can be sent for this order.** Say "We can't send the M-Pesa request for this payment. Cancel it and try again.", with "Cancel", instead of "Check your phone" |
+
+**`noPrompt`** (2027-01-01; absent on an older server, read that as false) is true when the order is `AWAITING_PAYMENT`, no request is known to have gone out, none of ours is on its way, and none can be sent. That is also so a minute after the partner refused the one we sent, and about ten minutes after one whose answer was lost, once the partner shows that it never came. `sendPrompt` and `sendAgain` are then false and `cancel` is true.
+
+- **A healthy order can look the same for up to a minute** after R3, or after an R12 (the partner hasn't opened its request yet, or is still counting one). `noPrompt` is false for that whole minute, so go by it and never by the other fields. Until then say "Preparing the M-Pesa request…" when `confirmAt` is null.
+- After a refused request `confirmAt` is set and `confirm` can be true beside it. `noPrompt` decides the text; keep "I've paid" as the second choice while `confirm` is true.
+- **It can turn false again:** when the partner opens its request after all (`sendPrompt` is true), or says that one went out (`confirmAt` is set). It is also false once the person cancels, says they paid or typed an M-Pesa code, or the order runs out. No frame is promised for either turn: read R4 every 10 seconds while the order is on screen in `AWAITING_PAYMENT` with `sendPrompt`, `sendAgain` and `confirm` false.
 
 When a `...At` time arrives, read R4 again rather than switching the button on yourself. **If R12 answers 200 with `sendPrompt` and `sendAgain` both false, the request may be on its way:** say "Check your phone for the M-Pesa request". Never send it again by yourself, also not after a timeout.
 

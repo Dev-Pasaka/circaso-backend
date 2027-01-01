@@ -198,13 +198,13 @@ import com.circaso.ops.presentation.services.UserService
 import com.circaso.shared.getOrThrow
 import com.circaso.web.OpsRouteContributor
 import com.circaso.web.networkFiltered
+import org.koin.core.module.Module
+import org.koin.core.qualifier.named
+import org.koin.dsl.module
 import java.math.BigDecimal
 import java.time.Clock
 import java.time.Duration
 import java.time.LocalDate
-import org.koin.core.module.Module
-import org.koin.core.qualifier.named
-import org.koin.dsl.module
 
 /** Schema `ops`: the staff list, the audit log and the email template ids. It publishes no events, so it has no outbox. */
 internal val opsDatabaseSpec =

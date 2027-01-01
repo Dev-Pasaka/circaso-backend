@@ -27,13 +27,14 @@ class TopUpActions private constructor(
     val mpesaCode: Boolean,
     /** Which prompt the next one would be. */
     val attempt: Int,
-    /** It waits for a payment nobody can have been asked for, and nobody can be: for staff. */
-    val isUnpayable: Boolean,
+    /** It waits for a payment nobody can have been asked for, and nobody can be: the person should cancel it. */
+    val noPrompt: Boolean,
 ) {
     companion object {
         private val TIMEOUT: Duration = Duration.ofSeconds(60)
         private val SHORTEST: Duration = Duration.ofSeconds(15)
         private val LONGEST: Duration = Duration.ofSeconds(120)
+        private val SETTLES_IN: Duration = Duration.ofMinutes(1)
 
         fun of(
             order: TopUp,
@@ -67,10 +68,16 @@ class TopUpActions private constructor(
                 cancel = isWaiting && !isCancelled,
                 mpesaCode = takesCode(order, calls),
                 attempt = attempt,
-                isUnpayable =
-                    isPayable && !hasGone && !(isFirst && seen.isOpen) && prompts.all { it.outcome.isSettled },
+                noPrompt =
+                    isPayable && !hasGone && !(isFirst && seen.isOpen) &&
+                        prompts.all { it.outcome.isSettled || it.reason != null } &&
+                        !now.isBefore(settledFrom(order, prompts)),
             )
         }
+
+        /** The partner may still be opening its prompt, or counting one it refused: a short wait says nothing yet. */
+        private fun settledFrom(order: TopUp, prompts: List<PartnerCall>): Instant =
+            maxOf(order.stateSince, prompts.maxOfOrNull { it.claimedAt } ?: order.stateSince).plus(SETTLES_IN)
 
         private fun mayBeFirst(seen: PromptSeen?): Boolean = seen?.most == null || seen.most - (seen.attempts ?: 0) >= 1
 

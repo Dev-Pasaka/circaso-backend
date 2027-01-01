@@ -23,9 +23,6 @@ import com.circaso.shared.Network
 import com.circaso.shared.Realtime
 import com.circaso.shared.RealtimeEnvelope
 import com.circaso.shared.UserId
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
@@ -36,6 +33,9 @@ import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.r2dbc.insert
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.slf4j.LoggerFactory
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 
 /**
  * The user gets `ramp/order.updated` and `ramp/kyc.updated` at their next `seq` (`rmp:seq:{userId}`), kept for 7 days

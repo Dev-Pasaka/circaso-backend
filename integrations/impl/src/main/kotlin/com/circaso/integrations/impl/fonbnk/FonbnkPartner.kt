@@ -26,8 +26,8 @@ import java.time.Duration
 
 /**
  * Fonbnk (docs.fonbnk.com, server to server) as a [PaymentPartner]: a person's USDC on Base paid out to M-Pesa in
- * Kenya, the same way back ([FonbnkTopUps]), and nothing else it can do. It has no test network we use, so it is there on [Network.MAINNET] only, and only
- * when [client] exists, which it does when this server has both keys.
+ * Kenya, the same way back ([FonbnkTopUps]), and nothing else it can do. It has no test network we use, so it is
+ * there on [Network.MAINNET] only, and only when [client] exists, which it does when this server has both keys.
  *
  * Log lines name the operation, a status and Fonbnk's error code. Never a URL, a body or an exception's message, and
  * no failure carries a cause: a cause is logged by whoever handles the failure.
@@ -142,10 +142,10 @@ internal class FonbnkPartner(private val client: FonbnkClient?, clock: Clock = C
     }
 
     override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
-        val fonbnk = on(network) ?: return notConfigured()
+        val fonbnk = on(network) ?: return FonbnkAnswers.notConfigured()
         val answer = fonbnk.read("user_kyc", FonbnkVerification.PATH, FonbnkVerification.queryOf(ask))
-        return answer.toResource("user_kyc") { text ->
-            val reply = readOrNull(KycReply.serializer(), text) ?: return@toResource null
+        return FonbnkAnswers.resource(answer, "user_kyc") { text ->
+            val reply = readOrNull(KycReply.serializer(), text) ?: return@resource null
             FonbnkVerification
                 .missingLink(reply)
                 ?.takeIf { missingLinks.isFirst(it) }

@@ -49,7 +49,7 @@ Ramp calls `payments:api`; payments never depends on ramp.
 
 `orders_allowed` is how many more orders may be made on the network, whatever the state. Each takes one, in the transaction that writes the order, and it isn't given back. At 0 nobody can start, and R1 says so. Taking one doesn't change the row's version, so an order never makes a staff change fail.
 
-**Topping up has its own switch and partners** (2027-01-01): `on_ramp_state` and `on_ramp_partners`, `OFF` and empty until staff open them, with the same preview list. `PaymentGate.openOnRamp(userId, network)` answers as `open` does. A staff change that leaves them out leaves them as they are, so an older admin page can't change them by not knowing them. What is wrong with the partners of one never stops the other from being turned `OFF`.
+**Topping up has its own switch and partners** (2027-01-01): `on_ramp_state` and `on_ramp_partners`, `OFF` and empty until staff open them, with the same preview list. `PaymentGate.openOnRamp(userId, network)` answers as `open` does. A staff change that leaves them out leaves them as they are, so an older admin page can't change them by not knowing them. What is wrong with the partners of one never stops the other from being turned `OFF`. **`ON` needs a partner that can let people in:** one that is available on the network, takes top-ups and has an approved wording (`TopUpWordings`). Otherwise a save that changes the top-up part is `payments.top_up_wording_not_approved`, because `ON` also closes the merchants to everybody. `PREVIEW` and `OFF` are always allowed.
 
 **Turning payments `OFF` is always accepted**, even when a chosen partner is no longer offered. `PREVIEW` and `ON` refuse a partner this server doesn't offer.
 
@@ -267,7 +267,7 @@ Only a read made just now moves an order (`TopUpWord.applied`); older news is ig
 
 ### Alerts about a top-up (`TopUpAlert`)
 
-`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent: nobody can pay it). Ids and codes only.
+`ANSWER_REFUSED`, `NEEDS_REVIEW`, `CHECKING_LONG`, `PAYOUT_DELAYED`, `REFUND_FAILED`, `SAID_PAID_THEN_ENDED`, `MISSING_AT_PARTNER`, `QUIET`, `NO_PROMPT` (waits for payment, no prompt is known to have gone out, and none can be sent, for a minute by now: nobody can pay it. The person sees the same as `actions.noPrompt`). Ids and codes only.
 
 ### Runbook
 
@@ -299,7 +299,7 @@ A partner checks a person's identity itself before it takes shillings from them.
 
 **"Can't say" is always a no**, at every step, and an ERROR line tells staff (partner, network, user id, a code), once an hour for each person and cause.
 
-**The wording** (`TopUpWordings`) is versioned, and each says whether it is approved. **Fonbnk's isn't yet.** An unapproved wording is shown only in `PREVIEW`, to people on the preview list: with the switch `ON` nobody can start until it is approved. A changed text is a new version, and everybody agrees again.
+**The wording** (`TopUpWordings`) is versioned, and each says whether it is approved. **Fonbnk's isn't yet.** An unapproved wording is shown only in `PREVIEW`, to people on the preview list: with the switch `ON` nobody can start until it is approved. `TopUpWordings.shownIn` is the one rule for the identity check (R11), the price and the order. The wordings for cashing out (`PartnerWordings`) play no part: agreeing to one never counts for topping up. R11 without a partner named shows the first one offered, so with two top-up partners the person can be priced at one they haven't been checked at; build a choice before offering a second. A changed text is a new version, and everybody agrees again.
 
 **The state** comes from the partner alone. `payments.partner_kyc` is what it last said, for the screen and for staff; **no order is ever decided on it**. `PartnerKyc.check` asks both companies every time, for the amounts of that order, and remembers no yes.
 
@@ -393,6 +393,7 @@ ERROR lines with ids and codes only: keys refused, access denied, USDC contract 
 | `payments.limit_exceeded` | Outside the partner's live limits, which `details.fields` states |
 | `payments.settings_invalid` | Staff: a state or partner that can't be saved |
 | `payments.settings_changed` | Staff: someone saved meanwhile |
+| `payments.top_up_wording_not_approved` | Staff (409): topping up `ON` while none of its partners is ready with an approved wording |
 | `payments.partner_unknown` | Staff: a partner this server doesn't offer |
 | `payments.partner_kyc_closed` | The partner's check isn't open to this person |
 | `payments.partner_kyc_unavailable` | The partner or our identity provider couldn't say; try again |

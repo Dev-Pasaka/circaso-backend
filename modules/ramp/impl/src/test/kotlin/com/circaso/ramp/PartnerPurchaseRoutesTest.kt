@@ -233,6 +233,10 @@ class PartnerPurchaseRoutesTest {
             assertEquals(listOf("PARTNER", "ON_RAMP", "NONE"), listOf(order.route, order.direction, order.charge))
             assertEquals(true, order.actions?.sendPrompt)
             assertEquals(order, read("/orders/${order.orderId}").data(OrderResponse.serializer()))
+            assertEquals(false, order.actions?.noPrompt)
+            payments.orders.replaceAll { it.copy(actions = it.actions.copy(sendPrompt = false, noPrompt = true)) }
+            val stuck = read("/orders/${order.orderId}").data(OrderResponse.serializer())
+            assertEquals(true, stuck.actions?.noPrompt)
 
             val words =
                 mapOf(

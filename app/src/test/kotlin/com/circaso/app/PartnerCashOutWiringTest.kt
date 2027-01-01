@@ -35,6 +35,12 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import org.koin.core.Koin
+import org.koin.dsl.koinApplication
+import org.koin.ktor.ext.getKoin
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.utility.DockerImageName
 import java.security.KeyPairGenerator
 import java.time.Instant
 import java.util.Base64
@@ -44,12 +50,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.delay
-import org.koin.core.Koin
-import org.koin.dsl.koinApplication
-import org.koin.ktor.ext.getKoin
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.utility.DockerImageName
 
 /**
  * Selling through a payment partner, with the whole app booted for real as on a developer's machine (E3, decision
@@ -267,7 +267,11 @@ class PartnerCashOutWiringTest {
             openTopUps(koin, "OFF", allowed = 0)
         }
 
-    private suspend fun openTopUps(koin: Koin, state: String, allowed: Int = 5) {
+    private suspend fun openTopUps(
+        koin: Koin,
+        state: String,
+        allowed: Int = 5,
+    ) {
         val admin = koin.get<PaymentsAdmin>()
         val now = assertNotNull(admin.settings(Network.TESTNET).getOrNull())
         val update =
@@ -318,9 +322,8 @@ class PartnerCashOutWiringTest {
         return answer.status to answer.bodyAsText()
     }
 
-    private suspend fun ApplicationTestBuilder.topUpPrice(buyer: Buyer): String {
-        return """{"quoteId":"${field(send(buyer, "/v1/ramp/quotes", TOP_UP_ASK), "quoteId")}"}"""
-    }
+    private suspend fun ApplicationTestBuilder.topUpPrice(buyer: Buyer): String =
+        """{"quoteId":"${field(send(buyer, "/v1/ramp/quotes", TOP_UP_ASK), "quoteId")}"}"""
 
     /**
      * The gateway forgets an Idempotency-Key after a 500, so the repeat runs the whole request again: our own record
@@ -422,7 +425,12 @@ class PartnerCashOutWiringTest {
         val agreed = send(buyer, "/v1/ramp/partner-kyc/consent", """{"version":"${field(shown, "version")}"}""")
         assertEquals("NOT_NEEDED", field(agreed, "state"), agreed)
         val buyerId = UserId(UUID.fromString(buyer.userId))
-        val standing = koin.get<PaymentsAdmin>().partnerKyc(buyerId, Network.TESTNET).getOrNull()?.single()
+        val standing =
+            koin
+                .get<PaymentsAdmin>()
+                .partnerKyc(buyerId, Network.TESTNET)
+                .getOrNull()
+                ?.single()
         assertEquals("local" to "NOT_NEEDED", standing?.let { it.partner to it.state })
     }
 
@@ -463,19 +471,26 @@ class PartnerCashOutWiringTest {
         assertIs<Resource.Success<*>>(koin.get<CustodyNotifications>().onTransaction(landed))
     }
 
-    /** What staff see of the order once [isThere], by the jobs alone; as it was last seen when that never comes. */
+    /**
+     * What staff see of the order once [isThere]; as it was last seen when that never comes. The job is run here, since
+     * waiting for its own times takes longer than a test may.
+     */
     private suspend fun seenByStaff(
         koin: Koin,
         orderId: String,
         isThere: (OpsTopUp) -> Boolean,
     ): OpsTopUp {
         val staff = koin.get<TopUpOrdersAdmin>()
+        val sweep = koin.getAll<ScheduledJob>().single { it.name == "payments.top-ups" }
 
         suspend fun now() = assertNotNull(staff.order(UUID.fromString(orderId)).getOrNull()).order
         var order = now()
-        repeat(120) {
+        repeat(20) {
             if (isThere(order)) return order
-            delay(500)
+            delay(1_000)
+            // Refused once the order is over, and then the job has nothing to do either.
+            staff.checkNow(UUID.fromString(orderId))
+            sweep.job()
             order = now()
         }
         return order
@@ -501,19 +516,8 @@ class PartnerCashOutWiringTest {
         // Saying so proves nothing: only the partner's word makes it paid.
         assertEquals("CHECKING" to "UNKNOWN", field(said, "state") to field(said, "charge"), said)
 
-        // The partner sends the USDC ten seconds after it has the shillings, so its job has to run oftener than it does.
-        val staff = koin.get<TopUpOrdersAdmin>()
-        val sweep = koin.getAll<ScheduledJob>().single { it.name == "payments.top-ups" }
-        var look = ""
-        repeat(20) {
-            if (look != "PAID") {
-                delay(1_000)
-                assertIs<Resource.Success<*>>(staff.checkNow(UUID.fromString(orderId)))
-                sweep.job()
-                look = assertNotNull(staff.order(UUID.fromString(orderId)).getOrNull()).order.state
-            }
-        }
-        assertEquals("PAID", look)
+        val paid = seenByStaff(koin, orderId) { it.state != "CHECKING" }
+        assertEquals("PAID", paid.state)
         val sent = seenByStaff(koin, orderId) { it.state != "PAID" }
         assertEquals("COMPLETED", sent.state)
         assertEquals(null, sent.walletTransferId, "only the partner's word so far")
@@ -526,7 +530,7 @@ class PartnerCashOutWiringTest {
         val done = read(buyer, path)
         assertEquals("COMPLETED" to "CHARGED", field(done, "state") to field(done, "charge"), done)
         assertEquals(sent.payoutTxHash, field(done, "txHash"))
-        val calls = assertNotNull(staff.order(UUID.fromString(orderId)).getOrNull()).calls
+        val calls = assertNotNull(koin.get<TopUpOrdersAdmin>().order(UUID.fromString(orderId)).getOrNull()).calls
         assertEquals(
             listOf("CONFIRM_TOP_UP", "CREATE_TOP_UP", "PROMPT_TOP_UP"),
             calls.map { it.kind }.sorted(),
@@ -534,9 +538,9 @@ class PartnerCashOutWiringTest {
         )
     }
 
-    /** The whole release in one go, as the app drives it: nothing until staff open it, then both ways, then off. */
+    /** As the app drives it: nothing until staff open it, a whole top-up, then the other way opened, then off. */
     @Test
-    fun `a person tops up and cashes out through the local partner once staff open each way`() =
+    fun `a person tops up through the local partner once staff open it, and agrees to cashing out on its own`() =
         testApplication {
             TestPostgres.truncate("payments")
             var started: Koin? = null
@@ -571,8 +575,7 @@ class PartnerCashOutWiringTest {
             assertTrue("\"canSell\":false" in status, status)
             val version = field(read(buyer, "/v1/ramp/offramp/consent"), "version")
             send(buyer, "/v1/ramp/offramp/consent", """{"version":"$version"}""")
-            val sold = sell(buyer, 1_000, setOf("COMPLETED", "REVIEW", "FAILED"))
-            assertEquals("COMPLETED", field(sold, "state"), sold)
+            assertTrue("\"canSell\":true" in read(buyer, "/v1/ramp"), "the sale itself is the test above")
             open(koin, "OFF", allowed = 0)
             assertSwitchedOff(koin)
         }

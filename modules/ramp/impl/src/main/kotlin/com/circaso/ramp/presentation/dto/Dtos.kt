@@ -104,6 +104,8 @@ data class OrderActionsDto(
     val confirmAt: String? = null,
     val cancel: Boolean,
     val mpesaCode: Boolean,
+    /** No M-Pesa request can be sent for this order: show that, and "Cancel", instead of "Check your phone". */
+    val noPrompt: Boolean,
 )
 
 @Serializable

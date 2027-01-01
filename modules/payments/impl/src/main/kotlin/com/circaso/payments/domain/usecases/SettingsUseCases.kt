@@ -13,6 +13,7 @@ import com.circaso.payments.domain.models.SettingsView
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
 import com.circaso.payments.domain.repositories.SettingsRepository
 import com.circaso.payments.domain.support.SettingsBook
+import com.circaso.payments.domain.support.TopUpWordings
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
@@ -42,6 +43,7 @@ class UpdateSettings(
     private val rows: SettingsRepository,
     private val book: SettingsBook,
     private val partners: PaymentPartners,
+    private val wordings: TopUpWordings,
     private val clock: Clock,
 ) {
     /** [ordersAllowed] null leaves the number as it is now. */
@@ -62,6 +64,7 @@ class UpdateSettings(
         onRampProblem(before, onRamp)?.let {
             return Resource.error(PaymentsError.SettingsInvalid("onRampPartners", it))
         }
+        if (opensToNobody(before, onRamp)) return Resource.error(PaymentsError.TopUpWordingNotApproved)
         if (ordersAllowed != null && ordersAllowed !in 0..MOST_ORDERS) {
             return Resource.error(PaymentsError.SettingsInvalid("ordersAllowed", "must be 0 to $MOST_ORDERS"))
         }
@@ -80,12 +83,25 @@ class UpdateSettings(
 
     private fun isStop(onRamp: OnRampChange): Boolean = onRamp.state == OnRampState.OFF
 
+    /** [before] with topping up as [change] wants it; null when that changes nothing of it. */
+    private fun onRampAfter(before: PaymentSettings, change: OnRampChange): PaymentSettings? =
+        before
+            .copy(
+                onRampState = change.state ?: before.onRampState,
+                onRampPartners = change.partners ?: before.onRampPartners,
+            ).takeIf { it != before }
+
     /** What is wrong with the partners topping up would have; null when it stays as it is or is off. */
-    private fun onRampProblem(before: PaymentSettings, change: OnRampChange): String? {
-        val state = change.state ?: before.onRampState
-        val names = change.partners ?: before.onRampPartners
-        val isSame = state == before.onRampState && names == before.onRampPartners
-        return if (isSame || state == OnRampState.OFF) null else problem(names)
+    private fun onRampProblem(before: PaymentSettings, change: OnRampChange): String? =
+        onRampAfter(before, change)?.takeIf { it.onRampState != OnRampState.OFF }?.let { problem(it.onRampPartners) }
+
+    /** Whether [change] has topping up on for everybody with no partner that could let anybody in. */
+    private fun opensToNobody(before: PaymentSettings, change: OnRampChange): Boolean {
+        val after = onRampAfter(before, change)?.takeIf { it.onRampState == OnRampState.ON } ?: return false
+        return after.onRampPartners.none { name ->
+            val partner = partners.named(name)?.takeIf { it.isAvailable(after.network) }
+            partner?.topUps != null && wordings.shownIn(OnRampState.ON, name) != null
+        }
     }
 
     private fun problem(names: List<String>): String? =

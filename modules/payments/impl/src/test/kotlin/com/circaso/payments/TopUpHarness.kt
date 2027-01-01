@@ -103,7 +103,8 @@ class TopUpHarness {
     val callRows = PartnerCallRepositoryImpl(database)
     private val previews = PreviewAccessRepositoryImpl(database)
     private val transactor = DatabaseTransactor(database)
-    val partners = FakePartners(
+    val partners =
+        FakePartners(
             "acme" to FakePaymentPartner().also { it.topUps = partner },
             "draft" to FakePaymentPartner().also { it.topUps = partner },
             "cash-only" to FakePaymentPartner().also { it.topUps = partner },

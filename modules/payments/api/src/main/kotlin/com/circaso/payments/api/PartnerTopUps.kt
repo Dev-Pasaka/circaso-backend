@@ -134,6 +134,8 @@ data class TopUpActionsView(
     val confirmAt: Instant?,
     val cancel: Boolean,
     val mpesaCode: Boolean,
+    /** Nobody can have been asked to pay, and nobody can be: cancelling is what is left. Never a short wait. */
+    val noPrompt: Boolean,
 )
 
 /** A top-up as its person sees it. [charge] is `NONE`, `UNKNOWN`, `CHARGED` or `RETURNED`. */

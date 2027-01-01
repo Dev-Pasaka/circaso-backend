@@ -1,5 +1,6 @@
 package com.circaso.payments
 
+import com.circaso.infrastructure.testing.TestPostgres
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerRefusal
@@ -19,9 +20,13 @@ import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.getOrNull
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.time.Duration
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -31,6 +36,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /** An order from its first prompt to the USDC in the wallet, and everything that can go wrong on the way. */
 class TopUpFlowTest {
@@ -262,6 +268,42 @@ class TopUpFlowTest {
             }
         }
 
+    /** Whether some transaction waits for a row another one holds. */
+    private fun isRowAwaited(): Boolean =
+        TestPostgres.superuser { connection ->
+            connection
+                .createStatement()
+                .executeQuery("SELECT 1 FROM pg_locks WHERE locktype IN ('transactionid', 'tuple') AND NOT granted")
+                .next()
+        }
+
+    @Test
+    fun `a prompt waits for whoever holds the order, and goes by what they made of it`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+            val isHeld = CompletableDeferred<Unit>()
+            val isSaved = CompletableDeferred<Unit>()
+            h.policy.meanwhile = {
+                launch(Dispatchers.Default) {
+                    h.database.tx("test.hold") {
+                        val held = assertNotNull(h.orders.lock(order.orderId))
+                        isHeld.complete(Unit)
+                        withTimeout(10.seconds) { while (!isRowAwaited()) delay(10) }
+                        h.orders.save(held.to(TopUpState.CHECKING).copy(saidPaidAt = h.clock.now), null)
+                    }
+                    isSaved.complete(Unit)
+                }
+                isHeld.await()
+            }
+
+            val answer = withTimeout(20.seconds) { prompt(order) }
+
+            isSaved.await()
+            assertEquals(PaymentsError.PromptNotAvailable, errorOf(answer))
+            assertEquals(1, h.partner.posted("prompt"), "the first one only")
+        }
+
     /** How many prompts we send for an order whose partner takes [most] and had [used] of them sent by itself. */
     private suspend fun promptsSent(most: Int, used: Int): Int {
         h.reset()
@@ -306,6 +348,42 @@ class TopUpFlowTest {
             h.says { it.copy(prompt = promptOf(isAvailable = false)) }
             repeat(3) { h.later(minute) }
             assertEquals(listOf("top-up NO_PROMPT"), h.alerts.lines.filter { it.startsWith("top-up") })
+        }
+
+    @Test
+    fun `the person is told too, but not in a healthy order's first minute, and it can turn`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            assertFalse(h.view(order).actions.noPrompt, "it can be asked for")
+            h.says { it.copy(prompt = promptOf(isAvailable = false)) }
+            h.later(Duration.ofSeconds(10))
+            val early = h.view(order).actions
+            assertFalse(early.sendPrompt || early.noPrompt, "it may still be opening")
+            h.later(minute)
+            val late = h.view(order).actions
+            assertTrue(late.noPrompt && late.cancel)
+            assertFalse(late.sendPrompt || late.sendAgain || late.confirm)
+            assertEquals(null to null, late.sendAgainAt to late.confirmAt)
+            h.says { it.copy(prompt = promptOf()) }
+            h.later(Duration.ofSeconds(10))
+            val open = h.view(order).actions
+            assertTrue(open.sendPrompt && !open.noPrompt, "the partner opened it after all")
+        }
+
+    @Test
+    fun `a prompt the partner refused leaves the order without one, and a claimed one doesn't`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            h.partner.prompting = {
+                assertFalse(h.view(order).actions.noPrompt, "on its way")
+                PartnerReply.Refused(PartnerRefusal.OTHER)
+            }
+            prompt(order)
+            assertFalse(h.view(order).actions.noPrompt, "the partner may still count it")
+            h.later(minute)
+            assertTrue(h.view(order).actions.let { it.noPrompt && it.cancel })
+            cancel(order)
+            assertFalse(h.view(h.only()).actions.noPrompt, "nothing is left to do")
         }
 
     @Test

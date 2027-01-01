@@ -156,12 +156,12 @@ import com.circaso.payments.presentation.services.TopUpOrdersAdminService
 import com.circaso.payments.presentation.services.TopUpService
 import com.circaso.shared.EventSubscription
 import com.circaso.wallet.api.RampSaleDeposits
-import java.time.Clock
-import java.time.Duration
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
 import org.koin.dsl.module
+import java.time.Clock
+import java.time.Duration
 
 /** Schema `payments`: its tables, its outbox and its Flyway scripts. */
 internal val paymentsDatabaseSpec =
@@ -227,7 +227,7 @@ fun paymentsModule(): Module =
         single { PartnerChoice(get(), get(), get(), get(), get(), get()) }
         single { PartnerCalls(get(), get(), get(), get(), clock) }
         single { GetSettings(get(), get(), get()) }
-        single { UpdateSettings(get(), get(), get(), clock) }
+        single { UpdateSettings(get(), get(), get(), get(), clock) }
         single { ListPreviewAccess(get()) }
         single { SetPreviewAccess(get(), clock) }
         single { CheckPartner(get(), get(), get()) }

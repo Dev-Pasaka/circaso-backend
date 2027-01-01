@@ -39,6 +39,7 @@ class TopUpViews(private val wordings: TopUpWordings, private val calls: Partner
                     confirmAt = actions.confirmAt,
                     cancel = actions.cancel,
                     mpesaCode = actions.mpesaCode,
+                    noPrompt = actions.noPrompt,
                 ),
             expiresAt = order.expiresAt,
             txHash = order.payoutTxHash.takeIf { order.state == TopUpState.COMPLETED },

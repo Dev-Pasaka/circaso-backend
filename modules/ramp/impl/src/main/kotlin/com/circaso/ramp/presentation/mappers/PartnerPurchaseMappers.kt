@@ -75,6 +75,7 @@ private fun TopUpActionsView.toDto() =
         confirmAt = confirmAt?.toString(),
         cancel = cancel,
         mpesaCode = mpesaCode,
+        noPrompt = noPrompt,
     )
 
 /** Null when staff have it on without a partner that can do it. */

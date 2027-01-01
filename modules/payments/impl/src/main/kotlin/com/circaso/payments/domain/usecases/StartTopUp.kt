@@ -143,7 +143,7 @@ class StartTopUp(
     }
 
     /** The price's partner while staff still have it on, with its coin still ours. */
-    private fun partnerOf(price: TopUpPrice, settings: PaymentSettings): TopUpPartner? =
+    private suspend fun partnerOf(price: TopUpPrice, settings: PaymentSettings): TopUpPartner? =
         choice.usable(price.partner, price.network)?.takeIf {
             price.partner in settings.onRampPartners &&
                 contracts.match(price.network, price.ask.route) == ContractMatch.MATCHES
