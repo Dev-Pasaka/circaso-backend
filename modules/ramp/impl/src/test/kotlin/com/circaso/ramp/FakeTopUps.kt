@@ -99,6 +99,10 @@ class FakeTopUps(private val person: UserId) : PartnerTopUps {
     override suspend fun order(userId: UserId, orderId: UUID): TopUpView? =
         orders.firstOrNull { it.orderId == orderId && it.userId == userId }
 
+    var unsettled: TopUpView? = null
+
+    override suspend fun unsettled(userId: UserId, network: Network): TopUpView? = unsettled
+
     override suspend fun orders(
         userId: UserId,
         network: Network,

@@ -10,6 +10,7 @@ import com.circaso.payments.domain.models.CashOutPageCursor
 import com.circaso.payments.domain.usecases.CancelTopUp
 import com.circaso.payments.domain.usecases.ConfirmTopUp
 import com.circaso.payments.domain.usecases.FindTopUpQuoteOwner
+import com.circaso.payments.domain.usecases.FindUnsettledTopUp
 import com.circaso.payments.domain.usecases.GetTopUp
 import com.circaso.payments.domain.usecases.GetTopUpOffer
 import com.circaso.payments.domain.usecases.GiveMpesaCode
@@ -32,6 +33,7 @@ class TopUpService(
     private val startTopUp: StartTopUp,
     private val getTopUp: GetTopUp,
     private val listTopUps: ListTopUps,
+    private val findUnsettled: FindUnsettledTopUp,
     private val promptTopUp: PromptTopUp,
     private val confirmTopUp: ConfirmTopUp,
     private val cancelTopUp: CancelTopUp,
@@ -48,6 +50,8 @@ class TopUpService(
     suspend fun start(command: TopUpStart): Resource<TopUpView> = startTopUp(command)
 
     suspend fun order(userId: UserId, orderId: UUID): TopUpView? = getTopUp(userId, orderId)
+
+    suspend fun unsettled(userId: UserId, network: Network): TopUpView? = findUnsettled(userId, network)
 
     suspend fun orders(
         userId: UserId,

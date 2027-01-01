@@ -59,7 +59,7 @@ class TopUpActions private constructor(
                 confirm = confirmAt != null && !now.isBefore(confirmAt),
                 confirmAt = confirmAt,
                 cancel = isWaiting && !isCancelled,
-                mpesaCode = takesCode(order),
+                mpesaCode = takesCode(order, calls),
                 attempt = attempt,
             )
         }
@@ -78,23 +78,39 @@ class TopUpActions private constructor(
         }
 
         /** A code helps support find a payment the partner hasn't settled. */
-        fun takesCode(order: TopUp): Boolean =
+        fun takesCode(order: TopUp, calls: List<PartnerCall>): Boolean =
             when (order.state) {
                 TopUpState.CREATING, TopUpState.AWAITING_PAYMENT, TopUpState.COMPLETED, TopUpState.REFUNDED -> false
-                else -> chargeOf(order) != TopUpCharge.NONE
+                else -> chargeOf(order, calls) != TopUpCharge.NONE
             }
 
-        /** Never "nothing was charged" unless the partner never had an order that could charge. */
-        fun chargeOf(order: TopUp): TopUpCharge =
+        /** Never "nothing was charged" unless the partner has no order that could charge, and can't get one any more. */
+        fun chargeOf(order: TopUp, calls: List<PartnerCall>): TopUpCharge =
             when {
                 order.state == TopUpState.REFUNDED -> TopUpCharge.RETURNED
                 order.moneySeenAt != null -> TopUpCharge.CHARGED
-                isNeverMade(order) -> TopUpCharge.NONE
+                isNeverMade(order, calls) -> TopUpCharge.NONE
                 else -> TopUpCharge.UNKNOWN
             }
 
-        private fun isNeverMade(order: TopUp): Boolean =
+        private fun isNeverMade(order: TopUp, calls: List<PartnerCall>): Boolean =
             order.state == TopUpState.FAILED && order.failureReason == TopUpReason.NOT_STARTED &&
-                order.partnerOrderId == null
+                order.partnerOrderId == null &&
+                calls.none { it.key.kind == CallKind.CREATE_TOP_UP && it.outcome !in MADE_NOTHING }
+
+        /**
+         * Whether the person can have been asked for the money of an order that ended. A partner that never told us of
+         * its prompts leaves that open.
+         */
+        fun mayHaveBeenAsked(
+            order: TopUp,
+            calls: List<PartnerCall>,
+            now: Instant,
+        ): Boolean =
+            order.promptedAt != null || order.saidPaidAt != null || order.moneySeenAt != null ||
+                order.prompt?.wentOut(now) != false ||
+                calls.any { it.key.kind == CallKind.PROMPT_TOP_UP && it.outcome != CallOutcome.NOT_SENT }
+
+        private val MADE_NOTHING = setOf(CallOutcome.NOT_SENT, CallOutcome.REFUSED)
     }
 }

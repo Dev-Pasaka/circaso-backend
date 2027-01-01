@@ -12,6 +12,7 @@ import com.circaso.ramp.presentation.dto.OnRampPartnerDto
 import com.circaso.ramp.presentation.dto.OrderActionsDto
 import com.circaso.ramp.presentation.dto.OrderResponse
 import com.circaso.ramp.presentation.dto.QuoteResponse
+import com.circaso.ramp.presentation.dto.UnsettledOrderDto
 import com.circaso.shared.FiatAmount
 import com.circaso.shared.Money
 import java.math.BigDecimal
@@ -35,6 +36,9 @@ internal fun TopUpPriceView.toResponse() =
         partnerFees = fees.toLines(),
         maskedPhone = maskedPayer,
     )
+
+internal fun TopUpView.toUnsettled() =
+    UnsettledOrderDto(orderId.toString(), state, charge, Amounts.fiat(pay), createdAt.toString())
 
 internal fun TopUpView.toResponse() =
     OrderResponse(

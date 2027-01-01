@@ -77,6 +77,10 @@ internal object TopUpSchedule {
         return now.plus(step).takeIf { it.isBefore(order.stateSince.plus(LATE_WATCH)) }
     }
 
+    /** Whether a payment may still change an order that ended, or that a person is looking at. */
+    fun isUnsettled(order: TopUp, now: Instant): Boolean =
+        order.state == TopUpState.REVIEW || watchedUntil(order)?.isAfter(now) == true
+
     /** Until when an order that ended unpaid is still looked at; null for any other. */
     fun watchedUntil(order: TopUp): Instant? =
         order.stateSince.plus(LATE_WATCH).takeIf { order.state.isUnpaidEnd && order.mayBeAtPartner }

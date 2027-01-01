@@ -228,6 +228,7 @@ fun RampStatus.toResponse() =
                 canBuy = canBuy(),
                 route = if (topUps == null) MERCHANT else PARTNER,
                 partner = topUps?.toDto(),
+                unsettledOrder = unsettledTopUp?.toUnsettled(),
             ),
     )
 

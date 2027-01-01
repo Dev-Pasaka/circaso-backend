@@ -2,6 +2,7 @@ package com.circaso.payments
 
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.PartnerOrderStatus
+import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
 import com.circaso.integrations.api.TopUpOrder
 import com.circaso.payments.api.CashOutStanding
@@ -9,6 +10,8 @@ import com.circaso.payments.api.TopUpMoved
 import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
+import com.circaso.payments.domain.models.PartnerCall
+import com.circaso.payments.domain.models.PartnerCallKey
 import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.models.TopUpReason
 import com.circaso.payments.domain.models.TopUpState
@@ -243,6 +246,106 @@ class TopUpFlowTest {
             assertEquals(TopUpState.CHECKING, h.row(order).state)
         }
 
+    @Test
+    fun `I've paid is taken back with a newer time, and told, even when the clock didn't move`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            var said: TopUp? = null
+            h.partner.confirming = {
+                said = h.row(order)
+                PartnerReply.NotSent
+            }
+            confirm(order)
+
+            val before = assertNotNull(said)
+            assertEquals(TopUpState.CHECKING, before.state)
+            assertTrue(h.row(order).updatedAt.isAfter(before.updatedAt), "an app keeps the newest it has seen")
+            val told = h.told.last()
+            assertEquals("AWAITING_PAYMENT" to h.row(order).updatedAt, told.state to told.updatedAt)
+        }
+
+    @Test
+    fun `I've paid that was noted and never claimed is taken back later, and a claimed one never is`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            val now = h.clock.now
+            val noted = order.copy(state = TopUpState.CHECKING, saidPaidAt = now, stateSince = now, updatedAt = now)
+            h.orders.save(noted, now)
+            h.later(minute)
+            assertEquals(TopUpState.CHECKING, h.row(order).state, "its sender may still be there")
+            h.later(minute)
+            assertEquals(TopUpState.AWAITING_PAYMENT, h.row(order).state)
+            assertTrue(h.row(order).updatedAt.isAfter(now))
+
+            h.orders.save(noted, now)
+            val partnerOrderId = assertNotNull(order.partnerOrderId)
+            val key = PartnerCallKey(order.orderId, CallKind.CONFIRM_TOP_UP, "acme", order.network, partnerOrderId)
+            assertTrue(h.callRows.claim(PartnerCall.claim(key, now)))
+            repeat(15) { h.later(minute) }
+            assertEquals(TopUpState.CHECKING, h.row(order).state, "it may have arrived")
+            assertEquals(0, h.partner.posted("confirm"))
+        }
+
+    @Test
+    fun `while a prompt is on its way no device is offered another`() =
+        runBlocking<Unit> {
+            val order = h.opened()
+            assertTrue(h.view(order).actions.sendPrompt)
+            val sound = h.partner.prompting
+            h.partner.prompting = {
+                val meanwhile = h.view(order).actions
+                assertFalse(meanwhile.sendPrompt || meanwhile.sendAgain)
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+                sound()
+            }
+            assertNotNull(prompt(order).getOrNull())
+
+            h.clock.pass(TopUpHarness.AGAIN_AFTER)
+            assertTrue(h.view(order).actions.sendAgain)
+            h.says { it.copy(prompt = promptOf(1, nextAt = h.clock.now)) }
+            assertNotNull(prompt(order).getOrNull(), "the second one, and its own row covers it in the same way")
+            assertEquals(2, h.partner.posted("prompt"))
+        }
+
+    @Test
+    fun `a request that may have arrived never answers that the partner is unavailable`() =
+        runBlocking<Unit> {
+            for (reply in listOf(PartnerReply.Unknown, PartnerReply.Refused(PartnerRefusal.OTHER))) {
+                h.reset()
+                val order = h.opened()
+                h.partner.posts.clear()
+                h.partner.prompting = { reply }
+                h.partner.confirming = { reply }
+                assertNotNull(prompt(order).getOrNull(), "$reply")
+                assertEquals(PaymentsError.PromptNotAvailable, errorOf(prompt(order)))
+                h.clock.pass(Duration.ofSeconds(60))
+                assertEquals("CHECKING", confirm(order).getOrNull()?.state, "$reply")
+                assertEquals("CHECKING", confirm(order).getOrNull()?.state, "$reply")
+                assertEquals(listOf("prompt", "confirm"), h.partner.posts.toList())
+
+                h.reset()
+                val other = h.opened()
+                h.partner.posts.clear()
+                h.partner.cancelling = { reply }
+                assertEquals("AWAITING_PAYMENT", cancel(other).getOrNull()?.state, "$reply")
+                assertEquals(PaymentsError.OrderNotCancellable, errorOf(cancel(other)))
+                assertEquals(listOf("cancel"), h.partner.posts.toList())
+            }
+        }
+
+    @Test
+    fun `with the partner unreadable, each request says unavailable and sends nothing`() =
+        runBlocking<Unit> {
+            val order = h.prompted()
+            h.partner.posts.clear()
+            h.partner.found = Resource.error(IntegrationError.Unavailable("acme"))
+            for (answer in listOf(prompt(order), confirm(order), cancel(order))) {
+                assertEquals(PaymentsError.PartnerUnavailable, errorOf(answer))
+            }
+            assertTrue(h.partner.posts.isEmpty())
+            assertEquals(TopUpState.AWAITING_PAYMENT, h.row(order).state)
+        }
+
     // ---- the money -----------------------------------------------------------------------------------------------------------
 
     private suspend fun checking(): TopUp {
@@ -347,6 +450,64 @@ class TopUpFlowTest {
             h.later(minute)
             assertEquals("REFUNDED" to "RETURNED", h.view(order).let { it.state to it.charge })
             assertEquals(0, h.later(Duration.ofDays(1)))
+        }
+
+    // ---- an ended order that isn't settled ------------------------------------------------------------------------------
+
+    private suspend fun unsettled() = h.unsettled(h.person, TopUpHarness.NETWORK)
+
+    @Test
+    fun `an order that ended after a prompt is named for a week, and stops nobody`() =
+        runBlocking<Unit> {
+            for (ending in listOf(PartnerOrderStatus.EXPIRED, PartnerOrderStatus.CANCELLED)) {
+                h.reset()
+                val order = h.prompted()
+                assertNull(unsettled(), "an open order is the app's openOrderId")
+                h.says(ending)
+                h.later(minute)
+
+                val named = assertNotNull(unsettled(), "$ending")
+                assertEquals(order.orderId.value to "UNKNOWN", named.orderId to named.charge)
+                assertNull(h.unsettled(UserId.new(), TopUpHarness.NETWORK))
+                h.clock.pass(Duration.ofDays(6))
+                assertNotNull(unsettled())
+                assertNotNull(h.quoted(), "nothing is refused for it")
+                h.clock.pass(Duration.ofDays(1))
+                assertNull(unsettled(), "a late payment isn't looked for any more")
+            }
+        }
+
+    @Test
+    fun `an order nobody was asked to pay isn't named, and one whose prompt may have gone is`() =
+        runBlocking<Unit> {
+            h.opened()
+            h.says(PartnerOrderStatus.EXPIRED)
+            h.later(minute)
+            assertNull(unsettled())
+
+            val order = h.opened()
+            h.partner.prompting = { PartnerReply.Unknown }
+            prompt(order)
+            h.says(PartnerOrderStatus.EXPIRED)
+            h.later(minute)
+            assertEquals(order.orderId.value, unsettled()?.orderId)
+        }
+
+    @Test
+    fun `an order in review is named for as long as it is there, and a newer settled one ends the question`() =
+        runBlocking<Unit> {
+            val order = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = HASH) }
+            repeat(32) { h.later(minute) }
+            h.clock.pass(Duration.ofDays(30))
+            assertEquals("REVIEW" to order.orderId.value, unsettled()?.let { it.state to it.orderId })
+
+            val newer = checking()
+            h.says { it.copy(status = PartnerOrderStatus.COMPLETED, payoutTxHash = "0xnewer") }
+            h.lands("0xnewer")
+            h.later(Duration.ofSeconds(10))
+            assertTrue(h.row(newer).isOver)
+            assertNull(unsettled())
         }
 
     // ---- late, missing and strange ------------------------------------------------------------------------------------------------

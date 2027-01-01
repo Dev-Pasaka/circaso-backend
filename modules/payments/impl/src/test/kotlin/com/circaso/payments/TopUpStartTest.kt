@@ -14,8 +14,12 @@ import com.circaso.payments.domain.errors.PaymentsError
 import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CallOutcome
 import com.circaso.payments.domain.models.OnRampState
+import com.circaso.payments.domain.models.PartnerCall
+import com.circaso.payments.domain.models.PartnerCallKey
+import com.circaso.payments.domain.models.TopUpCharge
 import com.circaso.payments.domain.models.TopUpReason
 import com.circaso.payments.domain.models.TopUpState
+import com.circaso.payments.domain.support.TopUpActions
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
@@ -268,7 +272,11 @@ class TopUpStartTest {
                     PartnerReply.Accepted(answer)
                 }
 
-                assertIs<Resource.Error>(h.start(h.startOf(h.quoted().quoteId)), detail)
+                val quoteId = h.quoted().quoteId
+                val answer = assertNotNull(h.start(h.startOf(quoteId)).getOrNull(), "the partner made one: $detail")
+                assertEquals("FAILED" to "UNKNOWN", answer.state to answer.charge, detail)
+                assertFalse(answer.actions.sendPrompt || answer.actions.confirm, detail)
+                assertEquals(answer.orderId, h.start(h.startOf(quoteId)).getOrNull()?.orderId, "the same order again")
 
                 val order = h.only()
                 assertEquals(TopUpState.FAILED, order.state, detail)
@@ -294,8 +302,22 @@ class TopUpStartTest {
                 assertEquals(TopUpState.FAILED to TopUpReason.NOT_STARTED, order.state to order.failureReason)
                 assertEquals("NONE", h.view(order).charge, "the partner has nothing that could charge")
             }
+            assertNull(h.unsettled(h.person, TopUpHarness.NETWORK))
             h.later(Duration.ofDays(1))
             assertEquals(2, h.partner.posted("create"))
+        }
+
+    @Test
+    fun `an order given up as never started isn't called uncharged while its create may still arrive`() =
+        runBlocking<Unit> {
+            h.partner.creating = { PartnerReply.NotSent }
+            startError()
+            val order = h.only()
+            val key = PartnerCallKey(order.orderId, CallKind.CREATE_TOP_UP, "acme", order.network, null)
+            val onItsWay = PartnerCall.claim(key, h.clock.now)
+
+            assertEquals("NONE", h.view(order).charge, "it never left")
+            assertEquals(TopUpCharge.UNKNOWN, TopUpActions.chargeOf(order, listOf(onItsWay)))
         }
 
     // ---- an answer that was lost ---------------------------------------------------------------------------------------

@@ -42,7 +42,7 @@ private fun Route.promptRoute(purchases: PartnerPurchaseService) {
         val result = orderIdOf(call.parameters["orderId"]).flatMap { purchases.prompt(userId, it) }
         call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
     }.docs<NoBody, OrderResponse>(
-        "R11 · Send the M-Pesa request",
+        "R12 · Send the M-Pesa request",
         TAG,
         listOf(NOT_FOUND, "ramp.prompt_not_available", "ramp.blocked", PARTNER_UNAVAILABLE, MALFORMED),
         notes =
@@ -59,7 +59,7 @@ private fun Route.confirmRoute(purchases: PartnerPurchaseService) {
         val result = orderIdOf(call.parameters["orderId"]).flatMap { purchases.confirm(userId, it) }
         call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
     }.docs<NoBody, OrderResponse>(
-        "R12 · I've paid",
+        "R13 · I've paid",
         TAG,
         listOf(NOT_FOUND, "ramp.confirm_not_available", PARTNER_UNAVAILABLE, MALFORMED),
         notes =
@@ -76,7 +76,7 @@ private fun Route.mpesaCodeRoute(purchases: PartnerPurchaseService) {
         val result = orderIdOf(call.parameters["orderId"]).flatMap { purchases.mpesaCode(userId, it, request.code) }
         call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
     }.docs<MpesaCodeRequest, OrderResponse>(
-        "R13 · The M-Pesa code, for support",
+        "R14 · The M-Pesa code, for support",
         TAG,
         listOf(NOT_FOUND, "ramp.mpesa_code_invalid", "ramp.mpesa_code_not_needed", MALFORMED),
         notes =

@@ -83,7 +83,9 @@ fun Route.rampController(ramp: RampService) {
                         "live limits, whether R10's consent is needed and whether the email is confirmed. " +
                         "`onRamp` (2027-01-01) is the same for buying: `onRamp.route` `PARTNER` means R2 with " +
                         "`acceptsPartner` gives a payment partner's price, `onRamp.partner` has its live limits, and " +
-                        "`onRamp.canBuy` is every gate except the partner's own identity check.",
+                        "`onRamp.canBuy` is every gate except the partner's own identity check. " +
+                        "`onRamp.unsettledOrder` is their newest purchase that ended while a payment for it may " +
+                        "still turn up: ask about it before a new amount. Nothing is refused for it.",
             )
 
             route("/kyc") {
@@ -224,7 +226,7 @@ fun Route.rampController(ramp: RampService) {
                         "now and nothing was taken; ask for a new quote and try again in a moment. " +
                         "`ramp.collections_unavailable` (502) is M-Pesa itself out of reach. **With a payment " +
                         "partner's price** (`route` `PARTNER`) leave `phone` out: it is ignored. The order comes " +
-                        "back `AWAITING_PAYMENT` and **no M-Pesa request is sent yet** (R11 does that), or " +
+                        "back `AWAITING_PAYMENT` and **no M-Pesa request is sent yet** (R12 does that), or " +
                         "`CREATING` when the partner hasn't answered: wait for the frame. Its `actions` say what the " +
                         "person may do, " +
                         "and `charge` whether they may have been charged.",

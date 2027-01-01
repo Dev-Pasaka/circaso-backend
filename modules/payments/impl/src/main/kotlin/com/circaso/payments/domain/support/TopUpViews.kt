@@ -15,7 +15,8 @@ import java.time.Clock
 /** Top-ups and their prices as their person may see them, with what they may do about one now. */
 class TopUpViews(private val wordings: PartnerWordings, private val calls: PartnerCalls, private val clock: Clock) {
     suspend fun of(order: TopUp): TopUpView {
-        val actions = TopUpActions.of(order, calls.of(order.orderId), clock.instant())
+        val made = calls.of(order.orderId)
+        val actions = TopUpActions.of(order, made, clock.instant())
         return TopUpView(
             orderId = order.orderId.value,
             userId = order.userId,
@@ -23,7 +24,7 @@ class TopUpViews(private val wordings: PartnerWordings, private val calls: Partn
             blockchain = order.blockchain,
             state = order.state.name,
             failureReason = order.failureReason?.code,
-            charge = TopUpActions.chargeOf(order).name,
+            charge = TopUpActions.chargeOf(order, made).name,
             partnerName = nameOf(order.partner),
             pay = order.pay,
             receive = order.receive,

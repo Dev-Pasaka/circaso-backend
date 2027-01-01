@@ -9,13 +9,14 @@ For **Claude Code working in the Circaso mobile app** (Kotlin Multiplatform: one
 - **Status words used below:** **READY** (backend finished, safe to build on), **DEV STUB** (the HTTP contract is final but a vendor behind it is faked on dev), **PARTIAL** (works, with a named gap), **MISSING** (not built in the backend; do not invent an endpoint).
 - If the backend says something different from this file, the backend wins: tell Pasaka and fix the file.
 
-> **Changed on 2027-01-01, buying through a payment partner (three new routes R11 to R13, new optional fields on R1, R2, R3, the order and `order.updated`, new error codes; additive, nothing changes for people on the merchant route). Built and switched off until staff open it:**
+> **Changed on 2027-01-01, buying through a payment partner (three new routes R12 to R14, new optional fields on R1, R2, R3, the order and `order.updated`, new error codes; additive, nothing changes for people on the merchant route). Built and switched off until staff open it:**
 > 1. **What it is.** For people staff open it to, "Buy USDC with M-Pesa" is sold by a company (the *partner*, first Fonbnk) instead of a merchant. **R1's `onRamp.route`** says which.
 > 2. **The app must say it can do it:** `acceptsPartner: true` on R2. Somebody on the partner route never gets a merchant's price, so without it R2 answers `ramp.partner_unavailable` and `canTrade` is false.
-> 3. **Making the order sends no M-Pesa request.** The person taps to have it sent (R11), and taps "I've paid" after paying (R12). `actions` on the order says which buttons to show.
+> 3. **Making the order sends no M-Pesa request.** The person taps to have it sent (R12), and taps "I've paid" after paying (R13). `actions` on the order says which buttons to show.
 > 4. **New order states** for `route` `PARTNER`: `AWAITING_PAYMENT`, `CHECKING`, `DELAYED`, beside `CREATING`, `PAID`, `COMPLETED`, `REFUNDING`, `REFUNDED`, `EXPIRED`, `CANCELLED`, `FAILED`, `REVIEW`.
 > 5. **Never say "you weren't charged"** unless `charge` is `NONE`.
-> 6. All of it is in section 7, "Buying through a payment partner".
+> 6. **R1's `onRamp.unsettledOrder`** is a purchase that ended while a payment for it may still turn up: ask about it before a new amount.
+> 7. All of it is in section 7, "Buying through a payment partner".
 
 > **Changed on 2026-12-31, cash-out through a payment partner (one new route pair R10, new optional fields on R1, R2 and the order, new error codes; additive, nothing changes for people on the merchant route). The backend is built and stays switched off until staff open it:**
 > 1. **What it is.** For people staff open it to, "Sell USDC for M-Pesa" is paid by a company (the *partner*, first Fonbnk) instead of a Circaso merchant. Same routes (R1, R2, R4 to R7), same W4, same state names. **R1's `offRamp.route`** says which: `MERCHANT` (or missing: today's flow, untouched) or `PARTNER`. A person on the partner route never falls back to merchants.
@@ -734,9 +735,9 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `GET /v1/ramp/orders/{orderId}`<br>**R4** One order | `app` | — → OrderResponse | **READY** | `state`: `RESERVED`, `PAYMENT_REQUESTED`, `PAID`, `RELEASING`, `COMPLETED`, `EXPIRED`, `CANCELLED`, `FAILED`, `REVIEW` (a person at Circaso is looking; point to Support). `txHash` once completed. A sale has its own states, `deposit`, `providerFee` and `receipt`: see below. |
 | `POST /v1/ramp/offramp/orders`<br>**R7** Sell USDC for M-Pesa | `app` | StartOffRampRequest → OrderResponse | **READY** (2026-11-23) | `{ quoteId, phone }` from an `OFF_RAMP` quote; answers `AWAITING_TRANSFER` with `deposit` (where and what to send with W4). See "Selling USDC for M-Pesa" below. |
 | `GET` and `POST /v1/ramp/offramp/consent`<br>**R10** Agree to share details with the payment partner | `app` | `GET`: — → ConsentResponse; `POST`: ConsentRequest → ConsentResponse | **READY** (2026-12-31; off until staff open it) | Only when R1's `offRamp.route` is `PARTNER`. The wording comes from the server with its `version`; `POST { version }` records the agreement. Errors: `ramp.offramp_unavailable`, `ramp.consent_outdated`, `request.malformed`. See "Selling through a payment partner". |
-| `POST /v1/ramp/orders/{orderId}/prompt`<br>**R11** Send the M-Pesa request | `app` | — → OrderResponse | **READY** (2027-01-01; off until staff open it) | Only for a purchase with `route` `PARTNER`, while `actions.sendPrompt` or `actions.sendAgain` is true. Errors: `ramp.order_not_found`, `ramp.prompt_not_available`, `ramp.blocked`, `ramp.partner_unavailable`. See "Buying through a payment partner". |
-| `POST /v1/ramp/orders/{orderId}/confirm`<br>**R12** I've paid | `app` | — → OrderResponse | **READY** (as R11) | Only on the person's tap, while `actions.confirm` is true. Errors: `ramp.order_not_found`, `ramp.confirm_not_available`, `ramp.partner_unavailable`. |
-| `POST /v1/ramp/orders/{orderId}/mpesa-code`<br>**R13** The M-Pesa code, for support | `app` | MpesaCodeRequest → OrderResponse | **READY** (as R11) | `{ code }`, ten letters and digits, while `actions.mpesaCode` is true. Changes nothing about the order. Errors: `ramp.order_not_found`, `ramp.mpesa_code_invalid`, `ramp.mpesa_code_not_needed`. |
+| `POST /v1/ramp/orders/{orderId}/prompt`<br>**R12** Send the M-Pesa request | `app` | — → OrderResponse | **READY** (2027-01-01; off until staff open it) | Only for a purchase with `route` `PARTNER`, while `actions.sendPrompt` or `actions.sendAgain` is true. Errors: `ramp.order_not_found`, `ramp.prompt_not_available`, `ramp.blocked`, `ramp.partner_unavailable`. See "Buying through a payment partner". |
+| `POST /v1/ramp/orders/{orderId}/confirm`<br>**R13** I've paid | `app` | — → OrderResponse | **READY** (as R12) | Only on the person's tap, while `actions.confirm` is true. Errors: `ramp.order_not_found`, `ramp.confirm_not_available`, `ramp.partner_unavailable`. |
+| `POST /v1/ramp/orders/{orderId}/mpesa-code`<br>**R14** The M-Pesa code, for support | `app` | MpesaCodeRequest → OrderResponse | **READY** (as R12) | `{ code }`, ten letters and digits, while `actions.mpesaCode` is true. Changes nothing about the order. Errors: `ramp.order_not_found`, `ramp.mpesa_code_invalid`, `ramp.mpesa_code_not_needed`. |
 | `GET /v1/ramp/orders`<br>**R5** My orders | `app` | — → OrdersResponse | **READY** | Newest first; `?limit=` (≤200), `?cursor=` from the previous page's `next`. |
 | `POST /v1/ramp/orders/{orderId}/cancel`<br>**R6** Cancel before paying | `app` | — → OrderResponse | **READY** | While the prompt is still open on the phone it answers `ramp.order_not_cancellable`: dismissing the prompt ends the order by itself. A sale: only while `AWAITING_TRANSFER` and before your transfer was confirmed. |
 
@@ -1095,7 +1096,7 @@ Not sending at all gives `EXPIRED`. The dev server never offers it.
 
 **Status: ready; off everywhere until staff open it to a person.** The person pays the partner from **their own verified M-Pesa number**, and the partner sends USDC to their own Circaso wallet.
 
-**The flow.** R1 (`onRamp.route` is `PARTNER`) → identity verified (R0, as today) → R2 with `acceptsPartner: true` → R3 → R11 → the person enters their M-Pesa PIN → R12 → frames.
+**The flow.** R1 (`onRamp.route` is `PARTNER`) → identity verified (R0, as today) → R2 with `acceptsPartner: true` → R3 → R12 → the person enters their M-Pesa PIN → R13 → frames.
 
 **R1** gains `onRamp`:
 
@@ -1106,28 +1107,36 @@ Not sending at all gives `EXPIRED`. The dev server never offers it.
     "name": "Fonbnk", "blockchains": ["BASE"],
     "limits": { "payMin": { "unit": "KES", "amountMinor": "10000", "amount": "100" }, "payMax": { }, "payStep": null,
                 "receiveMin": { "unit": "USDC", "amountMinor": "1000000", "amount": "1" }, "receiveMax": { } }
-  }
+  },
+  "unsettledOrder": { "orderId": "0199…", "state": "EXPIRED", "charge": "UNKNOWN",
+                      "pay": { "unit": "KES", "amountMinor": "130000", "amount": "1300" }, "createdAt": "2027-01-01T09:00:00Z" }
 }
 ```
 
 - Use `onRamp.canBuy` for the Buy button, and keep `canTrade` for a server without `onRamp`. It is false while the person has an open order in either direction: open `openOrderId`.
 - `partner.limits` null, or `partner` null with `route` `PARTNER`: the partner can't sell just now and `canBuy` is false. Show "Buying isn't available right now. Try again soon." There is no merchant instead.
+- **`openOrderId`** is an order, in either direction, in `CREATING`, `AWAITING_PAYMENT`, `CHECKING`, `PAID`, `DELAYED` or `REFUNDING` (or a sale's open states). `REVIEW` and the ends don't count. An order that had ended and moves again after a late payment doesn't become the open order.
+- **`unsettledOrder`** (null when there is none) is the newest purchase from the partner that ended `EXPIRED`, `CANCELLED` or `FAILED` in the last 7 days, or is in `REVIEW`, and may have been, or was, charged (`charge` `UNKNOWN` or `CHARGED`). Before a new amount, ask: "Did you pay for this one?", with a way to open it and "I didn't pay, start again". **The server refuses nothing for it.** It is null while there is an `openOrderId`, once a newer purchase is settled, and for an order no M-Pesa request can have gone out for. It is there with `route` `MERCHANT` too, if staff closed the partner route in between.
 
 **R2.** Send `acceptsPartner: true`. **`route` on the answer** is `PARTNER` for these people and `MERCHANT` for everybody else; sending the field is harmless for them. For `PARTNER`: `rate` is the shillings for each USDC after every fee, `partnerFees` lists the fees already inside `pay`, `fee` and `providerFee` are `0`, and `maskedPhone` is the number that will be asked to pay. The person can't choose another number.
 
-**R3.** `{ quoteId }`; `phone` is ignored for a partner's price. The order comes back `AWAITING_PAYMENT`, or `CREATING` when the partner hasn't answered yet: wait for the frame, or read R4. **No M-Pesa request has been sent.** The same quote again returns the same order.
+**R3.** `{ quoteId }`; `phone` is ignored for a partner's price. The order comes back `AWAITING_PAYMENT`, or `CREATING` when the partner hasn't answered yet: wait for the frame, or read R4. **No M-Pesa request has been sent.** **The same quote again returns the same order**, with any `Idempotency-Key`, and sends the partner nothing. If the partner made an order that isn't exactly what the person accepted, R3 answers 200 with the order `FAILED` (`failureReason` `price_changed` or `partner_mismatch`): it was never payable, we never ask for an M-Pesa request for it, and we send the partner one cancellation. The partner hasn't confirmed that it never sends a request by itself, so `charge` stays `UNKNOWN`: read R1, ask about `unsettledOrder` if it names this order, else get a new price with R2. Never say "You weren't charged" here.
 
 **`actions`** on the order decides every button. Read it from each answer and frame-driven reload; never work it out from the state.
 
 | Field | Button |
 | --- | --- |
-| `sendPrompt` | "Send M-Pesa request" (R11), the first one |
-| `sendAgain` (from `sendAgainAt`) | "Send it again" (R11) |
-| `confirm` (from `confirmAt`) | "I've paid" (R12). Only ever on the person's tap |
+| `sendPrompt` | "Send M-Pesa request" (R12), the first one |
+| `sendAgain` (from `sendAgainAt`) | "Send it again" (R12) |
+| `confirm` (from `confirmAt`) | "I've paid" (R13). Only ever on the person's tap |
 | `cancel` | "Cancel" (R6) |
-| `mpesaCode` | "Enter your M-Pesa code" (R13), for support |
+| `mpesaCode` | "Enter your M-Pesa code" (R14), for support |
 
-When a `...At` time arrives, read R4 again rather than switching the button on yourself. **If R11 answers 200 with `sendPrompt` and `sendAgain` both false, the request may be on its way:** say "Check your phone for the M-Pesa request". Never send it again by yourself, also not after a timeout.
+When a `...At` time arrives, read R4 again rather than switching the button on yourself. **If R12 answers 200 with `sendPrompt` and `sendAgain` both false, the request may be on its way:** say "Check your phone for the M-Pesa request". Never send it again by yourself, also not after a timeout.
+
+**When an answer to R12 or R13 is lost or is a 5xx,** read R4 and go by `actions`. Another tap is safe with the same `Idempotency-Key` or a new one: the server keeps its own record of each request, written before the partner is called. From that moment `sendPrompt` and `sendAgain` are false on every device that reads the order, and a second R12 is `ramp.prompt_not_available` until the first is settled. No frame is sent for that alone.
+
+**`CHECKING` can go back to `AWAITING_PAYMENT`** in one case: "I've paid" provably never left our server. The order then has a newer `updatedAt`, an `order.updated` comes, and `actions.confirm` is true again. `updatedAt` grows with every change, so keep the newest you have seen.
 
 | State | Means | Show |
 | --- | --- | --- |
@@ -1139,9 +1148,9 @@ When a `...At` time arrives, read R4 again rather than switching the button on y
 | `COMPLETED` | The partner sent the USDC; `txHash` when known | "Your USDC is here." The wallet's own `payment.received` is the push |
 | `REFUNDING`, `REFUNDED` | The USDC couldn't be sent; the shillings go, or went, back | "Your M-Pesa payment is on its way back" / "has been sent back" |
 | `EXPIRED`, `CANCELLED`, `FAILED` | Ended without a payment the partner knows of | By `charge`, below |
-| `REVIEW` | A person at Circaso is looking | "We're checking this with the payment company." Offer R13 and Support |
+| `REVIEW` | A person at Circaso is looking | "We're checking this with the payment company." Offer R14 and Support |
 
-**`charge`** is what is known about the person's money: `NONE` (the partner never had the order: only then say "You weren't charged"), `UNKNOWN` ("If you paid, don't pay again. We're still checking for your payment."), `CHARGED`, `RETURNED`. An order that ended can still move for **7 days** if a late payment turns up, also while a newer order is open: take each `order.updated` by its `orderId`.
+**`charge`** is what is known about the person's money: `NONE` (the partner has no such order and can't get one any more, so nothing can ever be charged: only then say "You weren't charged"), `UNKNOWN` ("If you paid, don't pay again. We're still checking for your payment."), `CHARGED`, `RETURNED`. An order that ended can still move for **7 days** if a late payment turns up, also while a newer order is open: take each `order.updated` by its `orderId`.
 
 **R6** is done only when the partner says so: the answer can still be `AWAITING_PAYMENT` with `actions.cancel` false, and a request on the phone can still be paid until then.
 
@@ -1153,11 +1162,10 @@ When a `...At` time arrives, read R4 again rather than switching the button on y
 | `ramp.partner_kyc_refused` (403) | R2, R3: the partner doesn't take this amount from this person now | The server's `message` |
 | `ramp.phone_unsupported` (400) | The account's number isn't a Safaricom one | The server's `message` |
 | `ramp.limit_exceeded` (400) | Outside the partner's live limits, on either side | The server's `message`; read R1 again |
-| `ramp.price_changed` (409) | R3: the partner didn't keep the price | R2 again. No M-Pesa request went out |
-| `ramp.partner_unavailable` (502) | The partner can't be reached or can't take this now; or R2 without `acceptsPartner`. After R3, read R1: open `openOrderId` if there is one | "Buying isn't available right now." Never a retry of R11 or R12 by itself |
-| `ramp.prompt_not_available` (409) | R11 when `actions` doesn't allow it | Read R4 |
-| `ramp.confirm_not_available` (409) | R12 too early, or the order moved | Read R4 |
-| `ramp.mpesa_code_invalid` (400), `ramp.mpesa_code_not_needed` (409) | R13 | The server's `message` |
+| `ramp.partner_unavailable` (502) | The partner can't be reached or can't take this now; or R2 without `acceptsPartner`. **On R3, R6, R12 and R13 this request provably did nothing at the partner**: it never left our server, or, on R3 only, the partner refused to make the order. A request that may have arrived is never answered with it, but with the order as it is | "Buying isn't available right now." The person may tap again; never repeat R12 or R13 by itself |
+| `ramp.prompt_not_available` (409) | R12 when `actions` doesn't allow it | Read R4 |
+| `ramp.confirm_not_available` (409) | R13 too early, or the order moved | Read R4 |
+| `ramp.mpesa_code_invalid` (400), `ramp.mpesa_code_not_needed` (409) | R14 | The server's `message` |
 
 ### Group wallets (Spaces phase 2)
 

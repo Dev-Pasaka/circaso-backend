@@ -209,11 +209,11 @@ class TopUpDriver(
         return if (isTold) order else takeBack(order)
     }
 
-    /** Back to where "I've paid" can be said. Only for an order whose partner was never told. */
+    /** Back to where "I've paid" can be said. Only for an order whose partner was never told, and only this time of it. */
     suspend fun takeBack(order: TopUp): TopUp =
         flow.move(order.orderId, MoveSource.SWEEP) { current ->
             current
-                .takeIf { it.state == TopUpState.CHECKING }
+                .takeIf { it.state == TopUpState.CHECKING && it.saidPaidAt == order.saidPaidAt }
                 ?.to(TopUpState.AWAITING_PAYMENT)
                 ?.copy(saidPaidAt = null)
         } ?: order

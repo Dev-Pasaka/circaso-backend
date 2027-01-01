@@ -11,7 +11,7 @@ import com.circaso.ramp.domain.usecases.TellPartnerPurchaseMoved
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 
-/** Around a purchase through a payment partner: what only such an order has (R11 to R13), and what payments tells us. */
+/** Around a purchase through a payment partner: what only such an order has (R12 to R14), and what payments tells us. */
 class PartnerPurchaseService(
     private val promptPurchase: PromptPartnerPurchase,
     private val confirmPurchase: ConfirmPartnerPurchase,

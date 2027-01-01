@@ -52,6 +52,7 @@ import com.circaso.payments.domain.support.TopUpRows
 import com.circaso.payments.domain.support.TopUpViews
 import com.circaso.payments.domain.usecases.CancelTopUp
 import com.circaso.payments.domain.usecases.ConfirmTopUp
+import com.circaso.payments.domain.usecases.FindUnsettledTopUp
 import com.circaso.payments.domain.usecases.GetTopUp
 import com.circaso.payments.domain.usecases.GetTopUpOffer
 import com.circaso.payments.domain.usecases.GiveMpesaCode
@@ -175,7 +176,8 @@ class TopUpHarness {
     val prompt = PromptTopUp(atPartner, gate, driver, flow, views, clock)
     val confirm = ConfirmTopUp(atPartner, orders, driver, flow, views, clock)
     val cancel = CancelTopUp(atPartner, driver, views)
-    val giveCode = GiveMpesaCode(orders, flow, views)
+    val giveCode = GiveMpesaCode(orders, calls, flow, views)
+    val unsettled = FindUnsettledTopUp(orders, calls, views, clock)
     val sweep = SweepTopUps(orders, calls, driver, flow, alerts, said, clock)
     val cashOutBell = RecordingBell()
     val bell = PartnerBells(orders, driver, cashOutBell)

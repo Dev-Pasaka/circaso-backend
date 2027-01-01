@@ -228,7 +228,8 @@ class StartTopUp(
         val result = calls.once(key) { prepared.partner.create(order.network, asked) }
         return when (val reply = (result as? PartnerCallResult.Replied)?.reply) {
             is PartnerReply.Accepted -> {
-                answered(order, reply.value)
+                // Also when it isn't what the person accepted: the partner has an order, and this one says it failed.
+                Resource.success(views.of(driver.created(order, reply.value)))
             }
 
             is PartnerReply.Refused -> {
@@ -244,16 +245,6 @@ class StartTopUp(
             PartnerReply.Unknown, null -> {
                 Resource.success(views.of(driver.mayBeMade(order)))
             }
-        }
-    }
-
-    private suspend fun answered(order: TopUp, answer: TopUpOrder): Resource<TopUpView> {
-        val after = driver.created(order, answer)
-        val isUntouched = after.state == TopUpState.FAILED && after.promptedAt == null
-        return when {
-            !isUntouched -> Resource.success(views.of(after))
-            after.failureReason == TopUpReason.PRICE_CHANGED -> Resource.error(PaymentsError.PriceChanged)
-            else -> Resource.error(PaymentsError.PartnerUnavailable)
         }
     }
 

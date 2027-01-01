@@ -74,6 +74,7 @@ class GetRampStatus(
         if (!buying && !selling && topUps == null) return Resource.error(RampError.Unavailable)
         val blocked = gates.isBlocked(userId, settings)
         val verification = verifications.view(Subject.user(userId), settings)
+        val openOrderId = orders.openOf(userId)?.orderId ?: partners.openOrderId(userId)
         return Resource.success(
             RampStatus(
                 network = network,
@@ -81,7 +82,7 @@ class GetRampStatus(
                 accountActive = accounts.status(userId) == AccountStatus.ACTIVE,
                 blockchains = settings.chains,
                 merchantOnline = buying && settings.chains.any { engine.anyoneOnline(network, it, settings) },
-                openOrderId = orders.openOf(userId)?.orderId ?: partners.openOrderId(userId),
+                openOrderId = openOrderId,
                 limits = settings.limits,
                 feeBps = settings.feeBps,
                 // Someone barred has nothing to start: a check wouldn't let them trade.
@@ -91,6 +92,7 @@ class GetRampStatus(
                 offRamp = offer?.let(::throughPartner) ?: throughMerchants(selling, settings),
                 feeBands = settings.feeBandsOf(Direction.ON_RAMP),
                 topUps = topUps,
+                unsettledTopUp = if (openOrderId == null) partners.topUps?.unsettled(userId, network) else null,
             ),
         )
     }

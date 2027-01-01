@@ -37,6 +37,12 @@ interface PartnerTopUps {
     /** Null when there is none or it is somebody else's. */
     suspend fun order(userId: UserId, orderId: UUID): TopUpView?
 
+    /**
+     * The newest one that ended, or that a person here looks at, while a payment for it may still turn up; null when a
+     * newer one is open or settled. For the app to ask about before another is paid for: it stops nobody.
+     */
+    suspend fun unsettled(userId: UserId, network: Network): TopUpView?
+
     /** Newest first. */
     suspend fun orders(
         userId: UserId,

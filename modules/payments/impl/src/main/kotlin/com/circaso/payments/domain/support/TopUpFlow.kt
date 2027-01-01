@@ -63,6 +63,8 @@ class TopUpFlow(
         if (wanted == before) return Moved(before, before, null)
         check(!before.isOver) { "A top-up that is over can't move" }
         val now = clock.instant().truncatedTo(ChronoUnit.MICROS)
+        // Always later than what was told before: an app keeps the newest it has seen, and two servers' clocks differ.
+        val newer = maxOf(now, before.updatedAt.plus(1, ChronoUnit.MICROS))
         val hasMoved = wanted.state != before.state
         // That the partner still doesn't know the order is noted at every look, and is no news of the order itself.
         val isOnlyMissing = wanted.copy(missing = before.missing) == before
@@ -70,7 +72,7 @@ class TopUpFlow(
             wanted.copy(
                 holdsSlot = before.holdsSlot && wanted.state.isOpen,
                 stateSince = if (hasMoved) now else before.stateSince,
-                updatedAt = if (isOnlyMissing) before.updatedAt else now,
+                updatedAt = if (isOnlyMissing) before.updatedAt else newer,
             )
         orders.save(after, TopUpSchedule.next(after, now))
         if (hasMoved || statusOf(after) != statusOf(before)) orders.addEvent(line(before.state, after, source, now))

@@ -97,19 +97,19 @@ class CancelPartnerPurchase(private val route: PartnerRoute) {
     }
 }
 
-/** R11: has the M-Pesa prompt sent, or sent again. */
+/** R12: has the M-Pesa prompt sent, or sent again. */
 class PromptPartnerPurchase(private val route: PartnerRoute) {
     suspend operator fun invoke(userId: UserId, orderId: RampOrderId): Resource<PartnerPurchase> =
         route.ask { it.prompt(userId, orderId.value) }
 }
 
-/** R12: "I've paid". */
+/** R13: "I've paid". */
 class ConfirmPartnerPurchase(private val route: PartnerRoute) {
     suspend operator fun invoke(userId: UserId, orderId: RampOrderId): Resource<PartnerPurchase> =
         route.ask { it.confirm(userId, orderId.value) }
 }
 
-/** R13: the M-Pesa code, for support to take to the partner. */
+/** R14: the M-Pesa code, for support to take to the partner. */
 class GivePurchaseMpesaCode(private val route: PartnerRoute) {
     suspend operator fun invoke(
         userId: UserId,

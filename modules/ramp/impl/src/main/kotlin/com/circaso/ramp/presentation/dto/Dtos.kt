@@ -85,7 +85,7 @@ data class DepositDto(
 @Serializable
 data class StartOnRampRequest(val quoteId: String, val phone: String? = null)
 
-/** R13 request: the ten characters M-Pesa's message starts with. */
+/** R14 request: the ten characters M-Pesa's message starts with. */
 @Serializable
 data class MpesaCodeRequest(val code: String) {
     override fun toString(): String = "MpesaCodeRequest(***)"
@@ -252,6 +252,21 @@ data class OnRampStatusDto(
     val canBuy: Boolean,
     val route: String = "MERCHANT",
     val partner: OnRampPartnerDto? = null,
+    val unsettledOrder: UnsettledOrderDto? = null,
+)
+
+/**
+ * The person's newest purchase from a payment partner that ended `EXPIRED`, `CANCELLED`, `FAILED` or `REVIEW` while a
+ * payment for it may still turn up. The app asks about it before a new amount; the server refuses nothing for it.
+ * `charge` is `UNKNOWN` or `CHARGED`.
+ */
+@Serializable
+data class UnsettledOrderDto(
+    val orderId: String,
+    val state: String,
+    val charge: String,
+    val pay: RampAmount,
+    val createdAt: String,
 )
 
 /** `limits` is null while the partner can't sell: buying isn't available then. */

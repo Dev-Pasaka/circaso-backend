@@ -232,8 +232,8 @@ As for a cash-out: a minute at most, both sides inside the live limits, whole sh
 | `REVIEW` | A person's to look into, with an alert |
 
 1. One transaction: the allowance, the used-up price, the open place, the row as `CREATING`. Then `PartnerCalls.once` sends the create.
-2. `TopUpWord.problemOf` checks the whole answer: the quote was kept; pay, receive, the amount the prompt asks for, the coin's contract, the wallet address and our reference are exactly ours; there is a deadline; it is paid by prompt. Anything else ends the order `FAILED`, alerts (`ANSWER_REFUSED`) and sends the partner one cancellation. No prompt can go out for it.
-3. **Making the order sends no prompt.** The person asks for it (R11).
+2. `TopUpWord.problemOf` checks the whole answer: the quote was kept; pay, receive, the amount the prompt asks for, the coin's contract, the wallet address and our reference are exactly ours; there is a deadline; it is paid by prompt. Anything else ends the order `FAILED`, alerts (`ANSWER_REFUSED`) and sends the partner one cancellation. We never send a prompt for it; whether the partner could send one by itself is unknown, so `charge` stays `UNKNOWN`. The person gets that order as the answer, not an error: `partner_unavailable` is only ever said when the partner has nothing of the request.
+3. **Making the order sends no prompt.** The person asks for it (R12).
 
 **A create whose answer was lost** is looked for by our reference, and never sent again. Found within 10 minutes and exactly as accepted, it goes on. After 10 minutes and three answers of "none" it ends `FAILED` (`partner_missing`), and is still looked for during 7 days: one that turns up is cancelled, never offered for payment.
 
@@ -245,7 +245,13 @@ All three first read the order from the partner; if it can't be read, nothing is
 - **"I've paid":** only from the person, once, after the last prompt had its time (the partner's, held between 15 and 120 seconds; 60 if it doesn't say). It proves nothing: only the partner's word makes an order `PAID`. If the request provably never left, the person may say it again.
 - **Cancel:** before "I've paid" only. The order is `CANCELLED` once the partner says so; until then a prompt on the phone can still be paid.
 
-`charge` on the order says what is known of the person's money: `NONE` only when the partner never had an order, otherwise `UNKNOWN`, `CHARGED` or `RETURNED`.
+`charge` on the order says what is known of the person's money: `NONE` only when the create never left or was refused, so that no order can ever charge, otherwise `UNKNOWN`, `CHARGED` or `RETURNED`.
+
+**What holds a second request back** is the row in `payments.partner_calls`, claimed and committed before the partner is called. The gateway forgets an `Idempotency-Key` after any 5xx, so a repeat does run the request again, with the same key or another: the unsettled row makes it `prompt_not_available`, or answers the order as it is. Tested through the app's routes with a server that falls over after the partner was called (`PartnerCashOutWiringTest`).
+
+**`CHECKING` goes back to `AWAITING_PAYMENT`** only when no "I've paid" was claimed, or it provably never left. `updatedAt` always grows, by a microsecond when the clock didn't move, so that an app which keeps the newest sees it.
+
+**An ended order that isn't settled** (`PartnerTopUps.unsettled`): the newest one in `EXPIRED`, `CANCELLED` or `FAILED` that is still watched (7 days), or in `REVIEW`, with a charge that isn't `NONE` and a prompt that went or may have gone. For the app to ask about; it blocks nothing.
 
 ### What the partner says
 

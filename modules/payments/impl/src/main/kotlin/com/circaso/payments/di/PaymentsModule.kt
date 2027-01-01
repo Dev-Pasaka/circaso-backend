@@ -88,6 +88,7 @@ import com.circaso.payments.domain.usecases.FindCashOutPayer
 import com.circaso.payments.domain.usecases.FindCashOutQuoteOwner
 import com.circaso.payments.domain.usecases.FindOpenCashOut
 import com.circaso.payments.domain.usecases.FindTopUpQuoteOwner
+import com.circaso.payments.domain.usecases.FindUnsettledTopUp
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
 import com.circaso.payments.domain.usecases.GetConsent
@@ -399,15 +400,16 @@ private fun Module.topUp(clock: Clock) {
     }
     single { GetTopUp(get(), get()) }
     single { ListTopUps(get(), get()) }
+    single { FindUnsettledTopUp(get(), get(), get(), clock) }
     single { TopUpAtPartner(get(), get(), get(), get(), clock) }
     single { PromptTopUp(get(), get(), get(), get(), get(), clock) }
     single { ConfirmTopUp(get(), get(), get(), get(), get(), clock) }
     single { CancelTopUp(get(), get(), get()) }
-    single { GiveMpesaCode(get(), get(), get()) }
+    single { GiveMpesaCode(get(), get(), get(), get()) }
     single { SweepTopUps(get(), get(), get(), get(), get(), get(), clock) }
 
     // presentation
-    single { TopUpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { TopUpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<PartnerTopUps> { PartnerTopUpsImpl(get()) }
     single { ListStaffTopUps(get()) }
     single { GetStaffTopUp(get(), get()) }

@@ -30,6 +30,8 @@ class PartnerTopUpsImpl(private val topUps: TopUpService) : PartnerTopUps {
 
     override suspend fun order(userId: UserId, orderId: UUID): TopUpView? = topUps.order(userId, orderId)
 
+    override suspend fun unsettled(userId: UserId, network: Network): TopUpView? = topUps.unsettled(userId, network)
+
     override suspend fun orders(
         userId: UserId,
         network: Network,

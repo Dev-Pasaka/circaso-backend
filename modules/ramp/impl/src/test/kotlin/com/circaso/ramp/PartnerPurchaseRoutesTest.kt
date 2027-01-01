@@ -140,6 +140,24 @@ class PartnerPurchaseRoutesTest {
         }
 
     @Test
+    fun `R1 names a purchase that ended unsettled, on either route, but not beside an open order`() =
+        app {
+            assertNull(status().onRamp?.unsettledOrder)
+            val ended = payments.order("EXPIRED").also { payments.unsettled = it }
+
+            val shown = assertNotNull(status().onRamp?.unsettledOrder)
+            assertEquals(ended.orderId.toString(), shown.orderId)
+            assertEquals(Triple("EXPIRED", "UNKNOWN", "1300"), Triple(shown.state, shown.charge, shown.pay.amount))
+            assertEquals(ended.createdAt.toString(), shown.createdAt)
+            assertEquals(true, status().onRamp?.canBuy, "it stops nothing")
+
+            payments.isOpen = false
+            assertEquals(shown, status().onRamp?.unsettledOrder, "the money is no less open with the merchants")
+            ramp.cashOut = FakeCashOut(ramp.amina).also { it.orders += it.order("AWAITING_TRANSFER") }
+            assertNull(status().onRamp?.unsettledOrder)
+        }
+
+    @Test
     fun `R1 answers somebody who can only buy from the partner, and nobody else`() =
         app {
             ramp.settingsRows.set(Network.TESTNET) { it.copy(state = RampState.OFF) }

@@ -9,16 +9,19 @@ import com.circaso.payments.domain.models.CallKind
 import com.circaso.payments.domain.models.CashOutPageCursor
 import com.circaso.payments.domain.models.MoveSource
 import com.circaso.payments.domain.models.TopUp
+import com.circaso.payments.domain.models.TopUpCharge
 import com.circaso.payments.domain.models.TopUpState
 import com.circaso.payments.domain.repositories.TopUpPriceRepository
 import com.circaso.payments.domain.repositories.TopUpRepository
 import com.circaso.payments.domain.support.CashOutChains
 import com.circaso.payments.domain.support.LiveTopUpLimits
+import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.TopUpActions
 import com.circaso.payments.domain.support.TopUpAtPartner
 import com.circaso.payments.domain.support.TopUpDriver
 import com.circaso.payments.domain.support.TopUpFlow
 import com.circaso.payments.domain.support.TopUpGate
+import com.circaso.payments.domain.support.TopUpSchedule
 import com.circaso.payments.domain.support.TopUpViews
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -73,6 +76,40 @@ class FindTopUpQuoteOwner(private val prices: TopUpPriceRepository, private val 
 class GetTopUp(private val orders: TopUpRepository, private val views: TopUpViews) {
     suspend operator fun invoke(userId: UserId, orderId: UUID): TopUpView? =
         orders.find(PaymentOrderId(orderId))?.takeIf { it.userId == userId }?.let { views.of(it) }
+}
+
+/**
+ * The person's newest top-up that ended, or went to a person here, while a payment for it may still turn up: the app
+ * asks about it before they pay for another. It keeps nobody from anything. Null when a newer one is open or settled,
+ * and for an order nobody can have been asked to pay.
+ */
+class FindUnsettledTopUp(
+    private val orders: TopUpRepository,
+    private val calls: PartnerCalls,
+    private val views: TopUpViews,
+    private val clock: Clock,
+) {
+    suspend operator fun invoke(userId: UserId, network: Network): TopUpView? {
+        val now = clock.instant()
+        for (order in orders.ofUser(userId, network, LOOKED_AT, after = null)) {
+            val hasEnded = order.state.isUnpaidEnd || order.state == TopUpState.REVIEW
+            if (!hasEnded) return null
+            if (!TopUpSchedule.isUnsettled(order, now)) continue
+            val made = calls.of(order.orderId)
+            val isAbout =
+                order.state == TopUpState.REVIEW ||
+                    (
+                        TopUpActions.chargeOf(order, made) != TopUpCharge.NONE &&
+                            TopUpActions.mayHaveBeenAsked(order, made, now)
+                    )
+            if (isAbout) return views.of(order)
+        }
+        return null
+    }
+
+    private companion object {
+        const val LOOKED_AT = 20
+    }
 }
 
 /** A person's top-ups on a network, newest first. */
@@ -197,7 +234,12 @@ class CancelTopUp(
 }
 
 /** Keeps the M-Pesa code of a payment that is in question. It is for support to take to the partner, and decides nothing. */
-class GiveMpesaCode(private val orders: TopUpRepository, private val flow: TopUpFlow, private val views: TopUpViews) {
+class GiveMpesaCode(
+    private val orders: TopUpRepository,
+    private val calls: PartnerCalls,
+    private val flow: TopUpFlow,
+    private val views: TopUpViews,
+) {
     suspend operator fun invoke(
         userId: UserId,
         orderId: UUID,
@@ -208,10 +250,11 @@ class GiveMpesaCode(private val orders: TopUpRepository, private val flow: TopUp
                 ?: return Resource.error(PaymentsError.OrderNotFound)
         val given = code.filterNot { it.isWhitespace() }.uppercase()
         if (!CODE.matches(given)) return Resource.error(PaymentsError.MpesaCodeInvalid)
-        if (!TopUpActions.takesCode(order)) return Resource.error(PaymentsError.MpesaCodeNotNeeded)
+        val made = calls.of(order.orderId)
+        if (!TopUpActions.takesCode(order, made)) return Resource.error(PaymentsError.MpesaCodeNotNeeded)
         val after =
             flow.move(order.orderId, MoveSource.PERSON) { current ->
-                current.takeIf { TopUpActions.takesCode(it) }?.copy(mpesaCode = given)
+                current.takeIf { TopUpActions.takesCode(it, made) }?.copy(mpesaCode = given)
             }
         return if (after?.mpesaCode == given) {
             Resource.success(views.of(after))
