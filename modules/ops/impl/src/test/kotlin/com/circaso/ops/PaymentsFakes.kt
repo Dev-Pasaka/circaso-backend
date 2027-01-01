@@ -8,7 +8,10 @@ import com.circaso.payments.api.OpsPaymentPreviewAccess
 import com.circaso.payments.api.OpsPaymentSettings
 import com.circaso.payments.api.OpsPaymentSettingsChange
 import com.circaso.payments.api.OpsPaymentSettingsUpdate
+import com.circaso.payments.api.OpsTopUpCheck
+import com.circaso.payments.api.OpsTopUpRoute
 import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.payments.api.TopUpLimitsView
 import com.circaso.shared.Asset
 import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
@@ -66,6 +69,7 @@ class FakePaymentsAdmin : PaymentsAdmin {
                 ordersAllowed = update.ordersAllowed ?: before.ordersAllowed,
                 onRampState = update.onRampState ?: before.onRampState,
                 onRampPartners = update.onRampPartners ?: before.onRampPartners,
+                onRampOrdersAllowed = update.onRampOrdersAllowed ?: before.onRampOrdersAllowed,
                 version = before.version + 1,
                 updatedBy = by.toString(),
             )
@@ -116,7 +120,13 @@ class FakePaymentsAdmin : PaymentsAdmin {
             )
         val unknown =
             route.copy(operator = null, carrier = "new-code", contract = "MATCHES", closed = "OPERATOR_UNKNOWN")
-        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route, unknown)))
+        val topUp =
+            OpsTopUpRoute(
+                route.copy(contract = "MATCHES", closed = null, limits = null),
+                TopUpLimitsView(limits.receiveMin, limits.receiveMax, limits.receiveStep, limits.payMin, limits.payMax),
+            )
+        val topUps = OpsTopUpCheck(null, "POSSIBLE", listOf(topUp))
+        return Resource.success(OpsPartnerCheck(name, network, true, null, listOf(route, unknown), topUps))
     }
 
     companion object {

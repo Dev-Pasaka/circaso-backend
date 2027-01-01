@@ -15,6 +15,7 @@ import com.circaso.ops.domain.repositories.EmailTemplateRepository
 import com.circaso.ops.domain.repositories.StaffRepository
 import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
+import com.circaso.payments.api.TopUpOrdersAdmin
 import com.circaso.ramp.api.RampAdmin
 import com.circaso.ramp.api.RampEngineAdmin
 import com.circaso.ramp.api.RampRatesAdmin
@@ -72,6 +73,7 @@ class OpsHarness(
     val rampSecurity = FakeRampSecurityAdmin()
     val payments = FakePaymentsAdmin()
     val paymentOrders = FakePaymentOrdersAdmin()
+    val topUpOrders = FakeTopUpOrdersAdmin()
 
     val koin: Koin =
         koinApplication {
@@ -91,6 +93,7 @@ class OpsHarness(
                     single<RampSecurityAdmin> { rampSecurity }
                     single<PaymentsAdmin> { payments }
                     single<PaymentOrdersAdmin> { paymentOrders }
+                    single<TopUpOrdersAdmin> { topUpOrders }
                     single<EmailTemplateRepository> { emailTemplates }
                     single<EmailTemplateSeeds> { emailSeeds }
                     single<SupportDesk> { desk }
