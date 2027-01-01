@@ -773,10 +773,38 @@ class GatewayRealtime(
     private fun rampOrderPush(frame: OrderUpdatedFrame): PushMessage? {
         val ids = PushPayload(kind = RAMP_ORDER_KIND, orderId = frame.orderId.toString())
         if (frame.direction == "OFF_RAMP") return rampSalePush(frame, ids)
+        if (frame.route == OrderUpdatedFrame.PARTNER) return rampPartnerPurchasePush(frame, ids)
         return when (frame.state) {
             "COMPLETED" -> PushMessage("Circaso", "Your USDC has arrived", ids)
             "FAILED", "EXPIRED" -> PushMessage("Circaso", "Your top-up didn't go through", ids)
             else -> null
+        }
+    }
+
+    /**
+     * A purchase through a payment partner (2027-01-01). `COMPLETED` pushes nothing: the payment that reached the
+     * wallet does. One that ended unpaid never says that nothing was taken, since the partner may still find a payment.
+     */
+    private fun rampPartnerPurchasePush(frame: OrderUpdatedFrame, ids: PushPayload): PushMessage? {
+        if (frame.reminder == OrderUpdatedFrame.DID_YOU_PAY) {
+            return PushMessage("Circaso", "Did you pay? Open Circaso to finish your top-up.", ids)
+        }
+        return when (frame.state) {
+            "FAILED", "EXPIRED" -> {
+                PushMessage("Circaso", "Your top-up wasn't completed. Open Circaso to see what happened.", ids)
+            }
+
+            "REFUNDING" -> {
+                PushMessage("Circaso", "Your USDC couldn't be sent. Your M-Pesa payment is on its way back.", ids)
+            }
+
+            "REFUNDED" -> {
+                PushMessage("Circaso", "Your M-Pesa payment has been sent back", ids)
+            }
+
+            else -> {
+                null
+            }
         }
     }
 

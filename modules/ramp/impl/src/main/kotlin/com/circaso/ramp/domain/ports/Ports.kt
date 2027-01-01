@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.ports
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
 import com.circaso.ramp.domain.models.Direction
@@ -42,6 +43,9 @@ interface FrameSender {
 
     /** The same frame for a sale through a payment partner (E3). */
     suspend fun saleUpdated(sale: CashOutOrder)
+
+    /** And for a purchase through one (2027-01-01). [isDidYouPay]: nothing moved, and they are asked whether they paid. */
+    suspend fun purchaseUpdated(purchase: TopUpView, isDidYouPay: Boolean = false)
 
     /** Tells the user their identity verification changed on [network], with the whole state the app shows. */
     suspend fun kycUpdated(

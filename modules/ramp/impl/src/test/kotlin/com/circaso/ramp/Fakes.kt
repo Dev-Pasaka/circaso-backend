@@ -55,6 +55,7 @@ import com.circaso.integrations.api.TreasuryWallet
 import com.circaso.integrations.api.TreasuryWalletRequest
 import com.circaso.messaging.api.ChatId
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
 import com.circaso.ramp.domain.models.CodeCheck
@@ -187,6 +188,13 @@ class RecordingFrames : FrameSender {
 
     override suspend fun saleUpdated(sale: CashOutOrder) {
         sales += sale.state
+    }
+
+    /** And of purchases through one; a question whether they paid ends in "?". */
+    val purchases = mutableListOf<String>()
+
+    override suspend fun purchaseUpdated(purchase: TopUpView, isDidYouPay: Boolean) {
+        purchases += purchase.state + if (isDidYouPay) "?" else ""
     }
 
     override suspend fun kycUpdated(

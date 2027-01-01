@@ -13,6 +13,7 @@ import com.circaso.ramp.domain.models.OffRampStatus
 import com.circaso.ramp.domain.models.OrderState
 import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PartnerPurchase
 import com.circaso.ramp.domain.models.PartnerSale
 import com.circaso.ramp.domain.models.Priced
 import com.circaso.ramp.domain.models.Quote
@@ -69,7 +70,8 @@ class GetRampStatus(
         val buying = gates.isOpen(userId, settings, Direction.ON_RAMP)
         val offer = partners.cashOut?.offer(userId, network)
         val selling = offer != null || gates.isOpen(userId, settings, Direction.OFF_RAMP)
-        if (!buying && !selling) return Resource.error(RampError.Unavailable)
+        val topUps = partners.topUps?.offer(userId, network)
+        if (!buying && !selling && topUps == null) return Resource.error(RampError.Unavailable)
         val blocked = gates.isBlocked(userId, settings)
         val verification = verifications.view(Subject.user(userId), settings)
         return Resource.success(
@@ -88,6 +90,7 @@ class GetRampStatus(
                 onRampOpen = buying,
                 offRamp = offer?.let(::throughPartner) ?: throughMerchants(selling, settings),
                 feeBands = settings.feeBandsOf(Direction.ON_RAMP),
+                topUps = topUps,
             ),
         )
     }
@@ -307,7 +310,11 @@ class ListOrders(
         val page = orders.list(userId, network, size, after)
         val names = page.map { it.merchantId }.distinct().associateWith { merchants.find(it)?.displayName.orEmpty() }
         val sales = partners.cashOut?.orders(userId, network, size, after?.let { CashOutCursor(it.at, it.id) })
-        val all = page.map { OrderView(it, names.getValue(it.merchantId)) } + sales.orEmpty().map(::PartnerSale)
+        val bought = partners.topUps?.orders(userId, network, size, after?.let { CashOutCursor(it.at, it.id) })
+        val all =
+            page.map { OrderView(it, names.getValue(it.merchantId)) } +
+                sales.orEmpty().map(::PartnerSale) +
+                bought.orEmpty().map(::PartnerPurchase)
         return Resource.success(all.sortedWith(NEWEST_FIRST).take(size))
     }
 

@@ -3,6 +3,7 @@ package com.circaso.ramp.presentation.mappers
 import com.circaso.ramp.api.QuoteId
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.domain.errors.RampError
+import com.circaso.ramp.domain.models.BuyCommand
 import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.KycStanding
 import com.circaso.ramp.domain.models.KycView
@@ -15,7 +16,6 @@ import com.circaso.ramp.domain.models.RampFeeBand
 import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.RampStatus
 import com.circaso.ramp.domain.models.StartOffRampCommand
-import com.circaso.ramp.domain.models.StartOnRampCommand
 import com.circaso.ramp.domain.models.UserOrder
 import com.circaso.ramp.domain.support.Amounts
 import com.circaso.ramp.domain.support.SalePricing
@@ -25,6 +25,7 @@ import com.circaso.ramp.presentation.dto.KycResponse
 import com.circaso.ramp.presentation.dto.KycSessionDto
 import com.circaso.ramp.presentation.dto.LimitsDto
 import com.circaso.ramp.presentation.dto.OffRampStatusDto
+import com.circaso.ramp.presentation.dto.OnRampStatusDto
 import com.circaso.ramp.presentation.dto.OrderResponse
 import com.circaso.ramp.presentation.dto.OrdersResponse
 import com.circaso.ramp.presentation.dto.QuoteRequest
@@ -71,7 +72,16 @@ fun QuoteRequest.toCommand(userId: UserId, network: Network): Resource<QuoteComm
     // A number that isn't one is said by whoever needs it: a merchant's price never does.
     val payee = phone?.let(PhoneNumber::parse)
     return Resource.success(
-        QuoteCommand(userId, network, side, blockchain.trim().uppercase(), fiatMinor, assetMinor, payee),
+        QuoteCommand(
+            userId = userId,
+            network = network,
+            direction = side,
+            blockchain = blockchain.trim().uppercase(),
+            fiatMinor = fiatMinor,
+            assetMinor = assetMinor,
+            phone = payee,
+            acceptsPartner = acceptsPartner,
+        ),
     )
 }
 
@@ -81,10 +91,9 @@ fun StartOffRampRequest.toCommand(userId: UserId, network: Network): Resource<St
     return Resource.success(StartOffRampCommand(userId, network, quote, number))
 }
 
-fun StartOnRampRequest.toCommand(userId: UserId, network: Network): Resource<StartOnRampCommand> {
+fun StartOnRampRequest.toCommand(userId: UserId, network: Network): Resource<BuyCommand> {
     val quote = QuoteId.parse(quoteId) ?: return malformed("quoteId", "not an id")
-    val number = PhoneNumber.parse(phone) ?: return malformed("phone", "not an E.164 number")
-    return Resource.success(StartOnRampCommand(userId, network, quote, number))
+    return Resource.success(BuyCommand(userId, network, quote, phone?.let(PhoneNumber::parse)))
 }
 
 fun Quote.toResponse(): QuoteResponse {
@@ -178,7 +187,7 @@ fun KycView.toResponse() =
 
 fun RampStatus.toResponse() =
     RampStatusResponse(
-        canTrade = kyc != KycStanding.NONE && !blocked && accountActive && merchantOnline && openOrderId == null,
+        canTrade = canTrade(),
         network = network.name,
         kyc = kyc.name,
         accountActive = accountActive,
@@ -213,11 +222,25 @@ fun RampStatus.toResponse() =
                 route = if (offRamp.partner == null) MERCHANT else PARTNER,
                 partner = offRamp.partner?.toDto(),
             ),
+        onRamp =
+            OnRampStatusDto(
+                open = onRampOpen || topUps != null,
+                canBuy = canBuy(),
+                route = if (topUps == null) MERCHANT else PARTNER,
+                partner = topUps?.toDto(),
+            ),
     )
 
 internal fun RampFeeBand.toDto() =
     FeeBandDto(Amounts.fiat(fromMinor), toMinor?.let { Amounts.fiat(it) }, Amounts.percent(feeBps))
 
+private fun RampStatus.mayTrade(): Boolean = kyc != KycStanding.NONE && !blocked && accountActive && openOrderId == null
+
+/** Buying from a merchant, which somebody on the partner's route never does. */
+private fun RampStatus.canTrade(): Boolean = topUps == null && merchantOnline && mayTrade()
+
+private fun RampStatus.canBuy(): Boolean = topUps?.let { it.limits != null && it.canBuy && mayTrade() } ?: canTrade()
+
 private fun RampStatus.canSell(): Boolean =
-    offRamp.open && offRamp.merchantOnline && kyc != KycStanding.NONE && !blocked && accountActive &&
-        openOrderId == null && offRamp.partner?.let { !it.isConsentRequired && it.isEmailConfirmed } != false
+    offRamp.open && offRamp.merchantOnline && mayTrade() &&
+        offRamp.partner?.let { !it.isConsentRequired && it.isEmailConfirmed } != false

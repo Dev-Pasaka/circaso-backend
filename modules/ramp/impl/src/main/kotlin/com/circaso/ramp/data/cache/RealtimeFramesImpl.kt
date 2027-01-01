@@ -3,6 +3,7 @@ package com.circaso.ramp.data.cache
 import com.circaso.infrastructure.api.Database
 import com.circaso.infrastructure.api.RedisScope
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.KycUpdatedFrame
 import com.circaso.ramp.api.OrderUpdatedFrame
 import com.circaso.ramp.api.RampFrames
@@ -56,6 +57,9 @@ class RealtimeFramesImpl(
 
     override suspend fun saleUpdated(sale: CashOutOrder) =
         send(sale.userId, sale.state) { seq, at -> sale.toEnvelope(seq, at) }
+
+    override suspend fun purchaseUpdated(purchase: TopUpView, isDidYouPay: Boolean) =
+        send(purchase.userId, purchase.state) { seq, at -> purchase.toEnvelope(seq, at, isDidYouPay) }
 
     private suspend fun send(
         userId: UserId,
@@ -185,6 +189,31 @@ internal fun CashOutOrder.toEnvelope(seq: Long, ts: Instant): RealtimeEnvelope =
             pay = Amounts.usdc(pay.amountMinor.longValueExact()),
             receive = Amounts.fiat(receive),
             failureReason = failureReason,
+        ),
+        OrderUpdatedFrame.serializer(),
+        ts,
+    )
+
+/** And for a purchase through one. */
+internal fun TopUpView.toEnvelope(
+    seq: Long,
+    ts: Instant,
+    isDidYouPay: Boolean,
+): RealtimeEnvelope =
+    RealtimeEnvelope.of(
+        RampFrames.MODULE,
+        RampFrames.ORDER_UPDATED,
+        seq,
+        OrderUpdatedFrame(
+            orderId = RampOrderId(orderId),
+            direction = Direction.ON_RAMP.name,
+            state = state,
+            blockchain = blockchain,
+            pay = Amounts.fiat(pay),
+            receive = Amounts.usdc(receive.amountMinor.longValueExact()),
+            failureReason = failureReason,
+            route = OrderUpdatedFrame.PARTNER,
+            reminder = OrderUpdatedFrame.DID_YOU_PAY.takeIf { isDidYouPay },
         ),
         OrderUpdatedFrame.serializer(),
         ts,

@@ -44,6 +44,7 @@ private const val NOT_FOUND = "ramp.order_not_found"
 private const val PHONE_UNSUPPORTED = "ramp.phone_unsupported"
 private const val PHONE_NOT_YOURS = "ramp.phone_not_yours"
 private const val PARTNER_UNAVAILABLE = "ramp.partner_unavailable"
+private val PARTNER_KYC = arrayOf("ramp.partner_kyc_required", "ramp.partner_kyc_refused")
 private const val DEFAULT_LIMIT = 50
 private const val MAX_LIMIT = 200
 
@@ -79,7 +80,10 @@ fun Route.rampController(ramp: RampService) {
                         "is open to you on this network: hide the feature. " +
                         "`offRamp.route` `PARTNER` (2026-12-31): this " +
                         "person's sales are paid by a payment partner; `offRamp.partner` has its name, chains and " +
-                        "live limits, whether R10's consent is needed and whether the email is confirmed.",
+                        "live limits, whether R10's consent is needed and whether the email is confirmed. " +
+                        "`onRamp` (2027-01-01) is the same for buying: `onRamp.route` `PARTNER` means R2 with " +
+                        "`acceptsPartner` gives a payment partner's price, `onRamp.partner` has its live limits, and " +
+                        "`onRamp.canBuy` is every gate except the partner's own identity check.",
             )
 
             route("/kyc") {
@@ -155,6 +159,7 @@ fun Route.rampController(ramp: RampService) {
                     PHONE_UNSUPPORTED,
                     PHONE_NOT_YOURS,
                     PARTNER_UNAVAILABLE,
+                    *PARTNER_KYC,
                     MALFORMED,
                 ),
                 notes =
@@ -170,14 +175,21 @@ fun Route.rampController(ramp: RampService) {
                         "`PARTNER`, 2026-12-31): also send `phone`, the account's own Safaricom number. `rate` is " +
                         "then what each USDC gives after every fee, `fee` and `providerFee` are `0`, and " +
                         "`partnerFees` lists the partner's fees, already inside the price: never add them to " +
-                        "anything. `ramp.partner_unavailable` (502): try again in a moment.",
+                        "anything. `ramp.partner_unavailable` (502): try again in a moment. **Buying through a " +
+                        "payment partner** (R1 `onRamp.route` `PARTNER`, 2027-01-01): send `acceptsPartner` true. " +
+                        "Somebody on that route never gets a merchant's price: `ramp.partner_unavailable` (502) says " +
+                        "buying isn't available, also to an app that doesn't send it. " +
+                        "`maskedPhone` is the account's own number, which pays.",
             )
 
             post("onramp/orders") {
                 val userId = call.principal().userId
                 val request = call.receive<StartOnRampRequest>()
-                val result = request.toCommand(userId, call.walletNetwork()).flatMap { ramp.buy(it) }
-                call.respondDefault(result.toDefaultResponse { it.toResponse() })
+                val result =
+                    request.toCommand(userId, call.walletNetwork()).flatMap {
+                        ramp.buy(it, call.callerAddress())
+                    }
+                call.respondDefault(result.toDefaultResponse { it.toAnyResponse() })
             }.docs<StartOnRampRequest, OrderResponse>(
                 "R3 · Buy USDC with M-Pesa",
                 TAG,
@@ -197,6 +209,10 @@ fun Route.rampController(ramp: RampService) {
                     "ramp.merchant_unavailable",
                     "ramp.collections_unavailable",
                     "ramp.custody_unavailable",
+                    PHONE_UNSUPPORTED,
+                    PARTNER_UNAVAILABLE,
+                    "ramp.price_changed",
+                    *PARTNER_KYC,
                     MALFORMED,
                 ),
                 notes =
@@ -206,7 +222,12 @@ fun Route.rampController(ramp: RampService) {
                         "request with the same quote returns the same order and sends no second prompt. " +
                         "`ramp.merchant_unavailable` (409): the payment couldn't be started with any seller right " +
                         "now and nothing was taken; ask for a new quote and try again in a moment. " +
-                        "`ramp.collections_unavailable` (502) is M-Pesa itself out of reach.",
+                        "`ramp.collections_unavailable` (502) is M-Pesa itself out of reach. **With a payment " +
+                        "partner's price** (`route` `PARTNER`) leave `phone` out: it is ignored. The order comes " +
+                        "back `AWAITING_PAYMENT` and **no M-Pesa request is sent yet** (R11 does that), or " +
+                        "`CREATING` when the partner hasn't answered: wait for the frame. Its `actions` say what the " +
+                        "person may do, " +
+                        "and `charge` whether they may have been charged.",
             )
 
             post("offramp/orders") {
@@ -297,7 +318,9 @@ fun Route.rampController(ramp: RampService) {
                             "$SCOPE While the M-Pesa prompt is still open on your phone the order can't be " +
                                 "cancelled: dismiss the prompt and it ends by itself. A sale can be cancelled while " +
                                 "it is `AWAITING_TRANSFER` and no transfer of yours has been confirmed; USDC that " +
-                                "arrives after a cancel is sent back to you.",
+                                "arrives after a cancel is sent back to you. A `PARTNER` purchase can be " +
+                                "cancelled while `actions.cancel` is true; it is cancelled only once the partner " +
+                                "says so, so the answer may still be `AWAITING_PAYMENT`.",
                     )
                 }
             }

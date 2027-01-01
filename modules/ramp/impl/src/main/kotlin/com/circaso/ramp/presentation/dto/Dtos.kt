@@ -21,6 +21,8 @@ data class QuoteRequest(
     val crypto: AmountDto? = null,
     /** Selling where R1's `offRamp.route` is `PARTNER`: the M-Pesa number to pay, the account's own. Else ignored. */
     val phone: String? = null,
+    /** Buying: this app can finish an order with `route` `PARTNER` (2027-01-01). Somebody on that route can't buy without it. */
+    val acceptsPartner: Boolean = false,
 )
 
 @Serializable
@@ -54,6 +56,8 @@ data class QuoteResponse(
     val partnerName: String? = null,
     /** The partner's fees, each in its own unit, already inside the price. Never add them to anything. */
     val partnerFees: List<RampAmount> = emptyList(),
+    /** Buying from a `PARTNER`: the account's own number, which the M-Pesa request goes to. Null otherwise. */
+    val maskedPhone: String? = null,
 )
 
 /** R7 request: the sale's quote and the M-Pesa number to pay, which must be the account's own verified number. */
@@ -74,9 +78,33 @@ data class DepositDto(
     val expiresAt: String,
 )
 
-/** R3 request: the quote to use and the M-Pesa number to prompt, which must be the account's own verified number. */
+/**
+ * R3 request: the quote to use and, for a merchant's, the M-Pesa number to prompt, which must be the account's own
+ * verified number. A `PARTNER` quote ignores `phone`: the payer is always the account's own number.
+ */
 @Serializable
-data class StartOnRampRequest(val quoteId: String, val phone: String)
+data class StartOnRampRequest(val quoteId: String, val phone: String? = null)
+
+/** R13 request: the ten characters M-Pesa's message starts with. */
+@Serializable
+data class MpesaCodeRequest(val code: String) {
+    override fun toString(): String = "MpesaCodeRequest(***)"
+}
+
+/**
+ * What the person may do with a `PARTNER` purchase now. The `...At` times say from when, if nothing changes; null
+ * when it isn't a matter of time. Show a button only while its field is true, and read the order again after each.
+ */
+@Serializable
+data class OrderActionsDto(
+    val sendPrompt: Boolean,
+    val sendAgain: Boolean,
+    val sendAgainAt: String? = null,
+    val confirm: Boolean,
+    val confirmAt: String? = null,
+    val cancel: Boolean,
+    val mpesaCode: Boolean,
+)
 
 @Serializable
 data class OrderResponse(
@@ -106,6 +134,13 @@ data class OrderResponse(
     val route: String = "MERCHANT",
     val partnerName: String? = null,
     val partnerFees: List<RampAmount> = emptyList(),
+    /** Buying from a `PARTNER` only. */
+    val actions: OrderActionsDto? = null,
+    /**
+     * Buying from a `PARTNER` only, whether the shillings left M-Pesa as far as anybody knows: `NONE`, `UNKNOWN`
+     * (never say they weren't charged), `CHARGED` or `RETURNED`.
+     */
+    val charge: String? = null,
 )
 
 @Serializable
@@ -202,6 +237,35 @@ data class RampStatusResponse(
      * receive). `offRampAvailable` above is `canSell`, for apps built before this.
      */
     val offRamp: OffRampStatusDto? = null,
+    /** Buying, with who sells (2027-01-01). `canTrade` above is buying from a merchant only. */
+    val onRamp: OnRampStatusDto? = null,
+)
+
+/**
+ * R1's `onRamp`. `route` `PARTNER`: a payment partner sells to this person, and R2 wants `acceptsPartner`. `canBuy` is
+ * every gate at once but one: the partner may still ask for its own identity check at R2 or R3
+ * (`ramp.partner_kyc_required`).
+ */
+@Serializable
+data class OnRampStatusDto(
+    val open: Boolean,
+    val canBuy: Boolean,
+    val route: String = "MERCHANT",
+    val partner: OnRampPartnerDto? = null,
+)
+
+/** `limits` is null while the partner can't sell: buying isn't available then. */
+@Serializable
+data class OnRampPartnerDto(val name: String, val blockchains: List<String>, val limits: OnRampLimitsDto? = null)
+
+/** The partner's live limits for one purchase. What is paid must be a multiple of `payStep`; null: any amount. */
+@Serializable
+data class OnRampLimitsDto(
+    val payMin: RampAmount,
+    val payMax: RampAmount,
+    val payStep: RampAmount? = null,
+    val receiveMin: RampAmount,
+    val receiveMax: RampAmount,
 )
 
 @Serializable

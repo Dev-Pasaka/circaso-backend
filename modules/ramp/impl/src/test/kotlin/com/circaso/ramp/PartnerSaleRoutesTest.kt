@@ -15,7 +15,6 @@ import com.circaso.ramp.presentation.dto.QuoteRequest
 import com.circaso.ramp.presentation.dto.QuoteResponse
 import com.circaso.ramp.presentation.dto.RampStatusResponse
 import com.circaso.ramp.presentation.dto.StartOffRampRequest
-import com.circaso.ramp.presentation.services.RampService
 import com.circaso.shared.CircasoJson
 import com.circaso.shared.DeviceId
 import com.circaso.shared.Network
@@ -64,22 +63,7 @@ import kotlin.test.assertTrue
 class PartnerSaleRoutesTest {
     private val ramp = Harness()
     private val payments = FakeCashOut(ramp.amina).also { ramp.cashOut = it }
-    private val service =
-        RampService(
-            ramp.status,
-            ramp.createQuote,
-            ramp.startOnRamp,
-            ramp.getOrder,
-            ramp.listOrders,
-            ramp.cancelOrder,
-            ramp.startKyc,
-            ramp.getKyc,
-            ramp.startOffRamp,
-            ramp.quotePartnerSale,
-            ramp.startPartnerSale,
-            ramp.getPartnerSale,
-            ramp.cancelPartnerSale,
-        )
+    private val service = ramp.rampService()
 
     private fun errorCode(result: Resource<*>): String = assertIs<Resource.Error>(result).error.code
 
