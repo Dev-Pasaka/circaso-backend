@@ -667,6 +667,8 @@ object Rules {
                 "a log line's fields, read from logback, not a payload",
             "integrations/impl/social/IdTokenClaimShapes.kt" to
                 "JsonTransformingSerializers reshape `aud` and `email_verified` before the typed claims read them",
+            "integrations/impl/didit/DiditTolerance.kt" to
+                "reads Didit's items one by one, so one of an unknown shape doesn't fail the decision; each is typed",
             "integrations/impl/fonbnk/ExactDecimal.kt" to
                 "writes a BigDecimal as an exact JSON number; the bodies it goes into are typed",
             // The envelopes, whose `data` is held as an element and decoded typed by the receiver.

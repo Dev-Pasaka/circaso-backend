@@ -228,3 +228,31 @@ internal data class WebhookEnvelope(
 ) {
     override fun toString(): String = "WebhookEnvelope($webhookType)"
 }
+
+// An item we can't read is never taken as good: it hands nobody to a partner and sends a recovery to staff.
+
+/** An unread warning keeps its risk where that can be read, else it is a risk nobody knows. */
+internal object Warnings : TolerantList<Warning, RiskAlone>(
+    item = Warning.serializer(),
+    part = RiskAlone.serializer(),
+    unread = { Warning(it?.risk.orEmpty()) },
+)
+
+/** An unread match is somebody nobody can name, never the person's own; a blocklist it does say is kept. */
+internal object Matches : TolerantList<PersonMatch, BlocklistAlone>(
+    item = PersonMatch.serializer(),
+    part = BlocklistAlone.serializer(),
+    unread = { PersonMatch(isBlocklisted = it?.isBlocklisted) },
+)
+
+internal object ZoneNumbersIfRead : TolerantValue<ZoneNumbers>(ZoneNumbers.serializer())
+
+internal object PersonMrzIfRead : TolerantValue<PersonMrz>(PersonMrz.serializer())
+
+@Serializable
+internal data class RiskAlone(val risk: String = "")
+
+@Serializable
+internal data class BlocklistAlone(
+    @SerialName("is_blocklisted") val isBlocklisted: Boolean? = null,
+)
