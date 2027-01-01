@@ -7,6 +7,7 @@ import com.circaso.shared.Money
 import com.circaso.shared.Resource
 import com.circaso.shared.UserId
 import com.circaso.shared.decode
+import com.circaso.wallet.api.SaleDeposit
 import com.circaso.wallet.api.TransferConfirmed
 import com.circaso.wallet.api.TransferFailed
 import com.circaso.wallet.domain.models.Payee
@@ -15,6 +16,7 @@ import com.circaso.wallet.domain.models.Transfer
 import com.circaso.wallet.domain.models.TransferCommand
 import com.circaso.wallet.domain.usecases.LookupTransfer
 import kotlinx.coroutines.runBlocking
+import java.time.Duration
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,14 +24,15 @@ import kotlin.test.assertIs
 
 /**
  * W4 with `rampOrderId` (the off-ramp, decision 2026-11-23): the wallet stores the ramp order a transfer funds, echoes
- * it on the transfer's events and summary, and lets one order be funded by one transfer at a time. Nothing else about
- * the id is checked: it is the ramp's.
+ * it on the transfer's events and summary, and lets one order be funded by one transfer at a time. Whose
+ * order it is, and what pays it, is `PartnerOrderPaymentTest`'s.
  */
 class RampOrderTransferTest {
     private val h = Harness()
     private val amina = UserId.new()
     private val bob = UserId.new()
     private val order = UUID.randomUUID()
+    private val another = UUID.randomUUID()
 
     private suspend fun fund(rampOrderId: UUID? = order, key: UUID = UUID.randomUUID()) =
         h.prepareTransfer(
@@ -63,7 +66,20 @@ class RampOrderTransferTest {
         h.fund(amina, 100_000_000)
         h.walletOn(bob)
         h.reach.connect(amina, bob)
+        listOf(order, another).forEach { h.sales.sales[it] = saleOf(it) }
     }
+
+    /** Amina's own sale; what these tests pay it with isn't what funds it, so it is priced like any payment. */
+    private fun saleOf(orderId: UUID) =
+        SaleDeposit(
+            orderId = orderId,
+            payer = amina,
+            blockchain = TEST_CHAINS.default,
+            address = "0x" + "f10a".repeat(10),
+            tokenAddress = USDC_BASE,
+            amountMinor = 5_000_000,
+            fundBy = h.clock.instant().plus(Duration.ofMinutes(15)),
+        )
 
     @Test
     fun `the ramp order is kept, and echoed on the confirmed event and the summary`() =
@@ -90,7 +106,7 @@ class RampOrderTransferTest {
 
             val again = fund()
             assertEquals("wallet.ramp_order_funded", (again as Resource.Error).error.code)
-            assertIs<Resource.Success<*>>(fund(rampOrderId = UUID.randomUUID()), "another order is another matter")
+            assertIs<Resource.Success<*>>(fund(rampOrderId = another), "another order is another matter")
 
             settle(first, CustodyTransactionState.FAILED)
             val failed =

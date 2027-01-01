@@ -28,6 +28,13 @@ interface AccountDirectory {         // users (contact matching) and later modul
     suspend fun resolvePhones(phones: Set<PhoneNumber>): Map<PhoneNumber, UserId>
 }
 
+// The email of the Google/Apple sign-in, only for a payment partner the user agreed to (2026-12-31). Never log it, store
+// it or put it on an event. Null unless an ACTIVE PERSON with an email the provider verified (V12); the earliest linked
+// login that has one. An Apple relay address is handed out as it is.
+interface SignInEmails {
+    suspend fun of(userId: UserId): SignInEmail?            // toString hides the value
+}
+
 interface DeviceSignatures {         // device-bound actions; wallet transactions are signed with the Circle PIN instead
     suspend fun verify(userId: UserId, deviceId: DeviceId,
                        payload: ByteArray, signature: ByteArray): Resource<Unit>
@@ -298,11 +305,20 @@ After verifying the Google/Apple token, `SignInWithProvider` looks up the provid
 | Yes | `RECOVERY_PENDING` | any | error `identity.recovery_pending` (409) | none | "Your account is being recovered" with the time left |
 | Yes | `SUSPENDED` | any | error `identity.account_suspended` (403) | none | Suspended screen |
 | Yes | `BLOCKED` | any | error `identity.account_blocked` (403) | none | Blocked screen |
-| Yes | `DELETED` (in grace period) | any | error `identity.account_deleted` (404) | none | "This account was deleted" |
+| Yes | `DELETED` (in grace period) | any | error `identity.account_deleted` (404), with the account's id as `details.userId` | none | "This account was deleted" |
 | Yes | any, `kind = SUPPORT` | any | error `identity.support_account_not_on_mobile` (403) | none | Not reachable from the app: a support account has no login (decision 2026-10-31) |
 
 **Rules the use case enforces**
 
+- **The login's email** (2026-12-31). `provider_links.email_verified` (V12) is what the provider last said of the email stored in that row; both are written when a login is linked. On a later sign-in with it:
+  - **The stored email again** (whatever its case) refreshes the flag as soon as the token is checked.
+  - **A different email the provider verified**, or the first one for a login stored without any, is stored and marked verified **only once that sign-in has given an app session**: at once when I2 answers `DONE`, else at the end of I6, after the phone and device checks. Until then it waits in Redis (`idn:sign-in-email:{sessionId}`), under the session id of the `onboarding` token I2 gave and for that token's 15 minutes, so only the I6 of that very sign-in can use it. A token alone therefore never moves where the owner's alerts go, and I6's new-phone alert is sent to the old address before the email is replaced.
+  - **A different unverified email**, or none (Apple can leave it out), changes nothing.
+  - The login is always found by `(provider, subject)`, never by email, and `linked_at` doesn't move; two accounts may hold the same email. Every one of these writes is a transaction of its own, outside the sign-in's, and any failure (a refused statement, a pool with no free connection, Redis) is logged by its class and ignored: it never refuses a sign-in.
+  - I12 linking a login the account already has stores its verified email at once: it needs an `app` session. It asks for no PIN or other step-up, as for any login it links.
+  - Security alerts and staff's search use the stored email, so they follow the change; only `SignInEmails` reads the flag.
+- **People from before V12** are unverified until their next sign-in; a token refresh (I7) is not one. The app asks for it: E3's flow shows one sign-in ("Confirm your email to continue") when someone without a verified email starts a cash-out. Nothing for it is built in identity.
+- **Old and new servers side by side** (V12's deploy, or a rollback after it): a server from before V12 that replaces a login through I12 writes the new email and leaves the flag as it was, so an unverified email could keep the previous one's `true`. It takes a row a new server already marked verified and, before the old server is gone, the same person linking another login of the same provider through the old one. The deploy runs one app container and stops the old before it starts the new, so there is normally no such window; with a rolling deploy it is the seconds both run, and after a rollback as long as the old version serves. The next sign-in with that login that brings its email sets the flag right.
 - A new provider login creates the account immediately as `PENDING_PHONE` and claims the provider subject through the unique index on `provider_links (provider, subject)` in the same transaction, so two taps on the button can't create two accounts.
 - `REVERIFY_PHONE` only accepts the account's own number; a different number returns `identity.phone_mismatch` and points to support recovery.
 - On sign-up, `VerifyPhoneCode` claims the number through the unique index on `accounts.phone`. A number already claimed by another account returns `identity.phone_taken`.
@@ -350,6 +366,7 @@ CREATE TABLE identity.provider_links (
     subject   text        NOT NULL,
     email     text,
     linked_at timestamptz NOT NULL,
+    -- V12 (2026-12-31): email_verified boolean NOT NULL DEFAULT false, what the provider last said of the email above
     PRIMARY KEY (user_id, provider)
 );
 CREATE UNIQUE INDEX provider_links_login_key ON identity.provider_links (provider, subject);
@@ -483,6 +500,7 @@ Refresh tokens have the form `rt_<sessionId>.<secret>`, so a refresh reads one r
 | `idn:nonce:{nonce}` | `1` | 5 min | Single-use sign-in nonce; deleted on use |
 | `idn:otp:{verificationId}` | hash: phone HMAC, code hash, attempts, userId | 5 min | Pending SMS code |
 | `idn:otp-rate:phone:{phoneHmac}` / `idn:otp-rate:device:{deviceId}` | counter | 10 min / 24 h | 3 codes per number per 10 min, 10 per device per day |
+| `idn:sign-in-email:{sessionId}` | hash: provider, subject, email | 15 min (the `onboarding` token's life) | A new verified email, waiting for the I6 of the sign-in that brought it; taken once |
 | `idn:revoked:{sessionId}` | `1` | 15 min | Gateway deny-list for access tokens of a revoked session |
 | `idn:phone-release:{phoneHmac}` | holder, requester, `releaseAt` | 14 days | Phone release: the 7-day notice, then 7 days to verify the number again; deleted when the holder signs in (I2) |
 | `idn:phone-release-rate:{phoneHmac}` | a random value of the request that took it | 7 days | One release request per number per 7 days; the request deletes it again, and only its own, when it ends without a saved release |
@@ -535,7 +553,7 @@ Identity's own codes; the shared `request.*`, `auth.*` and `internal.error` code
 | `identity.provider_token_invalid` | UNAUTHORIZED → 401 | Google/Apple token fails verification |
 | `identity.account_suspended` | FORBIDDEN → 403 | Account suspended |
 | `identity.account_blocked` | FORBIDDEN → 403 | Account blocked |
-| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period) |
+| `identity.account_deleted` | NOT_FOUND → 404 | Account deleted (grace period). At I2 `details.userId` is the account's id: the login was just verified and is linked to it. Not at I6. The app erases its data only if it remembers sending an I14 that was never answered, for that same id; an account taken over (I16) is `DELETED` too, and its owner asked for nothing |
 | `identity.recovery_pending` | CONFLICT → 409 | A support recovery is running |
 | `identity.phone_invalid` | INVALID → 400 | Not a valid E.164 number |
 | `identity.phone_taken` | CONFLICT → 409 | Number belongs to another account, or its release (I16) isn't due or was refused because the account is no longer abandoned |

@@ -2,6 +2,8 @@ package com.circaso.ramp.domain.usecases
 
 import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.AccountStatus
+import com.circaso.payments.api.CashOutCursor
+import com.circaso.payments.api.CashOutOffer
 import com.circaso.ramp.api.QuoteId
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.domain.errors.RampError
@@ -11,12 +13,16 @@ import com.circaso.ramp.domain.models.OffRampStatus
 import com.circaso.ramp.domain.models.OrderState
 import com.circaso.ramp.domain.models.OrderView
 import com.circaso.ramp.domain.models.PageCursor
+import com.circaso.ramp.domain.models.PartnerSale
 import com.circaso.ramp.domain.models.Priced
 import com.circaso.ramp.domain.models.Quote
 import com.circaso.ramp.domain.models.QuoteCommand
+import com.circaso.ramp.domain.models.RampFeeBand
+import com.circaso.ramp.domain.models.RampLimits
 import com.circaso.ramp.domain.models.RampSettings
 import com.circaso.ramp.domain.models.RampStatus
 import com.circaso.ramp.domain.models.Subject
+import com.circaso.ramp.domain.models.UserOrder
 import com.circaso.ramp.domain.ports.LoggedFrame
 import com.circaso.ramp.domain.ports.Pricing
 import com.circaso.ramp.domain.ports.RampAlerts
@@ -29,6 +35,7 @@ import com.circaso.ramp.domain.support.Engine
 import com.circaso.ramp.domain.support.Gates
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.OrderFlow
+import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
 import com.circaso.ramp.domain.support.PurchaseTotals
 import com.circaso.ramp.domain.support.SaleFlow
@@ -51,15 +58,17 @@ class GetRampStatus(
     private val orders: OrderRepository,
     private val engine: Engine,
     private val verifications: Verifications,
+    private val partners: PartnerRoute,
 ) {
     /**
-     * Answers when either direction is open to the user (selling has its own switch, 2026-11-23); `ramp.unavailable`
-     * only when neither is.
+     * Answers when either direction is open to the user (selling has its own switch, 2026-11-23, or goes through a
+     * payment partner, 2026-12-31); `ramp.unavailable` only when neither is.
      */
     suspend operator fun invoke(userId: UserId, network: Network): Resource<RampStatus> {
         val settings = gates.settingsOf(network)
         val buying = gates.isOpen(userId, settings, Direction.ON_RAMP)
-        val selling = gates.isOpen(userId, settings, Direction.OFF_RAMP)
+        val offer = partners.cashOut?.offer(userId, network)
+        val selling = offer != null || gates.isOpen(userId, settings, Direction.OFF_RAMP)
         if (!buying && !selling) return Resource.error(RampError.Unavailable)
         val blocked = gates.isBlocked(userId, settings)
         val verification = verifications.view(Subject.user(userId), settings)
@@ -70,26 +79,42 @@ class GetRampStatus(
                 accountActive = accounts.status(userId) == AccountStatus.ACTIVE,
                 blockchains = settings.chains,
                 merchantOnline = buying && settings.chains.any { engine.anyoneOnline(network, it, settings) },
-                openOrderId = orders.openOf(userId)?.orderId,
+                openOrderId = orders.openOf(userId)?.orderId ?: partners.openOrderId(userId),
                 limits = settings.limits,
                 feeBps = settings.feeBps,
                 // Someone barred has nothing to start: a check wouldn't let them trade.
                 verification = if (blocked) verification.copy(canStart = false) else verification,
                 blocked = blocked,
                 onRampOpen = buying,
-                offRamp =
-                    OffRampStatus(
-                        open = selling,
-                        merchantOnline =
-                            selling &&
-                                settings.chains.any {
-                                    engine.anyoneOnline(network, it, settings, Direction.OFF_RAMP)
-                                },
-                        limits = settings.offRampLimits,
-                        feeBands = settings.feeBandsOf(Direction.OFF_RAMP),
-                    ),
+                offRamp = offer?.let(::throughPartner) ?: throughMerchants(selling, settings),
                 feeBands = settings.feeBandsOf(Direction.ON_RAMP),
             ),
+        )
+    }
+
+    private suspend fun throughMerchants(selling: Boolean, settings: RampSettings) =
+        OffRampStatus(
+            open = selling,
+            merchantOnline =
+                selling &&
+                    settings.chains.any { engine.anyoneOnline(settings.network, it, settings, Direction.OFF_RAMP) },
+            limits = settings.offRampLimits,
+            feeBands = settings.feeBandsOf(Direction.OFF_RAMP),
+        )
+
+    /**
+     * The older fields say it too, for an app that doesn't know partners: nobody "online" and no amount possible while
+     * the partner can't take a sale, and no fee of ours. There is no daily limit there, so it repeats the largest sale.
+     */
+    private fun throughPartner(offer: CashOutOffer): OffRampStatus {
+        val most = offer.limits?.receiveMax?.amountMinor ?: 0
+        val least = offer.limits?.receiveMin?.amountMinor ?: 0
+        return OffRampStatus(
+            open = true,
+            merchantOnline = offer.isAvailable,
+            limits = RampLimits(RampSettings.FIAT, minOrderMinor = least, maxOrderMinor = most, dailyMinor = most),
+            feeBands = listOf(RampFeeBand(fromMinor = 0, toMinor = null, feeBps = 0)),
+            partner = offer,
         )
     }
 }
@@ -263,21 +288,35 @@ class GetOrder(private val orders: OrderRepository, private val merchants: Merch
     }
 }
 
-/** R5: the user's orders on a network, newest first, a page at a time by keyset. */
-class ListOrders(private val orders: OrderRepository, private val merchants: MerchantRepository) {
+/**
+ * R5: the user's orders on a network, newest first, a page at a time by keyset: those with merchants and those through
+ * a payment partner together. Each side gives a full page after the same cursor, so none is skipped.
+ */
+class ListOrders(
+    private val orders: OrderRepository,
+    private val merchants: MerchantRepository,
+    private val partners: PartnerRoute,
+) {
     suspend operator fun invoke(
         userId: UserId,
         network: Network,
         limit: Int,
         after: PageCursor?,
-    ): Resource<List<OrderView>> {
-        val page = orders.list(userId, network, limit.coerceIn(1, MAX_LIMIT), after)
+    ): Resource<List<UserOrder>> {
+        val size = limit.coerceIn(1, MAX_LIMIT)
+        val page = orders.list(userId, network, size, after)
         val names = page.map { it.merchantId }.distinct().associateWith { merchants.find(it)?.displayName.orEmpty() }
-        return Resource.success(page.map { OrderView(it, names.getValue(it.merchantId)) })
+        val sales = partners.cashOut?.orders(userId, network, size, after?.let { CashOutCursor(it.at, it.id) })
+        val all = page.map { OrderView(it, names.getValue(it.merchantId)) } + sales.orEmpty().map(::PartnerSale)
+        return Resource.success(all.sortedWith(NEWEST_FIRST).take(size))
     }
 
     private companion object {
         const val MAX_LIMIT = 200
+
+        /** Ids made in the same millisecond compare as PostgreSQL does, by their digits. */
+        val NEWEST_FIRST =
+            compareByDescending<UserOrder> { it.createdAt }.thenByDescending { it.id.toString() }
     }
 }
 

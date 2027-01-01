@@ -1,6 +1,7 @@
 package com.circaso.integrations.impl
 
 import com.circaso.infrastructure.api.Config
+import com.circaso.infrastructure.api.Environment
 import com.circaso.infrastructure.api.HttpClients
 import com.circaso.infrastructure.api.RedisScopes
 import com.circaso.infrastructure.api.Secrets
@@ -31,6 +32,9 @@ import com.circaso.integrations.api.LiveTranscription
 import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.MobileCollections
 import com.circaso.integrations.api.NoVendorVerification
+import com.circaso.integrations.api.PaymentPartner
+import com.circaso.integrations.api.PaymentPartnerNotifications
+import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PhoneVerificationGateway
 import com.circaso.integrations.api.ProviderFees
 import com.circaso.integrations.api.PushGateway
@@ -80,6 +84,8 @@ import com.circaso.integrations.impl.dev.FakeTextToSpeech
 import com.circaso.integrations.impl.dev.FakeTreasury
 import com.circaso.integrations.impl.dev.FakeVisionModel
 import com.circaso.integrations.impl.dev.FakeWebSearch
+import com.circaso.integrations.impl.dev.LocalPaymentPartner
+import com.circaso.integrations.impl.dev.LocalTransfers
 import com.circaso.integrations.impl.dev.LogCallMedia
 import com.circaso.integrations.impl.dev.LogCollections
 import com.circaso.integrations.impl.dev.LogCryptoPrices
@@ -102,6 +108,10 @@ import com.circaso.integrations.impl.didit.DiditWebhook
 import com.circaso.integrations.impl.exchangerate.OpenErApiRates
 import com.circaso.integrations.impl.fcm.FcmPush
 import com.circaso.integrations.impl.fcm.ServiceAccount
+import com.circaso.integrations.impl.fonbnk.FonbnkClient
+import com.circaso.integrations.impl.fonbnk.FonbnkPartner
+import com.circaso.integrations.impl.fonbnk.FonbnkSigner
+import com.circaso.integrations.impl.fonbnk.FonbnkWebhook
 import com.circaso.integrations.impl.googlemaps.GoogleStaticMaps
 import com.circaso.integrations.impl.payhero.PayHeroCollections
 import com.circaso.integrations.impl.payhero.PayHeroFees
@@ -121,6 +131,7 @@ import com.circaso.integrations.impl.workersai.WorkersAiLiveTranscription
 import com.circaso.integrations.impl.workersai.WorkersAiSpeechToText
 import com.circaso.integrations.impl.workersai.WorkersAiTextToSpeech
 import com.circaso.integrations.impl.workersai.WorkersAiVisionModel
+import com.circaso.shared.Asset
 import com.circaso.shared.Network
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
@@ -325,11 +336,25 @@ fun integrationsModule(config: Config, secrets: Secrets) =
                     autoCompleteSetup = autoCompleteSetup,
                     current = chainsOn(network),
                 )
+
+            // Wallets that hold USDC and pay by themselves: asked for, on a developer's machine, and never in real
+            // money. Not by itself there, because a wallet that is never empty can't be closed with its account.
+            val isSelfPaying = custodySettings.boolean("log-pays", false) && isSetToLocal(config)
+
+            fun localOn(network: Network): LocalTransfers? {
+                if (!isSelfPaying || network != Network.TESTNET) return null
+                return LocalTransfers(
+                    settledAfter = Duration.ofSeconds(custodySettings.long("log-pays-after-seconds", 3)),
+                    notifications = { getOrNull<CustodyNotifications>() },
+                )
+            }
+
+            fun logOn(network: Network) = LogCustody(fakeOn(network, true), localOn(network))
             pick(
                 "custody",
                 providers =
                     mapOf(
-                        "log" to { NetworkCustody(Network.entries.associateWith { LogCustody(fakeOn(it, true)) }) },
+                        "log" to { NetworkCustody(Network.entries.associateWith { logOn(it) }) },
                         "fake" to { NetworkCustody(Network.entries.associateWith { fakeOn(it, false) }) },
                         "circle" to { NetworkCustody(get<CircleAccounts>().custodies) },
                     ),
@@ -423,6 +448,29 @@ fun integrationsModule(config: Config, secrets: Secrets) =
                         diditSecret(secrets, environment, "webhook-secret")?.let { environment to it }
                     }.toMap()
             DiditWebhook(secrets = webhookSecrets, notifications = { getOrNull<KycNotifications>() })
+        }
+        // Payment partners: companies that take a person's USDC and pay shillings out. Which are used, and in what order,
+        // is a setting staff change, so every one is bound at once. Without its keys a partner is unavailable and the
+        // server starts all the same. `local` pays nobody, so it is offered on a developer's machine only, and only
+        // when that is said (isSetToLocal).
+        single<PaymentPartners> {
+            val koin = this
+            OfferedPartners(
+                real = mapOf(FonbnkPartner.NAME to FonbnkPartner(fonbnkClient(secrets, get()))),
+                local =
+                    if (isSetToLocal(config)) {
+                        mapOf(LocalPaymentPartner.NAME to LocalPaymentPartner(contractOf = koin::usdcContract))
+                    } else {
+                        emptyMap()
+                    },
+            )
+        }
+        // Fonbnk's callback is always served; with no secret it refuses everything.
+        single<WebhookVendor>(named("fonbnk.webhook")) {
+            FonbnkWebhook(
+                secret = fonbnkSecret(secrets, "webhook-secret"),
+                notifications = { getOrNull<PaymentPartnerNotifications>() },
+            )
         }
         // The wallet's fiat balance (decision 2026-10-28). The open endpoint needs no key; its table is kept in Redis
         // under `fx:` so every node shares one fetch a day.
@@ -667,6 +715,40 @@ class OfferedKyc(
     override fun named(name: String): KycProvider? = real[name] ?: local[name]
 }
 
+/** The payment partners a server offers ([PaymentPartners]), by name. Tests build one with a partner of their own. */
+class OfferedPartners(
+    private val real: Map<String, PaymentPartner>,
+    private val local: Map<String, PaymentPartner> = emptyMap(),
+) : PaymentPartners {
+    override val names: List<String> = real.keys.toList() + local.keys
+
+    override fun named(name: String): PaymentPartner? = real[name] ?: local[name]
+}
+
+/** Our USDC on [blockchain]: from the wallet's settings once it has read them, from the built-in ones until then. */
+private fun Scope.usdcContract(network: Network, blockchain: String): String? =
+    (getOrNull<CustodySetups>()?.current(network) ?: get<CustodySeeds>().seed(network))
+        .supported
+        .find(blockchain)
+        ?.assets
+        ?.firstOrNull { it.symbol == Asset.USDC.symbol }
+        ?.tokenAddress
+
+/** Null, and so unavailable, without `FONBNK_CLIENT_ID` and a `FONBNK_API_SECRET` that can be read. */
+private fun fonbnkClient(secrets: Secrets, clients: HttpClients): FonbnkClient? {
+    val clientId = fonbnkSecret(secrets, "client-id") ?: return null
+    val apiSecret = fonbnkSecret(secrets, "api-secret") ?: return null
+    val signer = FonbnkSigner.of(apiSecret)
+    if (signer == null) {
+        LoggerFactory.getLogger(FonbnkPartner::class.java).warn("fonbnk unavailable: its API secret isn't base64")
+        return null
+    }
+    return FonbnkClient.of(clients, clientId, signer)
+}
+
+private fun fonbnkSecret(secrets: Secrets, what: String): String? =
+    secrets.get("fonbnk.$what")?.trim()?.takeIf { it.isNotEmpty() }
+
 /**
  * A Didit secret, named per Didit environment (decision 2026-11-22): `DIDIT_SANDBOX_API_KEY`,
  * `DIDIT_SANDBOX_WEBHOOK_SECRET`, `DIDIT_LIVE_API_KEY`, `DIDIT_LIVE_WEBHOOK_SECRET`. Null when it isn't set.
@@ -725,6 +807,13 @@ private fun Scope.resendEmail(
         http = clients.named("resend") { baseUrl = email.string("base-url", "https://api.resend.com") },
     )
 }
+
+/**
+ * Whether `CIRCASO_ENV` itself says `local`. Unset it means local too, which is right for a log format and wrong for
+ * what makes money up: a server whose variable was forgotten must not call an order paid.
+ */
+private fun isSetToLocal(config: Config): Boolean =
+    config.environment.isLocal && config.string("circaso.env")?.let(Environment::parse) == Environment.LOCAL
 
 /**
  * The old `INTEGRATIONS_EMAIL_TEMPLATES_<NAME>` variables, as import-once seeds (decision 2026-11-22): the ops module

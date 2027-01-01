@@ -14,6 +14,7 @@ import org.testcontainers.utility.MountableFile
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.SQLException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -48,7 +49,12 @@ object TestPostgres {
     }
 
     private val address: String get() = "${container.host}:${container.getMappedPort(5432)}/circaso"
-    private val url: String get() = "jdbc:postgresql://$address"
+
+    /**
+     * With limits, in seconds: Docker's port proxy sometimes takes a connection and never answers it, and without them
+     * the test, and every build queued behind it, waits for ever. Flyway's own connections get them with the address.
+     */
+    private val url: String get() = "jdbc:postgresql://$address?connectTimeout=10&loginTimeout=20"
 
     private val settings by lazy { env().let { PostgresSettings(EnvConfig(it), EnvSecrets(it)) } }
     private val pools by lazy { PostgresPools(settings) }
@@ -67,7 +73,7 @@ object TestPostgres {
 
     /** Runs [spec]'s Flyway scripts as `Migrate` does (schema, role, grants, scripts as the module's role). */
     fun migrate(spec: DatabaseModuleSpec) {
-        PostgresMigrator(settings).migrate(listOf(spec))
+        onceMoreIfUnconnected { PostgresMigrator(settings).migrate(listOf(spec)) }
         migrated += spec.schema
     }
 
@@ -79,7 +85,19 @@ object TestPostgres {
 
     /** A plain connection as the superuser, for setting up and looking at what the code under test did. */
     fun <T> superuser(block: (Connection) -> T): T =
-        DriverManager.getConnection(url, "postgres", "postgres").use { connection -> block(connection) }
+        onceMoreIfUnconnected { DriverManager.getConnection(url, "postgres", "postgres") }
+            .use { connection -> block(connection) }
+
+    /** A lost connection (SQLSTATE class 08) is tried once more. [connect] must be safe to repeat, as a migration is. */
+    private fun <T> onceMoreIfUnconnected(connect: () -> T): T =
+        try {
+            connect()
+        } catch (e: Exception) {
+            val isLost = generateSequence<Throwable>(e) { it.cause }.any { it is SQLException && it.isUnconnected() }
+            if (isLost) connect() else throw e
+        }
+
+    private fun SQLException.isUnconnected(): Boolean = sqlState.orEmpty().startsWith("08")
 
     /** Empties every table of [schema], so each test starts from nothing without migrating again. */
     fun truncate(schema: String) =

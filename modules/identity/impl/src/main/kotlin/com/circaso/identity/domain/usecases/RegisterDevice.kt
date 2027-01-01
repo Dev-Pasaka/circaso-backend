@@ -162,6 +162,8 @@ class RegisterDevice(
         oldSession?.let { cache.revoke(it) }
         store.publish(Changes(events = written))
         if (newPhone) alertOldPhoneOwner(account.userId, command.model)
+        // Only now is the sign-in complete. The alert above went first, to the address the owner had until now.
+        cache.takeEmailChange(command.principal.sessionId)?.let { providers.replaceEmail(userId, it) }
         if (account.status == AccountStatus.PENDING_PHONE) welcome(account.userId)
 
         return Resource.success(
@@ -185,7 +187,7 @@ class RegisterDevice(
             AccountStatus.ACTIVE, AccountStatus.PENDING_PHONE -> null
             AccountStatus.SUSPENDED -> IdentityError.AccountSuspended
             AccountStatus.BLOCKED -> IdentityError.AccountBlocked
-            AccountStatus.DELETED -> IdentityError.AccountDeleted
+            AccountStatus.DELETED -> IdentityError.AccountDeleted()
             AccountStatus.RECOVERY_PENDING -> IdentityError.RecoveryPending
         }
 

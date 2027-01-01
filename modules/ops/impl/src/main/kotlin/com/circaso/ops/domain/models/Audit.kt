@@ -29,6 +29,8 @@ enum class AuditTarget(val wire: String) {
     RAMP_PRICING("ramp_pricing"),
     RAMP_ORDER("ramp_order"),
     RAMP_SECURITY_SETTINGS("ramp_security_settings"),
+    PAYMENTS_SETTINGS("payments_settings"),
+    PAYMENTS_ORDER("payments_order"),
     EMAIL_TEMPLATE("email_template"),
     ;
 
@@ -77,6 +79,9 @@ enum class AuditAction(val wire: String, val target: AuditTarget) {
     RAMP_ORDER_RESOLVE("ramp_order.resolve", AuditTarget.RAMP_ORDER),
     RAMP_MERCHANT_WITHDRAWALS_UNLOCK("ramp_merchant.withdrawals_unlock", AuditTarget.RAMP_MERCHANT),
     RAMP_SECURITY_SETTINGS_UPDATE("ramp_security_settings.update", AuditTarget.RAMP_SECURITY_SETTINGS),
+    PAYMENTS_SETTINGS_UPDATE("payments_settings.update", AuditTarget.PAYMENTS_SETTINGS),
+    PAYMENTS_ORDER_CHECK("payments_order.check", AuditTarget.PAYMENTS_ORDER),
+    PAYMENTS_PREVIEW_ACCESS("user.payments_preview_access", AuditTarget.USER),
     EMAIL_TEMPLATE_SET("email_template.set", AuditTarget.EMAIL_TEMPLATE),
     ;
 

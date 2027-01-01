@@ -34,6 +34,13 @@ class VendorHttpConfig {
     /** Attempts in all, the first included. */
     var maxAttempts: Int = 3
 
+    /**
+     * Whether a `GET` answered with a redirect is sent on to where it points, with its headers. False hands the 3xx to
+     * the caller, for a vendor whose requests are signed or whose URLs hold something private: Ktor sends every header
+     * but `Authorization` to another host, and logs the whole URL when a redirect names no `Location`.
+     */
+    var followRedirects: Boolean = true
+
     /** Failures in a row that open the circuit, and for how long it stays open. */
     var circuitFailureThreshold: Int = 5
     var circuitOpenFor: Duration = Duration.ofSeconds(30)

@@ -4,7 +4,10 @@ import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
 import com.circaso.shared.ErrorKind
 import com.circaso.shared.Resource
+import com.circaso.shared.UserId
 import io.ktor.http.HttpStatusCode
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** The one shape the app receives, success or failure (Architecture → Results, errors and responses). */
@@ -22,8 +25,15 @@ data class DefaultResponse<T>(
     val data: T? = null,
 )
 
+/** [userId] is left out of the JSON unless an error has one, so every other error looks as it always did. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class ErrorDetailsDto(val retryAfterSeconds: Long? = null, val fields: List<FieldErrorDto> = emptyList())
+data class ErrorDetailsDto(
+    val retryAfterSeconds: Long? = null,
+    val fields: List<FieldErrorDto> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val userId: UserId? = null,
+)
 
 /** One wrong field of the request (decision 2026-10-27: a list of these, not a map of field to problem). */
 @Serializable
@@ -33,6 +43,7 @@ fun ErrorDetails.toDto(): ErrorDetailsDto =
     ErrorDetailsDto(
         retryAfterSeconds = retryAfterSeconds,
         fields = fields.map { FieldErrorDto(it.field, it.problem) },
+        userId = userId,
     )
 
 /** The status comes from the error's kind, never chosen per route. */

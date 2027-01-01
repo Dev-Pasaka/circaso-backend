@@ -3,6 +3,7 @@ package com.circaso.identity.domain.errors
 import com.circaso.shared.DomainError
 import com.circaso.shared.ErrorDetails
 import com.circaso.shared.ErrorKind
+import com.circaso.shared.UserId
 
 /** Identity's own codes (Identity → Error codes). The shared `request.*` and `auth.*` codes are in `SharedError`. */
 sealed class IdentityError(
@@ -35,11 +36,18 @@ sealed class IdentityError(
         ErrorKind.FORBIDDEN,
     )
 
-    data object AccountDeleted : IdentityError(
-        "identity.account_deleted",
-        "This account was deleted.",
-        ErrorKind.NOT_FOUND,
-    )
+    /**
+     * [owner] at I2 only, where the caller has just proved with Google or Apple that the account is theirs: an app that
+     * sent a deletion and never got its answer can then tell that it was this one. It is no reason to wipe by itself: an
+     * account taken over with its number (I16) is deleted too. Everywhere else it stays null.
+     */
+    class AccountDeleted(owner: UserId? = null) :
+        IdentityError(
+            "identity.account_deleted",
+            "This account was deleted.",
+            ErrorKind.NOT_FOUND,
+            owner?.let { ErrorDetails(userId = it) },
+        )
 
     data object RecoveryPending : IdentityError(
         "identity.recovery_pending",

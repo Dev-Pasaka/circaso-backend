@@ -72,6 +72,8 @@ dependencies {
     implementation(project(":modules:assistant:impl"))
     implementation(project(":modules:ramp:api"))
     implementation(project(":modules:ramp:impl"))
+    implementation(project(":modules:payments:api"))
+    implementation(project(":modules:payments:impl"))
 
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.content.negotiation)
@@ -82,6 +84,7 @@ dependencies {
     implementation(libs.logstash.logback.encoder)
 
     testImplementation(libs.ktor.server.test.host)
+    testImplementation(libs.ktor.client.mock)
     testImplementation(libs.testcontainers)
     testImplementation(testFixtures(project(":infrastructure:impl")))
     testImplementation(testFixtures(project(":modules:assistant:impl"))) // Asha's eval: cases, fake tools, grader

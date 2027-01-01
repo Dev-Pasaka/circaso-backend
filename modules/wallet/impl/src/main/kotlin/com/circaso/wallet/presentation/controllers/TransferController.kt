@@ -73,6 +73,8 @@ fun Route.transferController(transfers: TransferService) {
                         "wallet.payout_in_progress",
                         "wallet.group_not_found",
                         "wallet.fee_changed",
+                        "wallet.ramp_order_funded",
+                        "wallet.ramp_order_mismatch",
                         CUSTODY,
                         MALFORMED,
                     ),
@@ -97,7 +99,10 @@ fun Route.transferController(transfers: TransferService) {
                             "`USDT`, `ETH`, `POL`, `SOL`, …) with `amountMinor` in its own decimals; the fee is the " +
                             "dollar fee converted into that coin at the price feed's price, rounded up, and the " +
                             "limits count the payment in dollars at that price. A coin you don't hold there is " +
-                            "`wallet.asset_not_held`; one with no price right now `wallet.asset_unpriced`.",
+                            "`wallet.asset_not_held`; one with no price right now `wallet.asset_unpriced`. " +
+                            "`wallet.ramp_order_mismatch` (added 2026-12-31): `rampOrderId` names a payment " +
+                            "partner's order and this isn't exactly its payment, or it no longer waits; nothing " +
+                            "was prepared: read the order, and never leave the id out instead.",
                 )
 
                 post("quote") {
@@ -125,6 +130,7 @@ fun Route.transferController(transfers: TransferService) {
                         "wallet.recipient_not_on_chain",
                         "wallet.address_invalid",
                         "wallet.group_not_found",
+                        "wallet.ramp_order_mismatch",
                         CUSTODY,
                         MALFORMED,
                     ),

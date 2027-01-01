@@ -56,7 +56,8 @@ fun Route.authController(auth: AuthService) {
             ),
             notes =
                 "No token needed. `next` is `VERIFY_PHONE`, `REVERIFY_PHONE`, `REGISTER_DEVICE` or `DONE`; the " +
-                    "session is an `onboarding` session unless `next` is `DONE`.",
+                    "session is an `onboarding` session unless `next` is `DONE`. With `identity.account_deleted`, " +
+                    "`details.userId` is the deleted account's id.",
         )
 
         post("refresh") {

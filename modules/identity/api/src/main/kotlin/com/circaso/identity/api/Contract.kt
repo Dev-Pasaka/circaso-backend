@@ -87,6 +87,24 @@ interface AccountDirectory {
     suspend fun createdAt(userId: UserId): Instant? = null
 }
 
+/**
+ * The email of a person's Google or Apple sign-in, for one purpose: handing it to a payment partner the user agreed to
+ * (decision 2026-12-31). Never log it, store it or put it on an event; ask again each time it is needed.
+ */
+interface SignInEmails {
+    /**
+     * Null unless the account is an `ACTIVE` [AccountKind.PERSON] with a linked sign-in whose email Google or Apple
+     * verified. With several, the earliest linked of those. A person who last signed in before this was recorded has
+     * none until they sign in again. It may be an Apple private relay address, handed out as it is.
+     */
+    suspend fun of(userId: UserId): SignInEmail?
+}
+
+/** Not a data class or a value class, so [value] shows up in no generated `toString`: it has to be asked for. */
+class SignInEmail(val value: String) {
+    override fun toString(): String = "SignInEmail(***)"
+}
+
 /** Device-bound actions; wallet transactions are signed with the Circle PIN instead. */
 interface DeviceSignatures {
     suspend fun verify(

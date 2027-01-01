@@ -426,7 +426,8 @@ class RampWiringTest {
      */
     @Test
     fun `a user sells USDC from quote to COMPLETED, the ramp confirming the deposit and the payout itself`() {
-        val fake = env(mapOf("INTEGRATIONS_CUSTODY_PROVIDER" to "fake"))
+        val fonbnk = RecordedFonbnk() // its keys are there and nobody has switched it on, as after a deploy
+        val fake = env(mapOf("INTEGRATIONS_CUSTODY_PROVIDER" to "fake") + fonbnk.keys)
         var session = ""
         var merchantId = ""
 
@@ -434,6 +435,7 @@ class RampWiringTest {
         testApplication {
             var koin: Koin? = null
             application {
+                fonbnk.install(this)
                 circasoServe(AppConfig(), EnvConfig(fake), EnvSecrets(fake))
                 koin = getKoin()
             }
@@ -462,6 +464,7 @@ class RampWiringTest {
         testApplication {
             var koin: Koin? = null
             application {
+                fonbnk.install(this)
                 circasoOpsServe(EnvConfig(fake), EnvSecrets(fake))
                 koin = getKoin()
             }
@@ -476,6 +479,7 @@ class RampWiringTest {
         testApplication {
             var koin: Koin? = null
             application {
+                fonbnk.install(this)
                 circasoServe(AppConfig(), EnvConfig(fake), EnvSecrets(fake))
                 koin = getKoin()
             }
@@ -502,6 +506,7 @@ class RampWiringTest {
 
             val status = client.get("/v1/ramp") { asBuyer(buyer) }.bodyAsText()
             assertTrue("\"offRamp\":{\"open\":true,\"merchantOnline\":true,\"canSell\":true" in status, status)
+            assertTrue("\"route\":\"MERCHANT\"" in status && "\"partner\":null" in status, status)
             val quoteBody = """{"direction":"OFF_RAMP","blockchain":"BASE-SEPOLIA","crypto":{"amount":"5"}}"""
             val quote = client.post("/v1/ramp/quotes") { asBuyer(buyer, quoteBody) }
             assertEquals(HttpStatusCode.OK, quote.status, quote.bodyAsText())
@@ -597,6 +602,7 @@ class RampWiringTest {
             assertEquals("ROUTED" to listOf("held"), routed.outcome to routed.steps.map { it.result })
             val earnings = client.get("$BASE/earnings") { header("X-Merchant-Session", session) }.bodyAsText()
             assertTrue("\"orders\":1" in earnings, earnings)
+            assertEquals(emptyList(), fonbnk.calls.toList(), "a merchant's sale has nothing to do with a partner")
 
             // The database outlives this test: selling goes back off.
             val admin = koin!!.get<RampAdmin>()

@@ -71,6 +71,7 @@ circaso-backend/
 │     ├─ circle/                 user-controlled (StablecoinCustody) and developer-controlled (TreasuryCustody: fee wallets, ramp merchant float)
 │     ├─ payhero/                M-Pesa collections and payouts (MobileCollections; ramp, draft)
 │     ├─ didit/                  KYC (KycProvider, the signed webhook; built 2026-11-22)
+│     ├─ fonbnk/                 payment partner: USDC out to M-Pesa (PaymentPartner, the signed webhook)
 │     ├─ exchangerate/           open.er-api.com (ExchangeRates)
 │     ├─ coingecko/              api.coingecko.com (CryptoPrices, CryptoMarkets)
 │     ├─ tavily/                 Tavily search API (WebSearch, Asha)
@@ -89,7 +90,7 @@ circaso-backend/
 │  ├─ users/
 │  │  ├─ api/
 │  │  └─ impl/
-│  └─ (messaging, wallet, chama, calls, status, ramp, assistant — same shape)
+│  └─ (messaging, wallet, chama, calls, status, ramp, payments, assistant — same shape)
 │
 ├─ app/                          main(): `serve` loads config, picks vendor implementations,
 │                                wires modules, starts the server; `Migrate` runs migrations
@@ -276,6 +277,7 @@ interface DomainError {
 data class ErrorDetails(
     val retryAfterSeconds: Long? = null,             // RATE_LIMITED: also sent as the Retry-After header
     val fields: List<FieldError> = emptyList(),      // INVALID: which field and what is wrong with it (FieldError(field, problem); sent as FieldErrorDto)
+    val userId: UserId? = null,                      // the caller's own proven account; only `identity.account_deleted` at I2; absent from the JSON otherwise
 )
 
 class DomainException(val error: DomainError, cause: Throwable? = null) : RuntimeException(error.message, cause)
@@ -1009,6 +1011,7 @@ data class SmsReceipt(val messageId: String, val provider: String)
 | `CryptoPrices` / `CryptoMarkets` | A coin's US dollar price (display and typing only, never a payment or fee), and any coin's market data and trending coins for Asha (no answer is null, never an error) | wallet, assistant | CoinGecko Demo API (`x-cg-demo-api-key`, secret `COINGECKO_API_KEY`; tables kept in Redis under `px:`), chosen by `INTEGRATIONS_PRICES_PROVIDER` (`coingecko`, `off`, `log`, `fake`; default `coingecko` with a key, else `off`) | CoinMarketCap, Chainlink |
 | `WebSearch` | Search the public web for Asha's answers about public facts (fees, how USDC or M-Pesa work); only the query is sent | assistant | Tavily (`POST https://api.tavily.com/search`, Bearer key, secret `TAVILY_API_KEY`), chosen by `INTEGRATIONS_SEARCH_PROVIDER` (`tavily`, `log`, `fake`; default `fake`) | Brave Search API |
 | `CallMedia` | Create call sessions and join tokens | calls (later) | Cloudflare Realtime (REST) | LiveKit |
+| `PaymentPartners` / `PaymentPartner` (2026-12-31) | A company that takes a user's USDC and pays shillings out for it: routes, limits, quote, order (reads), and create, confirm, cancel (never sent twice: only through payments' `PartnerCalls`). Its webhook rings `PaymentPartnerNotifications` with ids only | payments | Fonbnk |
 | `MerchantFloat` (draft, decision 2026-11-22) | A partner merchant's float balance, read-only (API key only). Creating the wallet and sending from it go through `TreasuryCustody`, in the ops process | ramp | Circle (REST) | — |
 | `MobileCollections` (draft; the planned `MobileMoney` slot) | Mobile-money payment prompt (M-Pesa STK push), payment status, payout to a phone (`sendPayout`, `lookUpPayout`, `balances`; PayHero/FinoQ since 2026-11-23, unconfirmed until a first real payout). Credentials are passed per call: each merchant brings their own account | ramp | PayHero (REST) | Daraja direct, another aggregator |
 | `ProviderFees` (2026-11-23) | What a collections provider itself charges per collection and per payout, from the tariff it publishes (the fee and where it came from: `LIVE_TABLE`, `CACHED` or `UNKNOWN`; never invented, so the ramp falls back to the admin's table) | ramp | PayHero/FinoQ's public tables (`GET /api/transaction_fees`, `GET api.payhero.africa/api/pricing`; no key; kept in memory, refreshed every 6 hours) | — |

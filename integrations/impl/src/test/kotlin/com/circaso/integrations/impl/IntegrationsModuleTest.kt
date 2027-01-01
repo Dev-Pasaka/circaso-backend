@@ -12,6 +12,7 @@ import com.circaso.integrations.api.CarrierPhoneVerification
 import com.circaso.integrations.api.CollectionProviders
 import com.circaso.integrations.api.CryptoMarkets
 import com.circaso.integrations.api.CryptoPrices
+import com.circaso.integrations.api.CustodyTransactionState
 import com.circaso.integrations.api.DEV_TREASURY
 import com.circaso.integrations.api.Email
 import com.circaso.integrations.api.EmailGateway
@@ -30,6 +31,7 @@ import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.ModelMessage
 import com.circaso.integrations.api.ModelPurpose
 import com.circaso.integrations.api.ModelRequest
+import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PhoneVerificationGateway
 import com.circaso.integrations.api.PushGateway
 import com.circaso.integrations.api.PushMessage
@@ -44,6 +46,7 @@ import com.circaso.integrations.api.SpeechToText
 import com.circaso.integrations.api.StablecoinCustody
 import com.circaso.integrations.api.TextToSpeech
 import com.circaso.integrations.api.TranscriptionEvent
+import com.circaso.integrations.api.TransferRequest
 import com.circaso.integrations.api.TreasuryCustody
 import com.circaso.integrations.api.VisionModel
 import com.circaso.integrations.api.VoipPushGateway
@@ -69,6 +72,7 @@ import com.circaso.integrations.impl.dev.NoAiBilling
 import com.circaso.integrations.impl.dev.NoCryptoMarkets
 import com.circaso.integrations.impl.dev.NoCryptoPrices
 import com.circaso.integrations.impl.didit.DiditKyc
+import com.circaso.integrations.impl.fonbnk.FonbnkWebhook
 import com.circaso.integrations.impl.llm.RetryingLanguageModel
 import com.circaso.integrations.impl.llm.RoutedLanguageModel
 import com.circaso.integrations.impl.llm.UnavailableLanguageModel
@@ -86,13 +90,18 @@ import com.circaso.shared.Network
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import io.ktor.client.engine.mock.respondOk
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.core.qualifier.named
+import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import java.math.BigDecimal
 import java.security.KeyPairGenerator
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -705,9 +714,9 @@ class IntegrationsModuleTest {
             assertTrue((custody.createWallet("u-1", UUID.randomUUID()) as Resource.Success).data.needsSignature)
             assertEquals(1, (custody.wallets("u-1") as Resource.Success).data.size)
             assertEquals(
-                listOf("didit", "payhero"),
+                listOf("didit", "fonbnk", "payhero"),
                 koin.getAll<WebhookVendor>().map { it.name }.sorted(),
-                "only PayHero's and Didit's, always served",
+                "only PayHero's, Didit's and Fonbnk's, always served",
             )
         }
 
@@ -732,7 +741,7 @@ class IntegrationsModuleTest {
             val offered = server.get<CollectionProviders>()
             assertEquals(listOf("payhero"), offered.names, "$environment")
             assertNull(offered.named("log"), "log reports every prompt paid: never on a server")
-            assertEquals(listOf("didit", "payhero"), server.getAll<WebhookVendor>().map { it.name }.sorted())
+            assertEquals(listOf("didit", "fonbnk", "payhero"), server.getAll<WebhookVendor>().map { it.name }.sorted())
             stopKoin()
         }
     }
@@ -779,6 +788,201 @@ class IntegrationsModuleTest {
                 .named("didit")!!
         assertTrue(both.isAvailable(KycEnvironment.SANDBOX) && both.isAvailable(KycEnvironment.LIVE))
     }
+
+    @Test
+    fun `Fonbnk is always offered, and without both keys it is unavailable and the server starts`() {
+        val incomplete =
+            listOf(
+                emptyMap(),
+                mapOf("fonbnk.client-id" to "id"),
+                mapOf("fonbnk.api-secret" to "c2VjcmV0"),
+                mapOf("fonbnk.client-id" to " ", "fonbnk.api-secret" to "c2VjcmV0"),
+                mapOf("fonbnk.client-id" to "id", "fonbnk.api-secret" to "not base64!"),
+            )
+        for (secrets in incomplete) {
+            val partners = koin(secrets).get<PaymentPartners>()
+            assertEquals(listOf("fonbnk"), partners.names)
+            assertFalse(partners.named("fonbnk")!!.isAvailable(Network.MAINNET), "${secrets.keys}")
+            assertNull(partners.named("nope"))
+            stopKoin()
+        }
+    }
+
+    @Test
+    fun `log custody pays by itself only where asked, on a developer's testnet`() =
+        runTest {
+            val asked = "integrations.custody.log-pays" to "true"
+            // The environment as the server takes it, and what its variables say.
+            val servers =
+                listOf(
+                    Environment.LOCAL to mapOf("circaso.env" to "local", asked),
+                    Environment.LOCAL to mapOf("circaso.env" to "local"),
+                    Environment.LOCAL to mapOf(asked),
+                    Environment.STAGING to mapOf("circaso.env" to "staging", asked),
+                    Environment.PRODUCTION to mapOf("circaso.env" to "production", asked),
+                )
+            val environments =
+                servers.associateWith { (environment, settings) ->
+                    val koin =
+                        startKoin {
+                            modules(
+                                integrationsModule(MapConfig(settings, environment = environment), noSecrets),
+                                module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                            )
+                        }.koin
+                    val custody = koin.get<StablecoinCustody>() as NetworkCustody
+                    val held =
+                        Network.entries.associateWith { network ->
+                            val on = custody.on(network)!!
+                            on.createUser("u-1")
+                            on.createWallet("u-1", UUID.randomUUID())
+                            val wallet = (on.wallets("u-1") as Resource.Success).data.single()
+                            val balances = on.balances("u-1", wallet.walletId, wallet.blockchain) as Resource.Success
+                            balances.data
+                                .first { it.asset.symbol == "USDC" }
+                                .amountMinor
+                                .toLong()
+                        }
+                    stopKoin()
+                    held
+                }
+            val local = environments.getValue(servers.first())
+            assertEquals(1_000_000_000L to 0L, local[Network.TESTNET] to local[Network.MAINNET])
+            for (server in servers.drop(1)) {
+                assertTrue(environments.getValue(server).values.all { it == 0L }, "$server")
+            }
+        }
+
+    @Test
+    fun `log custody confirms a payment after the time asked for, 3 seconds by default, and only where it pays`() =
+        runBlocking<Unit> {
+            val pays = mapOf("circaso.env" to "local", "integrations.custody.log-pays" to "true")
+            val after = "integrations.custody.log-pays-after-seconds"
+            val atOnce = preparedOn(Environment.LOCAL, pays + (after to "0"))
+            val usual = preparedOn(Environment.LOCAL, pays)
+            val late = preparedOn(Environment.LOCAL, pays + (after to "3600"))
+            // The time alone turns nothing on.
+            val others =
+                listOf(
+                    preparedOn(Environment.LOCAL, mapOf("circaso.env" to "local", after to "0")),
+                    preparedOn(Environment.LOCAL, pays - "circaso.env" + (after to "0")),
+                    preparedOn(Environment.STAGING, pays + ("circaso.env" to "staging") + (after to "0")),
+                    preparedOn(Environment.LOCAL, pays + (after to "0"), Network.MAINNET),
+                )
+
+            delay(1_500)
+            assertEquals(listOf(true, false, false), listOf(atOnce, usual, late).map { it.hasConfirmed() })
+            withTimeout(10_000) { while (!usual.hasConfirmed()) delay(100) }
+            assertFalse(late.hasConfirmed())
+            assertTrue(others.none { it.hasConfirmed() })
+        }
+
+    /** The custody such a server has on [network], with one payment prepared for `u-1`. */
+    private suspend fun preparedOn(
+        environment: Environment,
+        settings: Map<String, String>,
+        network: Network = Network.TESTNET,
+    ): StablecoinCustody {
+        val koin =
+            koinApplication {
+                modules(
+                    integrationsModule(MapConfig(settings, environment = environment), noSecrets),
+                    module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                )
+            }.koin
+        val custody = (koin.get<StablecoinCustody>() as NetworkCustody).on(network)!!
+        custody.createUser("u-1")
+        custody.createWallet("u-1", UUID.randomUUID())
+        val wallet = (custody.wallets("u-1") as Resource.Success).data.single()
+        val request =
+            TransferRequest(
+                wallet.blockchain,
+                wallet.walletId,
+                "0x" + "1".repeat(40),
+                Money(1, Asset.USDC),
+                UUID.randomUUID(),
+                "ref-1",
+            )
+        assertIs<Resource.Success<*>>(custody.prepareTransfer("u-1", request))
+        return custody
+    }
+
+    private suspend fun StablecoinCustody.hasConfirmed(): Boolean =
+        (transactions("u-1", Instant.EPOCH, 10) as Resource.Success)
+            .data
+            .any { it.state == CustodyTransactionState.CONFIRMED }
+
+    @Test
+    fun `the partner that pays nobody is offered on a developer's machine only`() {
+        val told = koin("circaso.env" to "local").get<PaymentPartners>()
+        assertTrue(told.named("local")!!.isAvailable(Network.TESTNET))
+        stopKoin()
+        // A server whose environment was forgotten counts as local elsewhere, and must not be able to pay nobody.
+        assertEquals(listOf("fonbnk"), koin().get<PaymentPartners>().names)
+        stopKoin()
+        for (environment in listOf(Environment.STAGING, Environment.PRODUCTION)) {
+            val server =
+                startKoin {
+                    modules(
+                        integrationsModule(
+                            // Settings can't bring it back: only the environment decides.
+                            MapConfig(mapOf("integrations.payments.provider" to "local"), environment = environment),
+                            object : Secrets {
+                                override fun get(name: String): String? = null
+                            },
+                        ),
+                        module { single<HttpClients> { FakeHttpClients { _ -> respondOk() } } },
+                    )
+                }.koin
+            val partners = server.get<PaymentPartners>()
+            assertEquals(listOf("fonbnk"), partners.names, "$environment")
+            assertNull(partners.named("local"), "$environment")
+            stopKoin()
+        }
+    }
+
+    @Test
+    fun `Fonbnk's reads and its orders have a client each, and neither ever repeats a call`() {
+        val clients = FakeHttpClients { _ -> respondOk() }
+        val secrets = mapOf("fonbnk.client-id" to "id", "fonbnk.api-secret" to "c2VjcmV0")
+        val koin =
+            startKoin {
+                modules(
+                    integrationsModule(
+                        MapConfig(emptyMap()),
+                        object : Secrets {
+                            override fun get(name: String): String? = secrets[name]
+                        },
+                    ),
+                    module { single<HttpClients> { clients } },
+                )
+            }.koin
+
+        val fonbnk = koin.get<PaymentPartners>().named("fonbnk")!!
+        assertTrue(fonbnk.isAvailable(Network.MAINNET))
+        assertFalse(fonbnk.isAvailable(Network.TESTNET))
+        assertEquals(listOf("fonbnk", "fonbnk-orders"), clients.names)
+        for (config in clients.configs.values) {
+            assertEquals(1, config.maxAttempts)
+            assertFalse(config.followRedirects)
+            assertEquals(30, config.requestTimeout.seconds)
+            assertEquals("https://api.fonbnk.com", config.baseUrl)
+        }
+        assertTrue(clients.requests.isEmpty(), "starting up calls nobody")
+    }
+
+    @Test
+    fun `Fonbnk's webhook is served with nothing listening, and refuses an order's change so that it comes again`() =
+        runTest {
+            val webhook =
+                koin(mapOf("fonbnk.webhook-secret" to "s")).getAll<WebhookVendor>().single {
+                    it.name ==
+                        "fonbnk"
+                }
+            assertIs<FonbnkWebhook>(webhook)
+            val body = """{"event":"order-status-change","data":{"order":{"_id":"o-1"}}}"""
+            assertIs<Resource.Error>(webhook.translate(body.toByteArray()))
+        }
 
     @Test
     fun `exchange rates default to log, which knows a few currencies and no others`() =
@@ -829,7 +1033,7 @@ class IntegrationsModuleTest {
         assertEquals(setOf(Network.TESTNET), custody.networks, "no CIRCLE_MAINNET_API_KEY: mainnet is unavailable")
         assertEquals(listOf("BASE-SEPOLIA", "SOL-DEVNET"), custody.supported.chains.map { it.blockchain })
         val webhooks = koin.getAll<WebhookVendor>().map { it.name }.sorted()
-        assertEquals(listOf("circle", "circle-mainnet", "didit", "payhero"), webhooks)
+        assertEquals(listOf("circle", "circle-mainnet", "didit", "fonbnk", "payhero"), webhooks)
         assertEquals(listOf("circle"), clients.names)
         assertEquals("https://api.circle.com", clients.configs.getValue("circle").baseUrl)
     }

@@ -2,6 +2,7 @@ package com.circaso.ramp.domain.ports
 
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.payments.api.CashOutOrder
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
 import com.circaso.ramp.domain.models.Direction
@@ -38,6 +39,9 @@ interface RampOutbox {
 /** Tells the user their order moved: to their socket, or as a push where the gateway words one. */
 interface FrameSender {
     suspend fun orderUpdated(order: Order)
+
+    /** The same frame for a sale through a payment partner (E3). */
+    suspend fun saleUpdated(sale: CashOutOrder)
 
     /** Tells the user their identity verification changed on [network], with the whole state the app shows. */
     suspend fun kycUpdated(

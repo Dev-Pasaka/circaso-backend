@@ -65,6 +65,7 @@ class AccountAdminRepositoryImpl(private val database: Database) : AccountAdminR
             ProviderLinksTable
                 .selectAll()
                 .where { ProviderLinksTable.userId inList ids.map { it.value } }
+                .orderBy(ProviderLinksTable.linkedAt to SortOrder.ASC, ProviderLinksTable.provider to SortOrder.ASC)
                 .map { it.toProviderLink() }
                 .toList()
                 .groupBy { it.userId }

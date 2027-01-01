@@ -7,6 +7,8 @@ import com.circaso.identity.api.DeviceSignatures
 import com.circaso.identity.api.Principal
 import com.circaso.identity.api.PushRegistration
 import com.circaso.identity.api.PushRegistrations
+import com.circaso.identity.api.SignInEmail
+import com.circaso.identity.api.SignInEmails
 import com.circaso.identity.api.TokenVerifier
 import com.circaso.identity.presentation.services.DirectoryService
 import com.circaso.shared.DeviceId
@@ -52,4 +54,8 @@ class PushRegistrationsImpl(private val directory: DirectoryService) : PushRegis
     override suspend fun forgetVoipToken(userId: UserId, voipToken: String) {
         directory.forgetVoipToken(userId, voipToken)
     }
+}
+
+class SignInEmailsImpl(private val directory: DirectoryService) : SignInEmails {
+    override suspend fun of(userId: UserId): SignInEmail? = directory.signInEmail(userId).getOrNull()
 }

@@ -15,6 +15,7 @@ import com.circaso.integrations.impl.CustodyChainsConfig
 import com.circaso.shared.Asset
 import com.circaso.shared.Money
 import com.circaso.shared.Resource
+import com.circaso.shared.map
 import org.slf4j.LoggerFactory
 import java.math.BigInteger
 import java.time.Clock
@@ -234,9 +235,13 @@ class FakeCustody(
 
 /**
  * Local runs and the sandbox: [FakeCustody] with wallets that appear as soon as they are asked for (there is no phone
- * SDK to run the challenge), printing each call. Addresses and amounts are never printed.
+ * SDK to run the challenge), printing each call. Addresses and amounts are never printed. With [local], wallets also
+ * hold USDC and payments confirm by themselves; without it they are empty and nothing sent ever confirms.
  */
-class LogCustody(private val fake: FakeCustody = FakeCustody(autoCompleteSetup = true)) : StablecoinCustody {
+class LogCustody(
+    private val fake: FakeCustody = FakeCustody(autoCompleteSetup = true),
+    private val local: LocalTransfers? = null,
+) : StablecoinCustody {
     private val log = LoggerFactory.getLogger(LogCustody::class.java)
 
     override val supported: SupportedChains get() = fake.supported
@@ -283,11 +288,15 @@ class LogCustody(private val fake: FakeCustody = FakeCustody(autoCompleteSetup =
         walletId: String,
         blockchain: String,
     ): Resource<List<AssetBalance>> =
-        fake.balances(circleUserId, walletId, blockchain).also { log.info("custody balances of {}", walletId) }
+        fake
+            .balances(circleUserId, walletId, blockchain)
+            .map { local?.funded(it) ?: it }
+            .also { log.info("custody balances of {}", walletId) }
 
     override suspend fun prepareTransfer(circleUserId: String, request: TransferRequest): Resource<Challenge> =
         fake.prepareTransfer(circleUserId, request).also {
             log.info("custody transfer from {} (ref {})", request.walletId, request.refId)
+            if (it is Resource.Success) local?.prepared(fake, circleUserId, request)
         }
 
     override suspend fun transaction(circleUserId: String, circleTxId: String): Resource<CustodyTransaction> =

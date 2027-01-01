@@ -28,10 +28,12 @@ class LogLevelsTest {
             "LOG_LEVEL_SUPPORT",
             "LOG_LEVEL_ASSISTANT",
             "LOG_LEVEL_RAMP",
+            "LOG_LEVEL_PAYMENTS",
             "LOG_LEVEL_OPS",
             "LOG_LEVEL_INTEGRATIONS",
             "LOG_LEVEL_CIRCLE",
             "LOG_LEVEL_EXCHANGERATE",
+            "LOG_LEVEL_FONBNK",
             "LOG_LEVEL_EVENTS",
             "LOG_LEVEL_SCHEDULER",
             "LOG_LEVEL_DATABASE",
@@ -163,6 +165,16 @@ class LogLevelsTest {
     }
 
     @Test
+    fun `LOG_LEVEL_FONBNK moves the payment partner alone and otherwise follows LOG_LEVEL_INTEGRATIONS`() {
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL_INTEGRATIONS" to "ERROR")
+        assertEquals(Level.ERROR, levelOf("com.circaso.integrations.impl.fonbnk.FonbnkPartner"))
+
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL_INTEGRATIONS" to "ERROR", "LOG_LEVEL_FONBNK" to "DEBUG")
+        assertEquals(Level.DEBUG, levelOf("com.circaso.integrations.impl.fonbnk.FonbnkPartner"))
+        assertEquals(Level.ERROR, levelOf("com.circaso.integrations.impl.circle.CircleCustody"))
+    }
+
+    @Test
     fun `LOG_LEVEL_CALLS moves the calls module alone`() {
         configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL" to "WARN", "LOG_LEVEL_CALLS" to "DEBUG")
         assertEquals(Level.DEBUG, levelOf("com.circaso.calls.domain.usecases.JoinCall"))
@@ -210,6 +222,13 @@ class LogLevelsTest {
         configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL" to "WARN", "LOG_LEVEL_RAMP" to "DEBUG")
         assertEquals(Level.DEBUG, levelOf("com.circaso.ramp.domain.usecases.StartOnRamp"))
         assertEquals(Level.WARN, levelOf("com.circaso.wallet.domain.usecases.GetWallet"))
+    }
+
+    @Test
+    fun `LOG_LEVEL_PAYMENTS moves the payments module alone`() {
+        configure("LOG_FORMAT" to "PRETTY", "LOG_LEVEL" to "WARN", "LOG_LEVEL_PAYMENTS" to "DEBUG")
+        assertEquals(Level.DEBUG, levelOf("com.circaso.payments.domain.usecases.ReconcileCalls"))
+        assertEquals(Level.WARN, levelOf("com.circaso.ramp.domain.usecases.StartOnRamp"))
     }
 
     @Test

@@ -30,6 +30,8 @@ class WalletsImpl(private val directory: WalletDirectoryService) : Wallets {
 
     override suspend fun transfer(transferId: TransferId): TransferSummary? = directory.transfer(transferId)
 
+    override suspend fun transferForOrder(orderId: UUID): TransferSummary? = directory.transferForOrder(orderId)
+
     override suspend fun groupWallet(chatId: ChatId): GroupWalletSummary? = directory.groupWallet(chatId)
 
     /** The chain says which of the person's two wallets is meant (2026-11-18), whatever the caller's network. */
