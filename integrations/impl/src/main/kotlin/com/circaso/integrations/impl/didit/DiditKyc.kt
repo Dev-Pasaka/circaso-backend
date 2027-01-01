@@ -115,6 +115,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 declineReason = if (status == KycStatus.DECLINED) declineReasonOf(reply) else null,
                 isSubmitted = isSubmitted(account, environment, sessionId, reply.status),
                 proofs = if (status == KycStatus.APPROVED) DiditPersonRules.proofsOf(reply) else null,
+                sharing = if (status == KycStatus.APPROVED) DiditPersonRules.sharingOf(reply) else null,
             ),
         )
     }

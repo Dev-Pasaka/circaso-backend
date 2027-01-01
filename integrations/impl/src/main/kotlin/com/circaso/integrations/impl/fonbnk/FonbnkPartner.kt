@@ -9,6 +9,8 @@ import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PartnerVerification
+import com.circaso.integrations.api.PartnerVerificationAsk
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
@@ -129,6 +131,14 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
             }
         val refusal = ((found as? Resource.Error)?.error as? IntegrationError.PartnerRefused)?.reason
         return if (refusal == PartnerRefusal.NO_SUCH_ORDER) Resource.success(null) else found
+    }
+
+    override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
+        val fonbnk = on(network) ?: return notConfigured()
+        val answer = fonbnk.read("user_kyc", FonbnkVerification.PATH, FonbnkVerification.queryOf(ask))
+        return answer.toResource("user_kyc") { text ->
+            readOrNull(KycReply.serializer(), text)?.let(FonbnkVerification::read)?.let { Resource.success(it) }
+        }
     }
 
     // ---- Never sent twice ------------------------------------------------------------------------------------------

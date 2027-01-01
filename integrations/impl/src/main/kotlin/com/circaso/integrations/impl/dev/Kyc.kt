@@ -10,6 +10,7 @@ import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.integrations.api.UnclearPerson
 import com.circaso.shared.Resource
@@ -76,9 +77,10 @@ class FakeKyc(private val clock: Clock = Clock.systemUTC()) : KycProvider {
         subject: String? = kept(sessionId)?.request?.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
         proofs: KycProofs? = null,
+        sharing: KycSharing? = KycSharing.CLEAR.takeIf { status == KycStatus.APPROVED },
     ) {
         checkNotNull(kept(sessionId)) { "no such session" }.decision =
-            KycDecision(status, subject, document, declineReason, isSubmitted, proofs)
+            KycDecision(status, subject, document, declineReason, isSubmitted, proofs, sharing)
     }
 
     override fun isAvailable(environment: KycEnvironment): Boolean = environment in available
@@ -168,6 +170,7 @@ class LogKyc : KycProvider {
                 status = KycStatus.APPROVED,
                 subject = null,
                 document = madeUpDocument(sessionId),
+                sharing = KycSharing.CLEAR,
             ),
         )
 

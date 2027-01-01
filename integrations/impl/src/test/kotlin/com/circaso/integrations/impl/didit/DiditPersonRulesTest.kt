@@ -3,6 +3,7 @@ package com.circaso.integrations.impl.didit
 import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.KycDocumentKind
 import com.circaso.integrations.api.KycPerson
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.UnclearPerson
 import java.time.LocalDate
 import kotlin.test.Test
@@ -256,6 +257,23 @@ class DiditPersonRulesTest {
         val risks = listOf("SOMETHING_NEW", "IMAGE_TOO_BLURRY", "Invented Name 12345678", "")
         val unknown = DiditWarnings.unknownIn(risks.map { Warning(it) })
         assertEquals(setOf("SOMETHING_NEW") to 2, unknown.codes to unknown.withheld)
+    }
+
+    @Test
+    fun `the everyday read says the same about sharing, without a name or a date`() {
+        fun sharing(risk: String?, vararg matches: PersonMatch): KycSharing {
+            val selfie = PersonLiveness(listOfNotNull(risk?.let { Warning(it) }), matches.toList())
+            return DiditPersonRules.sharingOf(
+                DecisionReply(status = "Approved", vendorData = "user:1", livenessChecks = listOf(selfie)),
+            )
+        }
+        val own = PersonMatch("user:1", isBlocklisted = false)
+        assertEquals(KycSharing.CLEAR, sharing(null))
+        assertEquals(KycSharing.CLEAR, sharing("POSSIBLE_DUPLICATED_FACE", own))
+        assertEquals(KycSharing.KNOWN_ELSEWHERE, sharing("POSSIBLE_DUPLICATED_FACE"))
+        assertEquals(KycSharing.KNOWN_ELSEWHERE, sharing("FACE_IN_BLOCKLIST", own))
+        assertEquals(KycSharing.KNOWN_ELSEWHERE, sharing(null, PersonMatch("user:2", isBlocklisted = false)))
+        assertEquals(KycSharing.SUSPECT, sharing("SOMETHING_NEW"))
     }
 
     @Test

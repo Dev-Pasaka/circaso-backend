@@ -196,8 +196,21 @@ class KycDecision(
     val declineReason: KycDeclineReason? = null,
     val isSubmitted: Boolean? = null,
     val proofs: KycProofs? = null,
+    /** Of an approved session, whether the person may be named to a payment partner; null: nobody can say, so no. */
+    val sharing: KycSharing? = null,
 ) {
     override fun toString(): String = "KycDecision($status, ***)"
+}
+
+/** What an approved session says about telling a payment partner of its person. No name or date is read for it. */
+enum class KycSharing {
+    CLEAR,
+
+    /** As [UnclearPerson.KNOWN_ELSEWHERE]. */
+    KNOWN_ELSEWHERE,
+
+    /** As [UnclearPerson.DOCUMENT_SUSPECT]. */
+    SUSPECT,
 }
 
 /** What [KycProvider.approvedPerson] answers. */

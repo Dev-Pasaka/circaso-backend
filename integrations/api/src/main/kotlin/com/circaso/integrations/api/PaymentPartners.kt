@@ -6,6 +6,7 @@ import com.circaso.shared.Money
 import com.circaso.shared.Network
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
+import java.math.BigDecimal
 import java.time.Instant
 
 /** The payment partners this server offers, by the name staff's settings use. */
@@ -41,6 +42,12 @@ interface PaymentPartner {
     /** The order made with our [reference]; `Success(null)` only when the partner says there is none. */
     suspend fun orderByReference(network: Network, reference: String): Resource<PartnerOrder?>
 
+    /**
+     * Where a person stands with the partner's own identity check. **Asking tells the partner the person's email**, and
+     * it may register them: only for somebody who agreed to that, every time. Otherwise safe to repeat.
+     */
+    suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification>
+
     // Never sent twice: called only through the payments module's record of such calls.
 
     suspend fun createOrder(network: Network, order: NewPartnerOrder): PartnerReply<PartnerOrder>
@@ -53,6 +60,38 @@ interface PaymentPartner {
     ): PartnerReply<PartnerOrder>
 
     suspend fun cancel(network: Network, partnerOrderId: String): PartnerReply<PartnerOrder>
+}
+
+/** [amounts] null asks about the person in general, rather than about one top-up. */
+class PartnerVerificationAsk(val email: String, val countryIso: String, val amounts: PartnerUsdAmounts? = null) {
+    override fun toString(): String = "PartnerVerificationAsk(***)"
+}
+
+/** What a top-up is worth in US dollars by the partner's own quote: [deposit] before its fees, [payout] after them. */
+class PartnerUsdAmounts(val deposit: BigDecimal, val payout: BigDecimal) {
+    override fun toString(): String = "PartnerUsdAmounts(***)"
+}
+
+/** How thorough the partner's check is; in order, so a later one covers an earlier one. */
+enum class PartnerCheckLevel { BASIC, ADVANCED }
+
+/**
+ * The partner's own identity check of one person. [isOn] false: the partner doesn't check our people, and the rest says
+ * nothing. [pageUrl] is the partner's page for the [PartnerCheckLevel.ADVANCED] check, null when it gave none. It is
+ * personal and good for one visit: handed to its person and never stored or logged.
+ */
+class PartnerVerification(
+    val isOn: Boolean,
+    val passed: PartnerCheckLevel?,
+    /** What the amounts asked about need; null when they need nothing. */
+    val required: PartnerCheckLevel?,
+    /** The person has no tries left there, and waiting gives them none. */
+    val isLimitReached: Boolean,
+    /** The partner is looking at what the person gave. */
+    val isInProgress: Boolean,
+    val pageUrl: String?,
+) {
+    override fun toString(): String = "PartnerVerification(***)"
 }
 
 /** How a call that must not be repeated ended. */

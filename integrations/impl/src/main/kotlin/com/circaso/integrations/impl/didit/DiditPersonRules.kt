@@ -5,6 +5,7 @@ import com.circaso.integrations.api.KycDocumentKind
 import com.circaso.integrations.api.KycMatch
 import com.circaso.integrations.api.KycPerson
 import com.circaso.integrations.api.KycProofs
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.UnclearPerson
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -39,9 +40,10 @@ import java.time.format.DateTimeFormatter
 internal object DiditPersonRules {
     fun personOf(reply: PersonReply): ApprovedPerson {
         if (reply.status != APPROVED) return unclear(UnclearPerson.NOT_APPROVED)
-        if (isKnownElsewhere(reply)) return unclear(UnclearPerson.KNOWN_ELSEWHERE)
-        if (warningsOf(reply).any { DiditWarnings.riskOf(it.risk) in SUSPECT }) {
-            return unclear(UnclearPerson.DOCUMENT_SUSPECT)
+        when (sharing(seenIn(reply))) {
+            KycSharing.KNOWN_ELSEWHERE -> return unclear(UnclearPerson.KNOWN_ELSEWHERE)
+            KycSharing.SUSPECT -> return unclear(UnclearPerson.DOCUMENT_SUSPECT)
+            KycSharing.CLEAR -> Unit
         }
         val document =
             reply.idVerifications
@@ -169,13 +171,10 @@ internal object DiditPersonRules {
      * On a blocklist, seen under another identity, or a duplicate or a match, unless all the matches are this person's
      * own sessions and none may be missing.
      */
-    private fun isKnownElsewhere(reply: PersonReply): Boolean {
-        if (warningsOf(reply).any { isSomebodyElse(it) }) return true
-        val checks =
-            reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
-                reply.livenessChecks.orEmpty().map { it.warnings to it.matches }
-        return checks.any { (warnings, found) ->
-            val isOwn = found.orEmpty().all { it.vendorData == reply.vendorData && it.isBlocklisted != true }
+    private fun isKnownElsewhere(seen: Seen): Boolean {
+        if (seen.warnings.any { isSomebodyElse(it) }) return true
+        return seen.checks.any { (warnings, found) ->
+            val isOwn = found.orEmpty().all { it.vendorData == seen.subject && it.isBlocklisted != true }
             !isOwn || mayHideOne(warnings, found, DiditWarnings::isExplained)
         }
     }
@@ -188,13 +187,40 @@ internal object DiditPersonRules {
             else -> false
         }
 
-    private fun warningsOf(reply: PersonReply): List<Warning> =
-        (
-            reply.idVerifications.orEmpty().map { it.warnings } +
-                reply.livenessChecks.orEmpty().map { it.warnings } +
-                reply.faceMatches.orEmpty().map { it.warnings } +
-                reply.ipAnalyses.orEmpty().map { it.warnings }
-        ).flatMap { it.orEmpty() }
+    /** What was seen in a session beside what its document shows. [checks]: each document's and selfie's matches. */
+    private class Seen(
+        val subject: String?,
+        val checks: List<Pair<List<Warning>?, List<PersonMatch>?>>,
+        others: List<FeatureResult>,
+    ) {
+        val warnings: List<Warning> = (checks.map { it.first } + others.map { it.warnings }).flatMap { it.orEmpty() }
+    }
+
+    private fun seenIn(reply: PersonReply) =
+        Seen(
+            reply.vendorData,
+            reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
+                reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
+            reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+        )
+
+    /** The same judgement as [personOf] makes first, from the everyday read, which decodes no name and no date. */
+    fun sharingOf(reply: DecisionReply): KycSharing =
+        sharing(
+            Seen(
+                reply.vendorData,
+                reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
+                    reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
+                reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+            ),
+        )
+
+    private fun sharing(seen: Seen): KycSharing =
+        when {
+            isKnownElsewhere(seen) -> KycSharing.KNOWN_ELSEWHERE
+            seen.warnings.any { DiditWarnings.riskOf(it.risk) in SUSPECT } -> KycSharing.SUSPECT
+            else -> KycSharing.CLEAR
+        }
 
     private fun kindOf(document: PersonDocument): KycDocumentKind? =
         when {
