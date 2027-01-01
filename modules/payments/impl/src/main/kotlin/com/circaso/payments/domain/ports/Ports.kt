@@ -69,6 +69,9 @@ interface PaymentAlerts {
     /** The partner knows us but won't let us do this. */
     fun accessDenied(partner: String, network: Network)
 
+    /** The partner's price asks the person for a code it sends them, so nobody can be served until that is off. */
+    fun oneTimeCodeAsked(partner: String, network: Network)
+
     /** The partner's USDC contract isn't ours on [blockchain]; the route is closed. */
     fun contractMismatch(
         partner: String,

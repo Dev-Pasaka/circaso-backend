@@ -111,6 +111,8 @@ class RecordingAlerts : PaymentAlerts {
 
     override fun accessDenied(partner: String, network: Network) = say("denied $partner $network")
 
+    override fun oneTimeCodeAsked(partner: String, network: Network) = say("one-time-code $partner $network")
+
     override fun contractMismatch(
         partner: String,
         network: Network,

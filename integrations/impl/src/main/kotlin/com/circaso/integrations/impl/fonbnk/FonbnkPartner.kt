@@ -103,7 +103,7 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
         val transferType = reply.deposit?.transferType
         if (unknownField != null || (transferType != null && transferType != MANUAL_TRANSFER)) {
             log.warn("fonbnk route closed: field={} transferType={}", fieldWord(unknownField), statusWord(transferType))
-            return refused(PartnerRefusal.ROUTE_UNAVAILABLE)
+            return refused(closureOf(unknownField, transferType))
         }
         if (!fees.isComplete) {
             log.warn("fonbnk quote not used: it has a fee that can't be read")

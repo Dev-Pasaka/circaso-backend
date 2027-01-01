@@ -342,6 +342,22 @@ class FonbnkReadsTest {
         }
 
     @Test
+    fun `a quote that asks the person for a one-time code says so`() =
+        runTest {
+            val quotes =
+                listOf(
+                    samples.quote(fields = """[{"key":"phoneNumber"},{"key":"otpCode","required":true}]"""),
+                    samples.quote(transferType = "otp_stk_push"),
+                )
+            for (body in quotes) {
+                assertEquals(
+                    PartnerRefusal.ONE_TIME_CODE,
+                    answering(body).quote(main, samples.receive500).reason(),
+                )
+            }
+        }
+
+    @Test
     fun `a quote whose figures or fields can't be read is no price`() =
         runTest {
             val quotes =

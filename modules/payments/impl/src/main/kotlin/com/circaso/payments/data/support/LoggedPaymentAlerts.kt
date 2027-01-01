@@ -20,6 +20,15 @@ class LoggedPaymentAlerts : PaymentAlerts {
         log.error("payment partner denied us access: partner={} network={}", partner, network)
     }
 
+    override fun oneTimeCodeAsked(partner: String, network: Network) {
+        log.error(
+            "payment partner asks people for a one-time code, its route is closed until that is off: " +
+                "partner={} network={}",
+            partner,
+            network,
+        )
+    }
+
     override fun contractMismatch(
         partner: String,
         network: Network,

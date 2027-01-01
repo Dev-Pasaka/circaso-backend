@@ -64,6 +64,8 @@ When only the amount stands in the way, the answer is `payments.limit_exceeded` 
 
 `PartnerReads` keeps routes and limits for 60 seconds in memory. A failed read isn't kept, and an old answer never replaces it.
 
+A price that asks the person for a **one-time code** (Fonbnk's "End-user OTP", which it can turn off for us) is no price: the app has no step for it. The person reads `payments.partner_unavailable`, and staff are alerted with the partner and the network (`PartnerRefusal.ONE_TIME_CODE`). The staff partner check can't show it, as it never asks for a price.
+
 A payee is never moved to another operator or the USDC to another chain, even when the amount only fits there. When a partner lists more than one route for the same way, none is used, no later partner is tried, and staff are alerted. The answer is `payments.partner_unavailable`, or `payments.limit_exceeded` when an earlier partner failed only on the amount.
 
 ## Requests sent once
