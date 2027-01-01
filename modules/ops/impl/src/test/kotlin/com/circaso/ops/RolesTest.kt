@@ -147,6 +147,7 @@ class RolesTest {
             Call("GET", "/v1/ops/payments/settings?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/preview?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/partners/acme/check?network=TESTNET", Permission.PAYMENTS_READ),
+            Call("GET", "/v1/ops/payments/partner-kyc/$user?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/orders?network=TESTNET", Permission.PAYMENTS_READ),
             Call("GET", "/v1/ops/payments/orders/$paymentOrder", Permission.PAYMENTS_READ),
             Call("POST", "/v1/ops/payments/orders/$paymentOrder/check", Permission.PAYMENTS_MANAGE),

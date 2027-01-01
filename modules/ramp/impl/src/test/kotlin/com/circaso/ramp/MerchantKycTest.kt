@@ -185,7 +185,7 @@ class MerchantKycTest {
             ramp.webhook(session)
             assertIs<RampError.MerchantKycRequired>(ramp.decideMerchant(juma.merchantId, true, "staff").error())
 
-            ramp.didit.approve(session, KycDocument("KEN", "Passport", "J0001"))
+            ramp.didit.approve(session, KycDocument("KEN", "Passport", "J0001", "0001"))
             ramp.webhook(session)
             val approved = ramp.decideMerchant(juma.merchantId, true, "staff").value()
             assertEquals(MerchantState.APPROVED, approved.merchant.state)

@@ -68,6 +68,38 @@ class TopUpStartTest {
         }
 
     @Test
+    fun `only words for topping up open it, and unapproved ones to the preview list alone`() =
+        runBlocking<Unit> {
+            suspend fun canBuy() = assertNotNull(h.offer(h.person, TopUpHarness.NETWORK)).canBuy
+
+            for (name in listOf("draft", "cash-only")) {
+                h.allow(3, OnRampState.ON, listOf(name))
+                assertFalse(canBuy(), name)
+                assertEquals(PaymentsError.PartnerUnavailable, errorOf(h.price(h.ask())), name)
+            }
+            assertTrue(h.partner.reads.isEmpty() && h.partner.posts.isEmpty(), "nobody there is asked anything")
+
+            h.allow(3, OnRampState.ON, listOf("draft", "acme"))
+            assertEquals("The acme", h.quoted().partnerName, "the next one that is ready")
+
+            h.previewed(h.person)
+            h.allow(3, OnRampState.PREVIEW, listOf("draft"))
+            assertTrue(canBuy())
+            assertEquals("The draft", h.quoted().partnerName)
+        }
+
+    @Test
+    fun `a price given in preview makes no order once the words are open to nobody`() =
+        runBlocking<Unit> {
+            h.previewed(h.person)
+            h.allow(3, OnRampState.PREVIEW, listOf("draft"))
+            val quote = h.quoted()
+            h.allow(3, OnRampState.ON, listOf("draft"))
+            assertEquals(PaymentsError.PartnerUnavailable, errorOf(h.start(h.startOf(quote.quoteId))))
+            assertEquals(0, h.partner.posted("create"))
+        }
+
+    @Test
     fun `everything that can't be answered is a no`() =
         runBlocking<Unit> {
             h.policy.standing = CashOutStanding.BLOCKED

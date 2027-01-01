@@ -3,6 +3,7 @@ package com.circaso.integrations.api
 import com.circaso.shared.Resource
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 
 /**
  * Identity verification (KYC) for the ramp (decision 2026-11-22): Didit first. A provider runs the check with the
@@ -28,6 +29,15 @@ interface KycProvider {
      * a doorbell; this is the record.
      */
     suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision>
+
+    /**
+     * Who an approved session is about, read again from the provider for one use: handing a person's basic details
+     * to a payment partner they agreed to share them with. Never stored, logged or put on an event by the caller.
+     *
+     * [ApprovedPerson.Unclear] is an answer, not a failure: the session doesn't give every detail beyond doubt, so
+     * nothing may be sent from it.
+     */
+    suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson>
 }
 
 /** A provider's two sides: simulated checks that bill nothing, and real ones. */
@@ -119,6 +129,12 @@ enum class KycDeclineReason {
 
     /** A screening hit (sanctions, politically exposed people). Never said to the person as such. */
     SCREENING,
+
+    /**
+     * Another try must not be offered: a blocklist, an attack on the camera or the selfie, somebody else's identity or
+     * an age outside the limits. Never said to the person as such.
+     */
+    REFUSED,
     OTHER,
 }
 
@@ -126,13 +142,47 @@ enum class KycDeclineReason {
  * The document a person was approved with: what the ramp computes its identity key from, once, and never stores or
  * logs. The string form hides all of it.
  */
-class KycDocument(val issuingCountry: String, val type: String, val number: String) {
+class KycDocument(
+    val issuingCountry: String,
+    val type: String,
+    val number: String,
+    /**
+     * The person's national ID number, the same on every document they hold. [number] is the document's own (an ID
+     * card's serial, a passport's number) and changes with it. Null when the provider didn't give one beyond doubt.
+     */
+    val nationalIdNumber: String? = null,
+) {
     override fun toString(): String = "KycDocument(***)"
 }
 
 /**
+ * Another session the provider thinks is of the same person. [subject] is our own reference for who that session was
+ * about, [sessionId] the provider's id of it. Each is null when the provider didn't say, which is never good news.
+ */
+class KycMatch(val subject: String?, val sessionId: String?, val isBlocklisted: Boolean?)
+
+/**
+ * What an approved session proves beyond its document, for telling whether the person is one we verified before. A
+ * check the provider left out counts as not passed.
+ */
+class KycProofs(
+    val isDocumentApproved: Boolean,
+    val isLivenessApproved: Boolean,
+    val isFaceMatchApproved: Boolean,
+    /** The provider has a doubt of its own about a check, other than having seen the person before. */
+    val isDoubted: Boolean,
+    /** False when the provider may be holding back somebody it matched: a full list, or a warning with none. */
+    val hasEveryMatch: Boolean,
+    /** Sessions with the same document or its details. */
+    val documentMatches: List<KycMatch>,
+    /** Sessions with the same face. */
+    val faceMatches: List<KycMatch>,
+)
+
+/**
  * A session as the provider reports it. [subject] is the reference the session was started with; [document] is set
- * for an approved session whose document could be read; [declineReason] for a declined one.
+ * for an approved session whose document could be read (one that has expired since included); [declineReason] for a
+ * declined one; [proofs] for an approved one, null when the provider can't give them.
  *
  * [isSubmitted] tells an unfinished session ([KycStatus.PENDING], [KycStatus.RESUBMIT]) that still waits on the
  * person from one whose person has done everything asked and now waits on the provider: true when the provider says
@@ -145,8 +195,91 @@ class KycDecision(
     val document: KycDocument? = null,
     val declineReason: KycDeclineReason? = null,
     val isSubmitted: Boolean? = null,
+    val proofs: KycProofs? = null,
+    /** Of an approved session, whether the person may be named to a payment partner; null: nobody can say, so no. */
+    val sharing: KycSharing? = null,
 ) {
     override fun toString(): String = "KycDecision($status, ***)"
+}
+
+/** What an approved session says about telling a payment partner of its person. No name or date is read for it. */
+enum class KycSharing {
+    CLEAR,
+
+    /** As [UnclearPerson.KNOWN_ELSEWHERE]. */
+    KNOWN_ELSEWHERE,
+
+    /** As [UnclearPerson.DOCUMENT_SUSPECT]. */
+    SUSPECT,
+}
+
+/** What [KycProvider.approvedPerson] answers. */
+sealed interface ApprovedPerson {
+    class Found(val person: KycPerson) : ApprovedPerson {
+        override fun toString(): String = "Found(***)"
+    }
+
+    data class Unclear(val reason: UnclearPerson) : ApprovedPerson
+}
+
+/** Why an approved session's details can't be used. Safe to store and log: it says nothing about the person. */
+enum class UnclearPerson {
+    /** The session isn't approved (any more). */
+    NOT_APPROVED,
+
+    /**
+     * The provider saw this person before on another account, or can't show that it was this one. It may be someone
+     * barred coming back, so staff decide: nothing is sent and the person isn't sent on to a partner's own check.
+     */
+    KNOWN_ELSEWHERE,
+
+    /**
+     * The provider saw signs of a forgery or an attack, on the document, the selfie or the device, or gave a risk we
+     * don't know. Staff decide, as above.
+     */
+    DOCUMENT_SUSPECT,
+
+    /** No approved document, or more than one: it can't be said which speaks for the person. */
+    NOT_ONE_DOCUMENT,
+
+    /** Not a Kenyan national ID or passport, or a passport whose fields we haven't proven against a real one. */
+    DOCUMENT_NOT_PROVEN,
+
+    /** The provider doubts what it read from the document. */
+    DOCUMENT_DOUBTED,
+
+    /** The national ID number is missing, looks like the document's own number, or fails its check digit. */
+    ID_NUMBER,
+
+    /** The names are missing, or can't be split into a first and a last name without guessing. */
+    NAMES,
+
+    /** The date of birth is missing, or the document's own fields don't agree on it. */
+    DATE_OF_BIRTH,
+}
+
+enum class KycDocumentKind { NATIONAL_ID, PASSPORT }
+
+/**
+ * A person as their approved document names them. [documentNumber] is the document's own number (an ID card's serial,
+ * a passport's number), kept apart from [nationalIdNumber] so the one is never taken for the other.
+ *
+ * [isIdNumberProven] says a check digit on the document covers the ID number and passed. Where it is false a misread
+ * digit could go unnoticed: the details may be used only once the person has typed the same number.
+ *
+ * The string form hides all of it.
+ */
+class KycPerson(
+    val firstName: String,
+    val lastName: String,
+    val dateOfBirth: LocalDate,
+    val nationalIdNumber: String,
+    val documentNumber: String,
+    val documentKind: KycDocumentKind,
+    val issuingCountry: String,
+    val isIdNumberProven: Boolean,
+) {
+    override fun toString(): String = "KycPerson(***)"
 }
 
 /** Implemented by the ramp, wired in `app`; integrations never depend on the ramp. */

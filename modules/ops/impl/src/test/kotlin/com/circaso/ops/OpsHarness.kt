@@ -7,12 +7,17 @@ import com.circaso.identity.api.SupportAccounts
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.Environment
 import com.circaso.integrations.api.AiBilling
+import com.circaso.integrations.api.EmailGateway
 import com.circaso.integrations.api.EmailTemplateSeeds
 import com.circaso.messaging.api.GroupReports
 import com.circaso.ops.di.opsModule
+import com.circaso.ops.domain.models.Approval
+import com.circaso.ops.domain.ports.ApprovalAlerts
+import com.circaso.ops.domain.repositories.ApprovalRepository
 import com.circaso.ops.domain.repositories.AuditRepository
 import com.circaso.ops.domain.repositories.EmailTemplateRepository
 import com.circaso.ops.domain.repositories.StaffRepository
+import com.circaso.ops.domain.support.StaffRoster
 import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
 import com.circaso.payments.api.TopUpOrdersAdmin
@@ -45,6 +50,7 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The whole ops module over fakes of every contract it reaches, the way `app` wires it, minus the database. */
 class OpsHarness(
@@ -60,6 +66,14 @@ class OpsHarness(
     val supportAccounts = FakeSupportAccounts()
     val staff = MemoryStaff()
     val audit = MemoryAudit()
+    val approvals = MemoryApprovals(staff)
+    val mail = FakeMail()
+
+    /** The tries to tell people of a request that failed: `admins` or `owner`, and why. */
+    val untold = CopyOnWriteArrayList<Pair<String, String>>()
+
+    /** The requests the people on call were told of. */
+    val waiting = CopyOnWriteArrayList<UUID>()
     val fees = FakeFeeAdmin()
     val usage = FakeAssistantReports()
     val billing = FakeAiBilling()
@@ -100,6 +114,25 @@ class OpsHarness(
                     single<SupportAccounts> { supportAccounts }
                     single<StaffRepository> { staff }
                     single<AuditRepository> { audit }
+                    single<ApprovalRepository> { approvals }
+                    single<EmailGateway> { mail }
+                    single<ApprovalAlerts> {
+                        object : ApprovalAlerts {
+                            override fun waitsForItsRequester(approval: Approval) {
+                                waiting += approval.id
+                            }
+
+                            override fun notApplied(approval: Approval, error: String) = Unit
+
+                            override fun adminsNotTold(approval: Approval, error: String) {
+                                untold += "admins" to error
+                            }
+
+                            override fun ownerNotTold(approval: Approval, error: String) {
+                                untold += "owner" to error
+                            }
+                        }
+                    }
                     single<FeeAdmin> { fees }
                     single<AssistantReports> { usage }
                     single<AiBilling> { billing }
@@ -112,12 +145,20 @@ class OpsHarness(
     /** The same staff id per role, so a test can tell who acted. */
     val ids = StaffRole.entries.associateWith { UUID.randomUUID() }
 
-    /** The staff routes behind a stand-in for the ops gateway: `X-Test-Role` says who is signed in. */
+    /**
+     * The staff routes behind a stand-in for the ops gateway: `X-Test-Role` says who is signed in, or `X-Test-Staff`
+     * the email of one of several with the same role, found as the gateway finds them.
+     */
     fun install(application: Application) {
         application.installRequestId()
         application.installJson()
         application.installStatusPages()
         application.intercept(ApplicationCallPipeline.Plugins) {
+            call.request.headers[STAFF_HEADER]?.let { email ->
+                val member = koin.get<StaffRoster>().byEmail(email) ?: error("no such staff: $email")
+                val principal = StaffPrincipal(member.id, member.email, member.role, StaffSignIn.ACCESS)
+                call.attributes.put(StaffPrincipalKey, principal)
+            }
             val role = call.request.headers[ROLE_HEADER]?.let(StaffRole::valueOf) ?: return@intercept
             call.attributes.put(
                 StaffPrincipalKey,
@@ -130,6 +171,7 @@ class OpsHarness(
 
     companion object {
         const val ROLE_HEADER = "X-Test-Role"
+        const val STAFF_HEADER = "X-Test-Staff"
         const val BOOTSTRAP = "founder@circaso.com"
 
         /** Another process over the same table and the same environment. */

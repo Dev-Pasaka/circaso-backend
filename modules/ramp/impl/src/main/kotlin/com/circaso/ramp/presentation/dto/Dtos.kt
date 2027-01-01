@@ -168,8 +168,8 @@ data class LimitsDto(
  *   "submitted, waiting for the answer" from "started, not finished", which are both `PENDING`. While it is true
  *   `canStart` is false and R0 hands out no `session`.
  * - `reason`: a code to word, never the provider's text: `document`, `document_expired`, `document_unreadable`,
- *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `session_expired`,
- *   `resubmission_requested`.
+ *   `liveness`, `face_match`, `not_approved`, `declined`, `identity_in_use`, `blocked`, `identity_unconfirmed`,
+ *   `identity_changed`, `session_expired`, `resubmission_requested`.
  */
 @Serializable
 data class VerificationDto(
@@ -342,6 +342,32 @@ data class ConsentResponse(
     val text: String,
     val shares: List<String>,
 )
+
+/**
+ * R11 response. `partner` is the company's name, null while `state` is `OFF`. `consent` is there only when `state` is
+ * `CONSENT`.
+ */
+@Serializable
+data class PartnerKycResponse(
+    val state: String,
+    val partner: String? = null,
+    val consent: PartnerKycConsentDto? = null,
+)
+
+/** The wording to agree to; `shares` as in [ConsentResponse]. */
+@Serializable
+data class PartnerKycConsentDto(
+    val version: String,
+    val title: String,
+    val text: String,
+    val shares: List<String>,
+)
+
+/** R11's link: for the person who asked, once. */
+@Serializable
+data class PartnerKycPageResponse(val state: String, val url: String? = null) {
+    override fun toString(): String = "PartnerKycPageResponse($state, ***)"
+}
 
 /**
  * One band of the ramp fee (2026-11-24): an amount from `from` up to (not including) `to` (null: and up) pays

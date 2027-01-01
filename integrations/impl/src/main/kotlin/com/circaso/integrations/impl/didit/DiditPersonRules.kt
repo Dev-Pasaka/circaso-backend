@@ -1,0 +1,267 @@
+package com.circaso.integrations.impl.didit
+
+import com.circaso.integrations.api.ApprovedPerson
+import com.circaso.integrations.api.KycDocumentKind
+import com.circaso.integrations.api.KycMatch
+import com.circaso.integrations.api.KycPerson
+import com.circaso.integrations.api.KycProofs
+import com.circaso.integrations.api.KycSharing
+import com.circaso.integrations.api.UnclearPerson
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+/**
+ * Which of Didit's fields holds what, for the documents we have proven against a real one (2026-12-31, one card and
+ * one passport of the same person, each number compared with what is printed). Didit doesn't document this for Kenya.
+ *
+ * | Document | `personal_number` | `document_number` |
+ * | --- | --- | --- |
+ * | National ID | the ID number | the card's **serial number** |
+ * | Passport | the ID number | the passport number |
+ *
+ * A serial number has the same shape as an ID number, so digits alone never tell them apart.
+ *
+ * - **A passport's** ID number has a check digit of its own in the machine-readable zone, and it must pass.
+ * - **An ID card's** has none that works (the card's overall one failed on a genuine card), and Didit may have copied
+ *   `personal_number` from the zone, so comparing the two would prove nothing and isn't done. What proves it is the
+ *   person typing the same number, which [KycPerson.isIdNumberProven] tells the caller to ask for.
+ *
+ * Every Kenyan national ID follows the same rules, the Maisha card included, whatever subtype Didit gives it (Pasaka
+ * decided 2026-12-31). [NOT_NATIONAL_IDS] are cards Didit also calls `Identity Card` that aren't one.
+ *
+ * **Seen before.** Didit's duplicate warnings can mean somebody barred coming back. They are ignored only when every
+ * session it matched, by document or by face, is this same person's; anything else is staff's to decide. So are a
+ * blocklist, and signs of a forgery or an attack on any of the checks ([DiditWarnings]).
+ *
+ * **Names.** Didit splits the same three names differently: the ID gives `A` + `B C`, the passport `A B` + `C`. Both
+ * give the same first word and the same last word, so those are the first and last name and the middle one is left
+ * out. Anything but two or three plain names is not guessed at.
+ */
+internal object DiditPersonRules {
+    fun personOf(reply: PersonReply): ApprovedPerson {
+        if (reply.status != APPROVED) return unclear(UnclearPerson.NOT_APPROVED)
+        when (sharing(seenIn(reply))) {
+            KycSharing.KNOWN_ELSEWHERE -> return unclear(UnclearPerson.KNOWN_ELSEWHERE)
+            KycSharing.SUSPECT -> return unclear(UnclearPerson.DOCUMENT_SUSPECT)
+            KycSharing.CLEAR -> Unit
+        }
+        val document =
+            reply.idVerifications
+                .orEmpty()
+                .filter { it.status == APPROVED }
+                .singleOrNull() ?: return unclear(UnclearPerson.NOT_ONE_DOCUMENT)
+        val kind = kindOf(document) ?: return unclear(UnclearPerson.DOCUMENT_NOT_PROVEN)
+        val isDoubted = document.warnings.orEmpty().any { !DiditWarnings.isExplained(it) }
+        if (isDoubted) return unclear(UnclearPerson.DOCUMENT_DOUBTED)
+
+        val idNumber = idNumberOf(document, kind) ?: return unclear(UnclearPerson.ID_NUMBER)
+        val (firstName, lastName) = namesOf(document) ?: return unclear(UnclearPerson.NAMES)
+        val dateOfBirth = dateOfBirthOf(document) ?: return unclear(UnclearPerson.DATE_OF_BIRTH)
+        return ApprovedPerson.Found(
+            KycPerson(
+                firstName = firstName,
+                lastName = lastName,
+                dateOfBirth = dateOfBirth,
+                nationalIdNumber = idNumber,
+                documentNumber = document.documentNumber.orEmpty(),
+                documentKind = kind,
+                issuingCountry = KENYA,
+                isIdNumberProven = kind == KycDocumentKind.PASSPORT,
+            ),
+        )
+    }
+
+    /**
+     * The national ID number on the one approved check of [checks], for telling a person across documents. The same
+     * documents and number rules as [personOf], but Didit's warnings don't refuse it; null when it isn't given.
+     */
+    fun nationalIdNumberOf(checks: List<IdVerification>): String? {
+        val check = checks.singleOrNull { it.status == APPROVED } ?: return null
+        val document =
+            PersonDocument(
+                documentType = check.documentType,
+                documentSubtype = check.documentSubtype,
+                issuingState = check.issuingState,
+                documentNumber = check.documentNumber,
+                personalNumber = check.personalNumber,
+                mrz =
+                    check.mrz?.let {
+                        PersonMrz(
+                            personalNumber = it.personalNumber,
+                            optionalDataHash = it.optionalDataHash,
+                        )
+                    },
+            )
+        return kindOf(document)?.let { idNumberOf(document, it) }
+    }
+
+    /**
+     * What an approved session proves about the person, for a recovery check. Unlike [personOf] this names whose the
+     * matched sessions are and leaves judging them to the caller, who knows which of them are the same person's.
+     */
+    fun proofsOf(reply: DecisionReply): KycProofs {
+        val documents = reply.idVerifications.orEmpty()
+        val selfies = reply.livenessChecks.orEmpty()
+        val faces = reply.faceMatches.orEmpty()
+        val seen = documents.map { it.warnings to it.matches } + selfies.map { it.warnings to it.matches }
+        val warnings = (seen.map { it.first } + faces.map { it.warnings }).flatMap { it.orEmpty() }
+        return KycProofs(
+            isDocumentApproved = areApproved(documents.map { it.status }),
+            isLivenessApproved = areApproved(selfies.map { it.status }),
+            isFaceMatchApproved = areApproved(faces.map { it.status }),
+            isDoubted = warnings.any { it.risk !in DUPLICATES },
+            hasEveryMatch = seen.none { (warned, matches) -> mayHideOne(warned, matches) { it.risk in DUPLICATES } },
+            documentMatches = documents.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
+            faceMatches = selfies.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
+        )
+    }
+
+    private fun areApproved(statuses: List<String>): Boolean = statuses.isNotEmpty() && statuses.all { it == APPROVED }
+
+    private fun matchOf(match: PersonMatch) = KycMatch(match.vendorData, match.sessionId, match.isBlocklisted)
+
+    /** Didit warned of somebody and named nobody, or its list is full. */
+    private fun mayHideOne(
+        warnings: List<Warning>?,
+        matches: List<PersonMatch>?,
+        isDuplicate: (Warning) -> Boolean,
+    ): Boolean {
+        val isWarned = warnings.orEmpty().any(isDuplicate)
+        return (isWarned && matches.isNullOrEmpty()) || matches.orEmpty().size >= MOST_MATCHES
+    }
+
+    /** `personal_number`: never the document's own number, and on a passport only with its check digit passed. */
+    private fun idNumberOf(document: PersonDocument, kind: KycDocumentKind): String? {
+        val number = document.personalNumber?.takeIf { DIGITS.matches(it) } ?: return null
+        val own = document.documentNumber
+        if (own.isNullOrBlank() || own == number) return null
+        val mrz = document.mrz
+        val isRight =
+            kind == KycDocumentKind.NATIONAL_ID ||
+                (mrz?.personalNumber == number && checkDigit(number) == mrz.optionalDataHash)
+        return number.takeIf { isRight }
+    }
+
+    private fun namesOf(document: PersonDocument): Pair<String, String>? {
+        val first = wordsOf(document.firstName)
+        val last = wordsOf(document.lastName)
+        val all = first + last
+        val isPlain = all.all { NAME.matches(it) && it.uppercase() !in PARTICLES }
+        if (first.isEmpty() || last.isEmpty() || all.size > MOST_NAMES || !isPlain) return null
+        return all.first() to all.last()
+    }
+
+    private fun wordsOf(name: String?): List<String> = name.orEmpty().split(' ').filter { it.isNotBlank() }
+
+    private fun dateOfBirthOf(document: PersonDocument): LocalDate? {
+        val date = runCatching { LocalDate.parse(document.dateOfBirth.orEmpty()) }.getOrNull() ?: return null
+        // The zone can only refuse it: whether Didit read the date apart from the zone isn't known.
+        val zone = document.mrz?.birthDate?.takeIf { it.isNotBlank() }
+        return date.takeIf { zone == null || it.format(MRZ_DATE) == zone }
+    }
+
+    /** The check digit of ICAO 9303 over [digits]: weights 7, 3, 1 repeating, modulo 10. */
+    private fun checkDigit(digits: String): String =
+        (digits.withIndex().sumOf { (index, digit) -> digit.digitToInt() * WEIGHTS[index % WEIGHTS.size] } % 10)
+            .toString()
+
+    private fun unclear(reason: UnclearPerson) = ApprovedPerson.Unclear(reason)
+
+    /**
+     * On a blocklist, seen under another identity, or a duplicate or a match, unless all the matches are this person's
+     * own sessions and none may be missing.
+     */
+    private fun isKnownElsewhere(seen: Seen): Boolean {
+        if (seen.warnings.any { isSomebodyElse(it) }) return true
+        return seen.checks.any { (warnings, found) ->
+            val isOwn = found.orEmpty().all { it.vendorData == seen.subject && it.isBlocklisted != true }
+            !isOwn || mayHideOne(warnings, found, DiditWarnings::isExplained)
+        }
+    }
+
+    /** Whatever the matches say: a blocklist, another identity, or a duplicate whose matches aren't there to read. */
+    private fun isSomebodyElse(warning: Warning): Boolean =
+        when (DiditWarnings.riskOf(warning.risk)) {
+            DiditRisk.BLOCKLIST, DiditRisk.OTHER_IDENTITY -> true
+            DiditRisk.DUPLICATE -> !DiditWarnings.isExplained(warning)
+            else -> false
+        }
+
+    /** What was seen in a session beside what its document shows. [checks]: each document's and selfie's matches. */
+    private class Seen(
+        val subject: String?,
+        val checks: List<Pair<List<Warning>?, List<PersonMatch>?>>,
+        others: List<FeatureResult>,
+        screenings: List<FeatureResult>,
+    ) {
+        /** A screening that didn't simply pass, whatever it warns of: an approved session can carry a possible hit. */
+        val isScreeningOpen: Boolean = screenings.any { it.status != APPROVED }
+
+        val warnings: List<Warning> =
+            (checks.map { it.first } + (others + screenings).map { it.warnings }).flatMap { it.orEmpty() }
+    }
+
+    private fun seenIn(reply: PersonReply) =
+        Seen(
+            reply.vendorData,
+            reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
+                reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
+            reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+            reply.amlScreenings.orEmpty(),
+        )
+
+    /** The same judgement as [personOf] makes first, from the everyday read, which decodes no name and no date. */
+    fun sharingOf(reply: DecisionReply): KycSharing =
+        sharing(
+            Seen(
+                reply.vendorData,
+                reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
+                    reply.livenessChecks.orEmpty().map { it.warnings to it.matches },
+                reply.faceMatches.orEmpty() + reply.ipAnalyses.orEmpty(),
+                reply.amlScreenings.orEmpty(),
+            ),
+        )
+
+    private fun sharing(seen: Seen): KycSharing =
+        when {
+            isKnownElsewhere(seen) -> KycSharing.KNOWN_ELSEWHERE
+            seen.isScreeningOpen -> KycSharing.SUSPECT
+            seen.warnings.any { DiditWarnings.riskOf(it.risk) in SUSPECT } -> KycSharing.SUSPECT
+            else -> KycSharing.CLEAR
+        }
+
+    private fun kindOf(document: PersonDocument): KycDocumentKind? =
+        when {
+            document.issuingState != KENYA -> null
+            document.documentType == "Identity Card" -> nationalIdOrNull(document)
+            document.documentType == "Passport" && document.documentSubtype == "EPASSPORT" -> KycDocumentKind.PASSPORT
+            else -> null
+        }
+
+    private fun nationalIdOrNull(document: PersonDocument): KycDocumentKind? =
+        KycDocumentKind.NATIONAL_ID.takeIf { document.documentSubtype !in NOT_NATIONAL_IDS }
+
+    private const val APPROVED = "Approved"
+    private const val KENYA = "KEN"
+
+    private val NOT_NATIONAL_IDS = setOf("REFUGEE_ID_CARD", "DIPLOMATIC_ID_CARD")
+
+    /** What [personOf] leaves to staff before it reads anything. */
+    private val SUSPECT =
+        DiditRisk.entries.toSet() - DiditRisk.ORDINARY - DiditRisk.DUPLICATE
+
+    /** For [proofsOf], the duplicates its caller judges by their matches; any other warning is a doubt. */
+    private val DUPLICATES = setOf("POSSIBLE_DUPLICATED_USER", "DUPLICATED_FACE")
+
+    /** Didit lists at most this many matches, so a full list may be hiding somebody else's. */
+    private const val MOST_MATCHES = 5
+
+    /** Parts of a longer surname: the last word alone wouldn't be the person's last name. */
+    private val PARTICLES = setOf("WA", "OLE", "ARAP", "BIN", "BINTI", "AL", "EL", "ABU")
+    private const val MOST_NAMES = 3
+    private val WEIGHTS = listOf(7, 3, 1)
+    private val DIGITS = Regex("[0-9]+")
+
+    private val NAME = Regex("""\p{L}[\p{L}'’-]+""")
+    private val MRZ_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyMMdd")
+}

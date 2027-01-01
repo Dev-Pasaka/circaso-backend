@@ -3,6 +3,7 @@ package com.circaso.ramp
 import com.circaso.identity.api.AccountDirectory
 import com.circaso.identity.api.AccountKind
 import com.circaso.identity.api.AccountStatus
+import com.circaso.integrations.api.ApprovedPerson
 import com.circaso.integrations.api.BalanceReading
 import com.circaso.integrations.api.CollectionBalances
 import com.circaso.integrations.api.CollectionCredentials
@@ -22,10 +23,12 @@ import com.circaso.integrations.api.KycDecision
 import com.circaso.integrations.api.KycDeclineReason
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
+import com.circaso.integrations.api.KycProofs
 import com.circaso.integrations.api.KycProvider
 import com.circaso.integrations.api.KycProviders
 import com.circaso.integrations.api.KycSession
 import com.circaso.integrations.api.KycSessionRequest
+import com.circaso.integrations.api.KycSharing
 import com.circaso.integrations.api.KycStatus
 import com.circaso.integrations.api.MerchantFloat
 import com.circaso.integrations.api.MobileCollections
@@ -53,8 +56,10 @@ import com.circaso.integrations.api.TreasuryTransactionState
 import com.circaso.integrations.api.TreasuryTransfer
 import com.circaso.integrations.api.TreasuryWallet
 import com.circaso.integrations.api.TreasuryWalletRequest
+import com.circaso.integrations.api.UnclearPerson
 import com.circaso.messaging.api.ChatId
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.PartnerKycState
 import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
@@ -106,8 +111,6 @@ import com.circaso.wallet.api.GroupWalletSummary
 import com.circaso.wallet.api.TransferId
 import com.circaso.wallet.api.TransferSummary
 import com.circaso.wallet.api.Wallets
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.SocketTimeoutException
@@ -119,6 +122,8 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
 
 const val USDC_CONTRACT = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 
@@ -195,6 +200,17 @@ class RecordingFrames : FrameSender {
 
     override suspend fun purchaseUpdated(purchase: TopUpView, isDidYouPay: Boolean) {
         purchases += purchase.state + if (isDidYouPay) "?" else ""
+    }
+
+    /** Every state told of a payment partner's own check. */
+    val partnerKyc = mutableListOf<Pair<Network, PartnerKycState>>()
+
+    override suspend fun partnerKycUpdated(
+        userId: UserId,
+        network: Network,
+        state: PartnerKycState,
+    ) {
+        partnerKyc += network to state
     }
 
     override suspend fun kycUpdated(
@@ -324,6 +340,15 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
     val available = KycEnvironment.entries.toMutableSet()
     var failure: IntegrationError? = null
 
+    /** Why reading a decision fails while sessions still start. */
+    var decisionFailure: IntegrationError? = null
+
+    /** Runs once, right after the next decision was read: what happens behind the reader's back. */
+    var afterDecision: (() -> Unit)? = null
+
+    /** Thrown by the next reads instead of an answer. */
+    var crash: Exception? = null
+
     private class Kept(val request: KycSessionRequest, val session: KycSession, var decision: KycDecision)
 
     private val sessions = mutableListOf<Kept>()
@@ -332,8 +357,10 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
     fun sessionOf(subject: Subject): String =
         sessions.last { it.request.subject == subject.reference }.session.sessionId
 
-    fun approve(sessionId: String, document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678")) =
-        set(sessionId, KycStatus.APPROVED, document = document)
+    fun approve(
+        sessionId: String,
+        document: KycDocument? = KycDocument("KEN", "Identity Card", "12345678", "12345678"),
+    ) = set(sessionId, KycStatus.APPROVED, document = document)
 
     fun decline(sessionId: String, reason: KycDeclineReason = KycDeclineReason.DOCUMENT) =
         set(sessionId, KycStatus.DECLINED, reason = reason)
@@ -349,8 +376,10 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         reason: KycDeclineReason? = null,
         subject: String? = kept(sessionId).request.subject,
         isSubmitted: Boolean? = if (status in UNFINISHED) false else null,
+        proofs: KycProofs? = null,
+        sharing: KycSharing? = KycSharing.CLEAR.takeIf { status == KycStatus.APPROVED },
     ) {
-        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted)
+        kept(sessionId).decision = KycDecision(status, subject, document, reason, isSubmitted, proofs, sharing)
     }
 
     /** The provider no longer knows the session (deleted on its side). */
@@ -384,12 +413,20 @@ class FakeKycProvider(private val clock: Clock) : KycProvider {
         return Resource.success(session)
     }
 
+    /** The ramp never asks who a person is. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
+
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> {
-        failure?.let { return Resource.error(it) }
+        crash?.let { throw it }
+        (failure ?: decisionFailure)?.let { return Resource.error(it) }
         if (environment !in available) return Resource.error(IntegrationError.NotConfigured("fake"))
         decisionQueries += sessionId
         val found = sessions.firstOrNull { it.session.sessionId == sessionId && it.request.environment == environment }
-        return found?.let { Resource.success(it.decision) } ?: Resource.error(IntegrationError.Rejected("No session."))
+        val answer =
+            found?.let { Resource.success(it.decision) } ?: Resource.error(IntegrationError.Rejected("No session."))
+        afterDecision?.also { afterDecision = null }?.invoke()
+        return answer
     }
 
     private fun kept(sessionId: String) = sessions.first { it.session.sessionId == sessionId }
@@ -406,8 +443,18 @@ class InstantKycProvider : KycProvider {
     override suspend fun startSession(request: KycSessionRequest): Resource<KycSession> =
         Resource.success(KycSession("instant-${request.subject}", token = null, url = null, expiresAt = null))
 
+    /** The ramp never asks who a person is. */
+    override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> =
+        Resource.success(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_NOT_PROVEN))
+
     override suspend fun decision(environment: KycEnvironment, sessionId: String): Resource<KycDecision> =
-        Resource.success(KycDecision(KycStatus.APPROVED, null, KycDocument("KEN", "Local", sessionId)))
+        Resource.success(
+            KycDecision(
+                KycStatus.APPROVED,
+                null,
+                KycDocument("KEN", "Local", sessionId, "1${sessionId.hashCode().toUInt()}"),
+            ),
+        )
 }
 
 class FakeKycProviders(private val offered: Map<String, KycProvider>) : KycProviders {

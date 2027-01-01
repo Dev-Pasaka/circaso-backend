@@ -9,15 +9,20 @@ import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PartnerVerification
+import com.circaso.integrations.api.PartnerVerificationAsk
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAsk
 import com.circaso.integrations.api.PayoutDestination
 import com.circaso.integrations.api.PayoutRoute
 import com.circaso.integrations.api.TopUpPartner
 import com.circaso.shared.Network
+import com.circaso.shared.OnceIn
 import com.circaso.shared.PhoneNumber
 import com.circaso.shared.Resource
 import org.slf4j.LoggerFactory
+import java.time.Clock
+import java.time.Duration
 
 /**
  * Fonbnk (docs.fonbnk.com, server to server) as a [PaymentPartner]: a person's USDC on Base paid out to M-Pesa in
@@ -27,8 +32,11 @@ import org.slf4j.LoggerFactory
  * Log lines name the operation, a status and Fonbnk's error code. Never a URL, a body or an exception's message, and
  * no failure carries a cause: a cause is logged by whoever handles the failure.
  */
-internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner {
+internal class FonbnkPartner(private val client: FonbnkClient?, clock: Clock = Clock.systemUTC()) : PaymentPartner {
     private val log = LoggerFactory.getLogger(FonbnkPartner::class.java)
+
+    /** What is missing is the project's, not the person's, and everybody who asks runs into it. */
+    private val missingLinks = OnceIn(Duration.ofHours(1), clock)
 
     override fun isAvailable(network: Network): Boolean = on(network) != null
 
@@ -131,6 +139,19 @@ internal class FonbnkPartner(private val client: FonbnkClient?) : PaymentPartner
             }
         val refusal = ((found as? Resource.Error)?.error as? IntegrationError.PartnerRefused)?.reason
         return if (refusal == PartnerRefusal.NO_SUCH_ORDER) Resource.success(null) else found
+    }
+
+    override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
+        val fonbnk = on(network) ?: return notConfigured()
+        val answer = fonbnk.read("user_kyc", FonbnkVerification.PATH, FonbnkVerification.queryOf(ask))
+        return answer.toResource("user_kyc") { text ->
+            val reply = readOrNull(KycReply.serializer(), text) ?: return@toResource null
+            FonbnkVerification
+                .missingLink(reply)
+                ?.takeIf { missingLinks.isFirst(it) }
+                ?.let { log.error("fonbnk gave no usable page link: {}", it) }
+            FonbnkVerification.read(reply)?.let { Resource.success(it) }
+        }
     }
 
     // ---- Never sent twice ------------------------------------------------------------------------------------------

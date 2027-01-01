@@ -1,5 +1,6 @@
 package com.circaso.ops.presentation.mappers
 
+import com.circaso.ops.domain.models.HeldVerificationDecision
 import com.circaso.ops.presentation.dto.RampAmountDto
 import com.circaso.ops.presentation.dto.RampBlockDto
 import com.circaso.ops.presentation.dto.RampBlocksResponse
@@ -35,6 +36,7 @@ import com.circaso.ops.presentation.dto.RampSummaryWalletDto
 import com.circaso.ops.presentation.dto.RampSweepDto
 import com.circaso.ops.presentation.dto.RampUserVerificationResponse
 import com.circaso.ops.presentation.dto.RampVerificationDto
+import com.circaso.ops.presentation.dto.RampVerificationKeepOwnerRequest
 import com.circaso.ops.presentation.dto.RampWithdrawalDestinationDto
 import com.circaso.ops.presentation.dto.RampWithdrawalDto
 import com.circaso.ops.presentation.dto.UpdateRampSettingsRequest
@@ -63,10 +65,12 @@ import com.circaso.ramp.api.OpsRampUserVerification
 import com.circaso.ramp.api.OpsRampVerification
 import com.circaso.ramp.api.OpsRampWithdrawals
 import com.circaso.ramp.api.RampAmount
+import com.circaso.ramp.api.RampKycEnvironments
 import com.circaso.ramp.api.RampOrderId
 import com.circaso.ramp.api.RampOrderStates
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
+import com.circaso.shared.map
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -101,7 +105,28 @@ fun OpsRampVerification.toDto() =
         startedAt = startedAt?.toString(),
         verifiedAt = verifiedAt?.toString(),
         updatedAt = updatedAt.toString(),
+        canKeepOwner = canKeepOwner,
+        resetNeedsApproval = resetNeedsApproval,
+        finishedChecks = finishedChecks,
     )
+
+/** The decision to keep the owner; `updatedAt` must be the instant that was read, not a day. */
+fun RampVerificationKeepOwnerRequest.toDecision(): Resource<HeldVerificationDecision> =
+    readInstant(updatedAt).map { HeldVerificationDecision(environment, it, reason) }
+
+/** A verification's `updatedAt` sent back as its version. */
+fun readInstant(updatedAt: String): Resource<Instant> =
+    runCatching { Instant.parse(updatedAt) }.getOrNull()?.let { Resource.success(it) }
+        ?: malformed("updatedAt", "must be the verification's updatedAt, as it was read")
+
+/** One of the provider environments a verification can be in, any case. */
+fun rampEnvironment(raw: String): Resource<String> =
+    raw
+        .trim()
+        .uppercase()
+        .takeIf { it in RampKycEnvironments.ALL }
+        ?.let { Resource.success(it) }
+        ?: malformed("environment", "must be one of ${RampKycEnvironments.ALL}")
 
 fun OpsRampBlock.toDto() =
     RampBlockDto(
@@ -197,6 +222,7 @@ fun OpsRampSettings.toDto() =
         kycEnvironment = kycEnvironment.orEmpty(),
         kycWorkflowUser = kycWorkflowUser.orEmpty(),
         kycWorkflowMerchant = kycWorkflowMerchant.orEmpty(),
+        kycWorkflowRecovery = kycWorkflowRecovery.orEmpty(),
         merchantPortalUrl = merchantPortalUrl.orEmpty(),
         kycAttemptsPerDay = kycAttemptsPerDay ?: 0,
         kycPendingHours = kycPendingHours ?: 0,
@@ -306,6 +332,7 @@ fun UpdateRampSettingsRequest.toSettings(network: Network): Resource<OpsRampSett
             kycEnvironment = kycEnvironment?.trim()?.uppercase(),
             kycWorkflowUser = kycWorkflowUser?.trim(),
             kycWorkflowMerchant = kycWorkflowMerchant?.trim(),
+            kycWorkflowRecovery = kycWorkflowRecovery?.trim(),
             merchantPortalUrl = merchantPortalUrl?.trim(),
             kycAttemptsPerDay = kycAttemptsPerDay,
             kycPendingHours = kycPendingHours,

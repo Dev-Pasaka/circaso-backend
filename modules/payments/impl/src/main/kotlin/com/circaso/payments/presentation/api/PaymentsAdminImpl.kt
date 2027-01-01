@@ -3,6 +3,7 @@ package com.circaso.payments.presentation.api
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.payments.api.OpsOfferedPartner
 import com.circaso.payments.api.OpsPartnerCheck
+import com.circaso.payments.api.OpsPartnerKyc
 import com.circaso.payments.api.OpsPartnerLimits
 import com.circaso.payments.api.OpsPartnerRoute
 import com.circaso.payments.api.OpsPaymentPreviewAccess
@@ -18,10 +19,12 @@ import com.circaso.payments.domain.models.OfferedPartner
 import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PartnerCheck
+import com.circaso.payments.domain.models.PartnerStanding
 import com.circaso.payments.domain.models.PaymentSettings
 import com.circaso.payments.domain.models.RouteCheck
 import com.circaso.payments.domain.models.TopUpCheck
 import com.circaso.payments.domain.support.toView
+import com.circaso.payments.presentation.services.PartnerKycService
 import com.circaso.payments.presentation.services.PaymentsAdminService
 import com.circaso.shared.Network
 import com.circaso.shared.Resource
@@ -31,7 +34,11 @@ import java.time.Clock
 import java.util.UUID
 
 /** `payments:api`'s staff contract, over the service. */
-class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val clock: Clock) : PaymentsAdmin {
+class PaymentsAdminImpl(
+    private val payments: PaymentsAdminService,
+    private val checks: PartnerKycService,
+    private val clock: Clock,
+) : PaymentsAdmin {
     override suspend fun settings(network: Network): Resource<OpsPaymentSettings> =
         payments.settings(network).map { it.settings.toOps(it.offered) }
 
@@ -74,6 +81,9 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
         by: UUID,
     ): Resource<Boolean> = payments.setPreviewAccess(userId, network, enabled, by.toString())
 
+    override suspend fun partnerKyc(userId: UserId, network: Network): Resource<List<OpsPartnerKyc>> =
+        checks.standings(userId, network).map { standings -> standings.map { it.toOps() } }
+
     override suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck> =
         payments.checkPartner(name, network).map { it.toOps() }
 
@@ -91,6 +101,9 @@ class PaymentsAdminImpl(private val payments: PaymentsAdminService, private val 
             onRampOrdersAllowed = onRampOrdersAllowed,
             offered = offered.map { OpsOfferedPartner(it.name, it.isAvailable) },
         )
+
+    private fun PartnerStanding.toOps() =
+        OpsPartnerKyc(key.partner, state?.name, consentedAt, consentVersion, readAt, passedAt)
 
     private fun PartnerCheck.toOps() =
         OpsPartnerCheck(name, network, isAvailable, problem, routes.map { it.toOps() }, topUps?.toOps())

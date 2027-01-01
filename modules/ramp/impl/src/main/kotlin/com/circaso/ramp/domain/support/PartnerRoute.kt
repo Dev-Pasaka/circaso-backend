@@ -73,6 +73,8 @@ class PartnerRoute(private val findTopUps: () -> PartnerTopUps? = { null }, priv
                 PaymentErrorCodes.ORDER_IN_PROGRESS -> RampError.OrderInProgress
                 PaymentErrorCodes.ORDER_NOT_FOUND -> RampError.OrderNotFound
                 PaymentErrorCodes.ORDER_NOT_CANCELLABLE -> RampError.OrderNotCancellable
+                PaymentErrorCodes.PARTNER_KYC_CLOSED -> RampError.PartnerKycClosed
+                PaymentErrorCodes.PARTNER_KYC_UNAVAILABLE -> RampError.PartnerKycUnavailable
                 else -> error
             }
     }

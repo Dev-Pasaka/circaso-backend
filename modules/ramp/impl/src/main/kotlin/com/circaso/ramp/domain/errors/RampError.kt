@@ -31,6 +31,48 @@ sealed class RampError(
         ErrorKind.FORBIDDEN,
     )
 
+    /** Staff settle only an account held from its owner; this one isn't, or somebody just settled it. */
+    data object VerificationNotHeld : RampError(
+        "ramp.verification_not_held",
+        "There is no owner to keep on this account. Reload it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The held verification moved since staff read it: what they decided on may be another check. */
+    data object VerificationChanged : RampError(
+        "ramp.verification_changed",
+        "This verification changed since you opened it. Read it again before you decide.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** A reset would erase the owner's keys and the session their face is known from. */
+    data object VerificationHeld : RampError(
+        "ramp.verification_held",
+        "This account is held because somebody else may have verified it. Keep the owner instead of resetting it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Somebody was verified on this account; one ADMIN can't reset it alone. */
+    data object VerificationResetNeedsApproval : RampError(
+        "ramp.verification_reset_needs_approval",
+        "This account was verified before, so its reset has to be asked for and confirmed. Ask for it.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Asked for with a second ADMIN though one is enough. */
+    data object VerificationApprovalNotNeeded : RampError(
+        "ramp.verification_approval_not_needed",
+        "Nobody was verified on this account. You can reset it yourself.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The same code as [KycUnavailable], worded for staff: nothing was changed. */
+    data object VerificationUnreadable : RampError(
+        "ramp.kyc_unavailable",
+        "The identity provider can't be asked right now, so nothing was changed. Try again in a moment.",
+        ErrorKind.UPSTREAM,
+    )
+
     /** The identity provider can't be reached right now. */
     data object KycUnavailable : RampError(
         "ramp.kyc_unavailable",
@@ -46,6 +88,27 @@ sealed class RampError(
         "ramp.kyc_not_configured",
         "Identity verification isn't available yet. Try again later.",
         ErrorKind.UNAVAILABLE,
+    )
+
+    /** A recovery check of an account that was never verified for real, or whose verification staff have reset. */
+    data object RecoveryNothingToCompare : RampError(
+        "ramp.recovery_nothing_to_compare",
+        "This account was never verified, so we can't check that it's yours.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** The person has done their part of the recovery check, or it is answered: there is nothing to start. */
+    data object RecoveryCheckClosed : RampError(
+        "ramp.recovery_check_closed",
+        "This check is finished. There's nothing more to do for now.",
+        ErrorKind.CONFLICT,
+    )
+
+    /** Every attempt of the recovery case is used. */
+    data object RecoveryAttemptsExceeded : RampError(
+        "ramp.recovery_attempts_exceeded",
+        "You've used every try for this request.",
+        ErrorKind.RATE_LIMITED,
     )
 
     class KycAttemptsExceeded(retryAfterSeconds: Long) :
@@ -115,6 +178,18 @@ sealed class RampError(
         "ramp.email_unconfirmed",
         "Confirm your email to continue.",
         ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycClosed : RampError(
+        "ramp.partner_kyc_closed",
+        "Topping up this way isn't open to you yet.",
+        ErrorKind.FORBIDDEN,
+    )
+
+    data object PartnerKycUnavailable : RampError(
+        "ramp.partner_kyc_unavailable",
+        "We couldn't check your verification. Try again in a moment.",
+        ErrorKind.UPSTREAM,
     )
 
     data object PriceChanged : RampError(

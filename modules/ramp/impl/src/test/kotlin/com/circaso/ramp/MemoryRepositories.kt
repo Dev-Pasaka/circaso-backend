@@ -1,5 +1,6 @@
 package com.circaso.ramp
 
+import com.circaso.identity.api.RecoveryAnswer
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.api.QuoteId
@@ -36,10 +37,13 @@ import com.circaso.ramp.domain.models.PaymentsIssue
 import com.circaso.ramp.domain.models.PayoutIssue
 import com.circaso.ramp.domain.models.PayoutNumber
 import com.circaso.ramp.domain.models.Period
+import com.circaso.ramp.domain.models.PersonClaim
 import com.circaso.ramp.domain.models.PreviewAccess
 import com.circaso.ramp.domain.models.PricingSettings
 import com.circaso.ramp.domain.models.Quote
 import com.circaso.ramp.domain.models.RampSettings
+import com.circaso.ramp.domain.models.RecoveryCheck
+import com.circaso.ramp.domain.models.RecoveryVerdict
 import com.circaso.ramp.domain.models.RevenueWallet
 import com.circaso.ramp.domain.models.RoutingDecision
 import com.circaso.ramp.domain.models.RoutingFilter
@@ -64,6 +68,7 @@ import com.circaso.ramp.domain.models.TopUpState
 import com.circaso.ramp.domain.models.TopUpTarget
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.models.VerificationChange
+import com.circaso.ramp.domain.models.VerificationReason
 import com.circaso.ramp.domain.models.VerificationStatus
 import com.circaso.ramp.domain.models.VerifiedOutcome
 import com.circaso.ramp.domain.models.Withdrawal
@@ -88,6 +93,7 @@ import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.ReservationRepository
 import com.circaso.ramp.domain.repositories.RevenueWalletRepository
 import com.circaso.ramp.domain.repositories.RoutingLogRepository
@@ -1359,12 +1365,35 @@ class MemoryVerifications : VerificationRepository {
     override suspend fun ofSubject(subject: Subject) =
         rows.values.filter { it.subject == subject }.sortedBy { it.environment }
 
+    private val finished = mutableMapOf<Pair<Subject, KycEnvironment>, String>()
+
+    override suspend fun countFinished(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+    ) {
+        val key = subject to environment
+        val row = rows[key]?.takeIf { it.sessionId == sessionId && finished[key] != sessionId } ?: return
+        finished[key] = sessionId
+        rows[key] = row.copy(finishedChecks = row.finishedChecks + 1)
+    }
+
     override suspend fun save(verification: Verification) {
         val key = verification.subject to verification.environment
         val before = rows[key]
         rows[key] =
             verification.copy(
                 identityKey = before?.identityKey ?: verification.identityKey,
+                personKey = before?.personKey ?: verification.personKey,
+                approvedIn =
+                    if (before == null) verification.approvedIn else before.approvedBefore(verification.sessionId),
+                approvedAt =
+                    if (before == null || before.sessionId == verification.sessionId) {
+                        before?.approvedAt
+                    } else {
+                        before.approvedSessionAt
+                    },
+                finishedChecks = before?.finishedChecks ?: 0,
                 createdAt = before?.createdAt ?: verification.createdAt,
             )
     }
@@ -1380,14 +1409,7 @@ class MemoryVerifications : VerificationRepository {
         val isThere =
             row.status == change.status && row.reason == change.reason && row.isSubmitted == change.isSubmitted
         if (isThere) return null
-        val moved =
-            row.copy(
-                status = change.status,
-                reason = change.reason,
-                isSubmitted = change.isSubmitted,
-                checkedAt = at,
-                updatedAt = at,
-            )
+        val moved = row.movedTo(change, at)
         rows[subject to environment] = moved
         return moved
     }
@@ -1397,26 +1419,24 @@ class MemoryVerifications : VerificationRepository {
         environment: KycEnvironment,
         sessionId: String,
         identityKey: String?,
+        personKey: String?,
         at: Instant,
+        linkedSessions: Set<String>,
     ): VerifiedOutcome {
         val row =
             rows[subject to environment]?.takeIf { it.sessionId == sessionId } ?: return VerifiedOutcome.AlreadyThere
         if (row.status == VerificationStatus.VERIFIED) return VerifiedOutcome.AlreadyThere
-        val taken =
-            identityKey != null &&
-                rows.values.any {
-                    it.identityKey == identityKey &&
-                        it.environment == environment &&
-                        it.subject.kind == subject.kind &&
-                        it.subject != subject
-                }
-        if (taken) return VerifiedOutcome.IdentityInUse
+        if (isTaken(subject, environment, identityKey, personKey)) return VerifiedOutcome.IdentityInUse
+        if (!row.mayBecome(identityKey, personKey)) return VerifiedOutcome.IdentityChanged
         val verified =
             row.copy(
                 status = VerificationStatus.VERIFIED,
                 reason = null,
                 isSubmitted = false,
                 identityKey = identityKey ?: row.identityKey,
+                personKey = personKey ?: row.personKey,
+                approvedIn = row.approvedAgain(linkedSessions),
+                approvedAt = row.approvedSessionAt.takeIf { row.approvedAgain(linkedSessions) != sessionId },
                 sessionToken = null,
                 sessionUrl = null,
                 sessionExpiresAt = null,
@@ -1458,18 +1478,113 @@ class MemoryVerifications : VerificationRepository {
         }.sortedBy { it.subject.id }
         .take(limit)
 
-    override suspend fun delete(subject: Subject, environment: KycEnvironment) = rows.remove(subject to environment)
+    override suspend fun delete(subject: Subject, environment: KycEnvironment): Verification? {
+        finished.remove(subject to environment)
+        return rows.remove(subject to environment)
+    }
+
+    override suspend fun withoutPersonKey(
+        environment: KycEnvironment,
+        afterSubjectId: UUID?,
+        limit: Int,
+    ) = rows.values
+        .filter { it.environment == environment && it.identityKey != null && it.personKey == null }
+        .filter { afterSubjectId == null || it.subject.id > afterSubjectId }
+        .sortedBy { it.subject.id }
+        .take(limit)
+
+    override suspend fun byPersonKey(
+        kind: SubjectKind,
+        environment: KycEnvironment,
+        personKey: String,
+    ) = rows.values.firstOrNull {
+        it.subject.kind == kind && it.environment == environment && it.personKey == personKey
+    }
+
+    override suspend fun lock(subject: Subject) = ofSubject(subject)
+
+    private fun isTaken(
+        subject: Subject,
+        environment: KycEnvironment,
+        identityKey: String?,
+        personKey: String?,
+    ) = rows.values.any {
+        val isSame =
+            (identityKey != null && it.identityKey == identityKey) || (personKey != null && it.personKey == personKey)
+        isSame &&
+            it.environment == environment &&
+            it.subject.kind == subject.kind &&
+            it.subject != subject
+    }
+
+    override suspend fun settleHeld(
+        subject: Subject,
+        environment: KycEnvironment,
+        readAt: Instant,
+        settle: (Verification) -> Verification,
+    ): Verification? =
+        rows[subject to environment]
+            ?.takeIf { it.isHeldFromOwner && it.updatedAt == readAt }
+            ?.let(settle)
+            ?.also { rows[subject to environment] = it }
+
+    override suspend fun hold(
+        subject: Subject,
+        environment: KycEnvironment,
+        sessionId: String,
+        identityKey: String,
+        at: Instant,
+    ): VerifiedOutcome {
+        val row = rows[subject to environment] ?: return VerifiedOutcome.AlreadyThere
+        if (isTaken(subject, environment, identityKey, null)) return VerifiedOutcome.IdentityInUse
+        val held = VerificationChange(VerificationStatus.IN_REVIEW, VerificationReason.IDENTITY_UNCONFIRMED)
+        val moved = move(subject, environment, sessionId, held, at) ?: return VerifiedOutcome.AlreadyThere
+        val kept = moved.copy(identityKey = row.identityKey?.takeIf { row.wasVerified } ?: identityKey)
+        rows[subject to environment] = kept
+        return VerifiedOutcome.Moved(kept)
+    }
+
+    override suspend fun claimPerson(row: Verification, personKey: String): PersonClaim {
+        val key = row.subject to row.environment
+        val now = rows[key]
+        return when {
+            byPersonKey(row.subject.kind, row.environment, personKey) != null -> {
+                PersonClaim.TAKEN
+            }
+
+            now == null || now.identityKey != row.identityKey || now.personKey != null -> {
+                PersonClaim.CHANGED
+            }
+
+            else -> {
+                rows[key] = now.copy(personKey = personKey)
+                PersonClaim.CLAIMED
+            }
+        }
+    }
 }
 
-class MemoryBlocks : BlockRepository {
+class MemoryBlocks(private val verifications: MemoryVerifications) : BlockRepository {
     val rows = mutableListOf<Block>()
 
     override suspend fun ofUser(userId: UserId) = rows.firstOrNull { it.userId == userId }
 
-    override suspend fun isBlocked(userId: UserId, identityKey: String?) =
-        rows.any { it.userId == userId || (identityKey != null && it.identityKey == identityKey) }
+    override suspend fun isBlocked(userId: UserId, identityKeys: List<String>) =
+        rows.any { it.userId == userId || it.isOn(identityKeys) }
 
-    override suspend fun hasIdentity(identityKey: String) = rows.any { it.identityKey == identityKey }
+    override suspend fun ofIdentity(identityKeys: List<String>) = rows.firstOrNull { it.isOn(identityKeys) }
+
+    override suspend fun hasUnknownPersons() = rows.any { it.identityKey != null && it.personKey == null }
+
+    private fun Block.isOn(keys: List<String>) = identityKey in keys || personKey in keys
+
+    override suspend fun sourcesWithoutVerification() =
+        rows
+            .filter { it.identityKey != null }
+            .mapNotNull { it.sourceUserId }
+            .distinct()
+            .filter { verifications.rows[Subject.user(it) to KycEnvironment.LIVE]?.identityKey == null }
+            .sortedBy { it.value }
 
     override suspend fun add(block: Block): Boolean {
         val taken =
@@ -1478,6 +1593,12 @@ class MemoryBlocks : BlockRepository {
                     (block.identityKey != null && it.identityKey == block.identityKey)
             }
         if (!taken) rows += block
+        if (taken && block.personKey != null) {
+            rows.replaceAll {
+                val isNamedNow = it.identityKey == block.identityKey && it.personKey == null
+                if (isNamedNow) it.copy(personKey = block.personKey) else it
+            }
+        }
         return !taken
     }
 
@@ -1798,5 +1919,171 @@ class MemorySecuritySettings : SecuritySettingsRepository {
         if (version != row.version) return false
         row = settings.copy(version = version + 1, updatedAt = at)
         return true
+    }
+}
+
+class MemoryRecoveryChecks : RecoveryCheckRepository {
+    val rows = mutableMapOf<UUID, RecoveryCheck>()
+
+    override suspend fun find(caseId: UUID) = rows[caseId]
+
+    override suspend fun bySession(sessionId: String) = rows.values.firstOrNull { it.sessionId == sessionId }
+
+    override suspend fun reserve(
+        caseId: UUID,
+        account: UserId,
+        provider: String,
+        at: Instant,
+        abandonedBefore: Instant,
+    ): RecoveryCheck? {
+        val row = rows[caseId]
+        val reserved =
+            when {
+                row == null -> fresh(caseId, account, provider, at)
+
+                row.account != account -> null
+
+                row.answer == RecoveryAnswer.FAILED && !row.isLast -> again(row, provider, at)
+
+                row.isStarting &&
+                    row.updatedAt.isBefore(
+                        abandonedBefore,
+                    )
+                -> row.copy(provider = provider, updatedAt = at)
+
+                else -> null
+            }
+        return reserved?.also { rows[caseId] = it }
+    }
+
+    private val RecoveryCheck.isStarting: Boolean get() = isOpen && sessionId == null
+
+    private fun fresh(
+        caseId: UUID,
+        account: UserId,
+        provider: String,
+        at: Instant,
+    ) = RecoveryCheck(
+        caseId = caseId,
+        account = account,
+        answer = RecoveryAnswer.PENDING,
+        reason = null,
+        provider = provider,
+        sessionId = null,
+        sessionExpiresAt = null,
+        attempts = 1,
+        matchedKey = null,
+        hasRaisedDoubt = false,
+        checkedAt = at,
+        decidedAt = null,
+        createdAt = at,
+        updatedAt = at,
+    )
+
+    private fun again(
+        row: RecoveryCheck,
+        provider: String,
+        at: Instant,
+    ) = row.copy(
+        attempts = row.attempts + 1,
+        answer = RecoveryAnswer.PENDING,
+        provider = provider,
+        sessionId = null,
+        sessionExpiresAt = null,
+        decidedAt = null,
+        updatedAt = at,
+    )
+
+    override suspend fun attach(
+        reserved: RecoveryCheck,
+        sessionId: String,
+        expiresAt: Instant?,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[reserved.caseId]?.takeIf { it == reserved } ?: return null
+        val attached =
+            row.copy(
+                sessionId = sessionId,
+                sessionExpiresAt = expiresAt,
+                reason = null,
+                checkedAt = at,
+                updatedAt = at,
+            )
+        rows[row.caseId] = attached
+        return attached
+    }
+
+    override suspend fun release(reserved: RecoveryCheck, at: Instant) {
+        if (rows[reserved.caseId] != reserved) return
+        if (reserved.attempts == 1) {
+            rows.remove(reserved.caseId)
+        } else {
+            rows[reserved.caseId] =
+                reserved.copy(
+                    attempts = reserved.attempts - 1,
+                    answer = RecoveryAnswer.FAILED,
+                    decidedAt = at,
+                    updatedAt = at,
+                )
+        }
+    }
+
+    override suspend fun replaceSession(
+        check: RecoveryCheck,
+        sessionId: String,
+        expiresAt: Instant?,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[check.caseId]?.takeIf { it.sessionId == check.sessionId && it.isOpen && !it.isLast }
+        val replaced =
+            row?.copy(
+                attempts = row.attempts + 1,
+                sessionId = sessionId,
+                sessionExpiresAt = expiresAt,
+                updatedAt = at,
+            )
+        return replaced?.also { rows[check.caseId] = it }
+    }
+
+    override suspend fun settle(
+        caseId: UUID,
+        sessionId: String,
+        verdict: RecoveryVerdict,
+        at: Instant,
+    ): RecoveryCheck? {
+        val row = rows[caseId]?.takeIf { it.sessionId == sessionId } ?: return null
+        if (row.answer == verdict.answer && row.reason == verdict.reason) return null
+        val settled =
+            row.copy(
+                answer = verdict.answer,
+                reason = verdict.reason,
+                matchedKey = verdict.matchedKey,
+                hasRaisedDoubt = row.hasRaisedDoubt || verdict.raisesDoubt,
+                decidedAt = at.takeUnless { verdict.answer == RecoveryAnswer.PENDING },
+                checkedAt = at,
+                updatedAt = at,
+            )
+        rows[caseId] = settled
+        return settled
+    }
+
+    override suspend fun touch(caseId: UUID, at: Instant) {
+        rows[caseId]?.let { rows[caseId] = it.copy(checkedAt = at) }
+    }
+
+    override suspend fun open(
+        checkedBefore: Instant,
+        createdAfter: Instant,
+        limit: Int,
+    ) = rows.values
+        .filter { it.isOpen && it.sessionId != null }
+        .filter { it.checkedAt.isBefore(checkedBefore) && it.createdAt.isAfter(createdAfter) }
+        .sortedBy { it.checkedAt }
+        .take(limit)
+
+    override suspend fun forgetKeys(decidedBefore: Instant): Int {
+        val old = rows.values.filter { it.matchedKey != null && it.decidedAt?.isBefore(decidedBefore) == true }
+        old.forEach { rows[it.caseId] = it.copy(matchedKey = null) }
+        return old.size
     }
 }

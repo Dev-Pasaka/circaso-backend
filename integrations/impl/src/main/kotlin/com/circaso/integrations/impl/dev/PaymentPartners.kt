@@ -11,6 +11,8 @@ import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PartnerVerification
+import com.circaso.integrations.api.PartnerVerificationAsk
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PayoutAmount
 import com.circaso.integrations.api.PayoutAsk
@@ -99,6 +101,21 @@ class LocalPaymentPartner(
 
     override suspend fun limits(network: Network, route: PayoutRoute): Resource<PartnerLimits> =
         if (network == Network.TESTNET) Resource.success(LIMITS) else unavailable()
+
+    /** It checks nobody, and there is no page of its own to show. */
+    override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
+        if (network != Network.TESTNET) return unavailable()
+        return Resource.success(
+            PartnerVerification(
+                isOn = false,
+                passed = null,
+                required = null,
+                isLimitReached = false,
+                isInProgress = false,
+                pageUrl = null,
+            ),
+        )
+    }
 
     /** 130 shillings a USDC, with KES 5 and 0.1 USDC of fees inside; the side that wasn't typed is rounded for it. */
     override suspend fun quote(network: Network, ask: PayoutAsk): Resource<PartnerQuote> {

@@ -33,6 +33,7 @@ import com.circaso.payments.di.paymentsDatabaseSpec
 import com.circaso.payments.domain.models.OnRampChange
 import com.circaso.payments.domain.models.OnRampState
 import com.circaso.payments.domain.models.PaymentSettings
+import com.circaso.payments.domain.models.PreviewAccess
 import com.circaso.payments.domain.models.TopUp
 import com.circaso.payments.domain.ports.UsdcContracts
 import com.circaso.payments.domain.support.LiveTopUpLimits
@@ -50,6 +51,8 @@ import com.circaso.payments.domain.support.TopUpFlow
 import com.circaso.payments.domain.support.TopUpGate
 import com.circaso.payments.domain.support.TopUpRows
 import com.circaso.payments.domain.support.TopUpViews
+import com.circaso.payments.domain.support.TopUpWording
+import com.circaso.payments.domain.support.TopUpWordings
 import com.circaso.payments.domain.usecases.CancelTopUp
 import com.circaso.payments.domain.usecases.ConfirmTopUp
 import com.circaso.payments.domain.usecases.FindUnsettledTopUp
@@ -98,9 +101,22 @@ class TopUpHarness {
     val cashOutPrices = PriceRepositoryImpl(database)
     val settings = SettingsRepositoryImpl(database)
     val callRows = PartnerCallRepositoryImpl(database)
+    private val previews = PreviewAccessRepositoryImpl(database)
     private val transactor = DatabaseTransactor(database)
-    val partners = FakePartners("acme" to FakePaymentPartner().also { it.topUps = partner })
-    private val wordings = wordingsFor("acme")
+    val partners = FakePartners(
+            "acme" to FakePaymentPartner().also { it.topUps = partner },
+            "draft" to FakePaymentPartner().also { it.topUps = partner },
+            "cash-only" to FakePaymentPartner().also { it.topUps = partner },
+        )
+
+    /** Acme's words for topping up are approved; draft's aren't; and cash-only has words for cashing out alone. */
+    private val wordings =
+        TopUpWordings(
+            mapOf(
+                "acme" to TopUpWording(assertNotNull(wordingsFor("acme").of("acme")), isApproved = true),
+                "draft" to TopUpWording(assertNotNull(wordingsFor("draft").of("draft")), isApproved = false),
+            ),
+        )
 
     @Volatile
     var contract = FakePaymentPartner.USDC
@@ -118,7 +134,7 @@ class TopUpHarness {
     var boundKyc: PartnerKyc? = kyc
     val gate =
         TopUpGate(
-            PaymentGate(book, PreviewAccessRepositoryImpl(database)),
+            PaymentGate(book, previews),
             partners,
             wordings,
             accounts,
@@ -220,6 +236,8 @@ class TopUpHarness {
         assertNotNull(settings.update(row, null, "staff", clock.now, OnRampChange(state, names, orders)))
         clock.pass(Duration.ofSeconds(10))
     }
+
+    suspend fun previewed(userId: UserId) = previews.grant(PreviewAccess(userId, NETWORK, "staff", clock.now))
 
     suspend fun allowed(): Int = settings.load().getValue(NETWORK).onRampOrdersAllowed
 

@@ -3,6 +3,7 @@ package com.circaso.ramp.domain.ports
 import com.circaso.integrations.api.KycDocument
 import com.circaso.integrations.api.KycEnvironment
 import com.circaso.payments.api.CashOutOrder
+import com.circaso.payments.api.PartnerKycState
 import com.circaso.payments.api.TopUpView
 import com.circaso.ramp.api.MerchantId
 import com.circaso.ramp.domain.models.AppliedRate
@@ -53,6 +54,13 @@ interface FrameSender {
         network: Network,
         view: KycView,
     )
+
+    /** Tells the user that where they stand with a payment partner's own check changed on [network]. */
+    suspend fun partnerKycUpdated(
+        userId: UserId,
+        network: Network,
+        state: PartnerKycState,
+    )
 }
 
 /** Tells the people on call that something needs a person. Never carries an amount, a phone number or a credential. */
@@ -61,6 +69,18 @@ interface RampAlerts {
 
     /** Something the ramp does by itself couldn't be done and will be tried again: [what] and [reason], ids only. */
     fun stuck(what: String, reason: String)
+
+    /**
+     * [userId] passed our check and still can't be named to a payment partner. [problem] is our code (ops.md →
+     * "Somebody held before topping up"), and [other] the account it is about, when there is one.
+     */
+    fun partnerKycHeld(
+        userId: UserId,
+        problem: String,
+        other: UserId?,
+    ) {
+        stuck("partner kyc of user $userId", if (other == null) problem else "$problem $other")
+    }
 
     /** A merchant followed "This wasn't me": their withdrawals are locked and [cancelled] were cancelled (2026-11-24). */
     fun securityLocked(merchantId: MerchantId, cancelled: Int) {
@@ -103,6 +123,13 @@ interface IdentityKeys {
 
     /** The key for [document], or null when the server has no master key. */
     fun of(document: KycDocument): String?
+
+    /**
+     * The key for the person [document] belongs to: made from its country and their national ID number, so every
+     * document of theirs gives the same one. Null when the document gives no ID number (never the document's own
+     * number instead), or the server has no master key.
+     */
+    fun ofPerson(document: KycDocument): String?
 }
 
 /**

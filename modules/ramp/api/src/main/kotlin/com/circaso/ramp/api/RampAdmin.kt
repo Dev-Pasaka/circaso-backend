@@ -16,7 +16,8 @@ data class OpsMerchantWallet(val network: Network, val blockchain: String, val a
 /**
  * A subject's identity verification in one provider environment ([environment]: `SANDBOX` or `LIVE`; a network's
  * settings name the one it trusts). [status]: `PENDING`, `IN_REVIEW`, `VERIFIED`, `DECLINED` or `EXPIRED`; someone who
- * never started has none. [reason] is the ramp's own code (`document`, `identity_in_use`, `blocked`, …).
+ * never started has none. [reason] is the ramp's own code (`document`, `identity_in_use`, `blocked`,
+ * `identity_unconfirmed`, `identity_changed`, …).
  * [hasIdentity] says an identity key is held (a live approval); the key itself, like the document, never leaves the ramp.
  */
 data class OpsRampVerification(
@@ -29,6 +30,19 @@ data class OpsRampVerification(
     val startedAt: Instant?,
     val verifiedAt: Instant?,
     val updatedAt: Instant,
+    /**
+     * The verification is held from the person the account was verified as, so [RampAdmin.keepVerifiedUser] (or the
+     * merchant's) settles it and a reset is refused.
+     */
+    val canKeepOwner: Boolean,
+    /**
+     * Somebody was verified on this account, so its reset takes two ADMINs: [RampAdmin.resetUserVerification] refuses,
+     * and [RampAdmin.resetVerifiedUser] does it once the ops module has both. False while [canKeepOwner], which
+     * neither resets.
+     */
+    val resetNeedsApproval: Boolean,
+    /** Checks the provider decided, out of the five an account gets; after those only a reset gives it more. */
+    val finishedChecks: Int = 0,
 )
 
 /** A user barred from the ramp. [reason]: `OPS`, `REVERSAL`, or `IDENTITY` (they verified as a barred identity). */
@@ -127,6 +141,8 @@ data class OpsRampSettings(
     val kycWorkflowUser: String? = null,
     /** The provider's workflow for a merchant; empty: merchants can't be verified on this network yet. */
     val kycWorkflowMerchant: String? = null,
+    /** The provider's workflow for an account-recovery check (live only); empty: none can be started. */
+    val kycWorkflowRecovery: String? = null,
     /** The merchant portal's origin: where the provider's hosted page sends a merchant back to. */
     val merchantPortalUrl: String? = null,
     /** How many checks one person may start in a day (1 to 20). */
@@ -287,6 +303,9 @@ interface RampAdmin {
     /** Merchants, newest first; [before] is the last id of the previous page. */
     suspend fun merchants(before: MerchantId?, limit: Int): List<OpsMerchant>
 
+    /** Where a security notice to the merchant goes: the address they sign in with. Null: no such merchant. */
+    suspend fun merchantEmail(merchantId: MerchantId): String?
+
     /**
      * Partner approval: an `APPLIED` or `SUSPENDED` merchant becomes `APPROVED`. Approving twice changes nothing.
      * Refused with `ramp.merchant_kyc_required` while the merchant's identity isn't verified on a network whose ramp
@@ -373,7 +392,8 @@ interface RampAdmin {
 
     /**
      * Bars [userId] from the ramp, and with them the identity they verified with, so the same person can't come back
-     * on a new account. Barring someone already barred changes nothing and answers the block there is.
+     * on a new account. Barring someone already barred answers the block there is, and tries again to learn whose
+     * document it is where nobody could say.
      */
     suspend fun block(
         userId: UserId,
@@ -386,7 +406,10 @@ interface RampAdmin {
 
     /**
      * Removes a user's verification in [environment] (`SANDBOX` or `LIVE`), freeing the identity it holds, so the
-     * person can verify again on this account or another; true when there was one.
+     * person can verify again on this account or another; true when there was one. A reset hands the account to
+     * whoever verifies next, so it is refused with `ramp.verification_held` while [OpsRampVerification.canKeepOwner]
+     * ([keepVerifiedUser] comes first) and with `ramp.verification_reset_needs_approval` while
+     * [OpsRampVerification.resetNeedsApproval].
      */
     suspend fun resetUserVerification(
         userId: UserId,
@@ -400,6 +423,61 @@ interface RampAdmin {
         environment: String,
         by: UUID,
     ): Resource<Boolean>
+
+    /**
+     * Settles a user's held verification ([OpsRampVerification.canKeepOwner]) for the person the account was
+     * verified as: the new approval is dropped and the owner keeps the account, `VERIFIED` or `EXPIRED` as their own
+     * approval is at the provider now. [updatedAt] is the one staff read; `ramp.verification_changed` when it moved
+     * since, `ramp.verification_not_held` for any other row, and `ramp.kyc_unavailable`, with nothing changed, while
+     * the provider can't be asked. The row afterwards.
+     */
+    suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification>
+
+    /**
+     * The reset two ADMINs agreed on ([OpsRampVerification.resetNeedsApproval]); the caller holds their agreement. Only
+     * the verification as it was read at [updatedAt] is removed: `ramp.verification_changed` when it moved since, and
+     * `ramp.verification_held` whoever agrees. False when there is nothing left to remove, so it can be asked again.
+     */
+    suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean>
+
+    /**
+     * Whether [resetVerifiedUser] would remove something now, before a second ADMIN is asked: its errors (a
+     * verification that is gone has changed), or `ramp.verification_approval_not_needed` when one ADMIN is enough.
+     */
+    suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit>
+
+    /** The same for a merchant. `ramp.merchant_not_found` when there is no such merchant. */
+    suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit>
 
     /**
      * RO4 (2026-11-23): resolves an order in `REVIEW`, in either direction. [resolution] is one of

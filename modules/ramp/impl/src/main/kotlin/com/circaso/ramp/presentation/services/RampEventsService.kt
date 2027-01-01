@@ -20,6 +20,7 @@ import com.circaso.ramp.domain.usecases.RestoreSessions
 import com.circaso.ramp.domain.usecases.RunRechecks
 import com.circaso.ramp.domain.usecases.SettleFees
 import com.circaso.ramp.domain.usecases.SweepOrders
+import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
 import com.circaso.shared.Network
@@ -49,6 +50,7 @@ class RampEventsService(
     private val announceVerificationsUseCase: AnnounceVerifications,
     private val restoreSessionsUseCase: RestoreSessions,
     private val kesWithdrawals: KesWithdrawals,
+    private val sweepRecoveryChecks: SweepRecoveryChecks,
 ) {
     /** The webhook signing secret for a callback on the address ending in [callbackKey], or null. */
     suspend fun callbackSecret(callbackKey: String): String? = callbackSigningSecret(callbackKey)
@@ -69,7 +71,8 @@ class RampEventsService(
     suspend fun kycNotification(environment: KycEnvironment, sessionId: String): Resource<Unit> =
         handleKycNotification(environment, sessionId)
 
-    suspend fun sweepVerifications(): Int = sweepVerifications.invoke()
+    /** `ramp.sweep-verifications`: the unfinished verifications, then the unfinished recovery checks. */
+    suspend fun sweepVerifications(): Int = sweepVerifications.invoke() + sweepRecoveryChecks()
 
     /** `ramp.announce-verifications`: users' recent live verifications said again (the verified badge). */
     suspend fun announceVerifications(): Int = announceVerificationsUseCase()

@@ -82,16 +82,17 @@ class StaffRepositoryImpl(private val database: Database) : StaffRepository {
                 it[version] = staff.version + 1
             } > 0
         }
-
-    private fun ResultRow.toStaff() =
-        Staff(
-            id = this[StaffTable.staffId],
-            email = this[StaffTable.email],
-            role = StaffRole.valueOf(this[StaffTable.role]),
-            active = this[StaffTable.active],
-            addedBy = this[StaffTable.addedBy],
-            createdAt = this[StaffTable.createdAt],
-            updatedAt = this[StaffTable.updatedAt],
-            version = this[StaffTable.version],
-        )
 }
+
+/** Also read by the approvals, with the list locked while they decide. */
+internal fun ResultRow.toStaff() =
+    Staff(
+        id = this[StaffTable.staffId],
+        email = this[StaffTable.email],
+        role = StaffRole.valueOf(this[StaffTable.role]),
+        active = this[StaffTable.active],
+        addedBy = this[StaffTable.addedBy],
+        createdAt = this[StaffTable.createdAt],
+        updatedAt = this[StaffTable.updatedAt],
+        version = this[StaffTable.version],
+    )

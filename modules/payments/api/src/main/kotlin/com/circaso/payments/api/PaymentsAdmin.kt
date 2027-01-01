@@ -35,6 +35,9 @@ interface PaymentsAdmin {
         by: UUID,
     ): Resource<Boolean>
 
+    /** Where [userId] stood with each partner's identity check when it was last read. It asks no partner. */
+    suspend fun partnerKyc(userId: UserId, network: Network): Resource<List<OpsPartnerKyc>>
+
     /** Asks the partner now for its routes and limits. Reads only: never a quote or an order, and nobody is named. */
     suspend fun checkPartner(name: String, network: Network): Resource<OpsPartnerCheck>
 }
@@ -85,6 +88,19 @@ data class OpsPaymentPreviewAccess(
     val network: Network,
     val grantedBy: String?,
     val at: Instant,
+)
+
+/**
+ * [state] is a [PartnerKycState] the partner gave: `NOT_NEEDED`, `NEEDS_PAGE`, `PENDING`, `PASSED` or `LIMIT`; null when
+ * it was asked ([checkedAt]) and hasn't answered. [passedAt] is when we first saw it passed.
+ */
+data class OpsPartnerKyc(
+    val partner: String,
+    val state: String?,
+    val agreedAt: Instant,
+    val consentVersion: String,
+    val checkedAt: Instant,
+    val passedAt: Instant?,
 )
 
 /**

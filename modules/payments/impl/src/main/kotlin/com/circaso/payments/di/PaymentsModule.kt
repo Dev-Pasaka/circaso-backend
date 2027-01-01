@@ -11,6 +11,9 @@ import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
 import com.circaso.payments.api.PartnerKyc
+import com.circaso.payments.api.PartnerKycListener
+import com.circaso.payments.api.PartnerKycPolicy
+import com.circaso.payments.api.PartnerKycScreen
 import com.circaso.payments.api.PartnerTopUps
 import com.circaso.payments.api.PaymentOrdersAdmin
 import com.circaso.payments.api.PaymentsAdmin
@@ -21,6 +24,7 @@ import com.circaso.payments.data.repositories.CashOutRepositoryImpl
 import com.circaso.payments.data.repositories.ConsentRepositoryImpl
 import com.circaso.payments.data.repositories.DatabaseTransactor
 import com.circaso.payments.data.repositories.PartnerCallRepositoryImpl
+import com.circaso.payments.data.repositories.PartnerStandingRepositoryImpl
 import com.circaso.payments.data.repositories.PaymentsOutboxImpl
 import com.circaso.payments.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.payments.data.repositories.PriceRepositoryImpl
@@ -34,6 +38,7 @@ import com.circaso.payments.data.tables.ConsentsTable
 import com.circaso.payments.data.tables.OrderEventsTable
 import com.circaso.payments.data.tables.OrdersTable
 import com.circaso.payments.data.tables.PartnerCallsTable
+import com.circaso.payments.data.tables.PartnerKycTable
 import com.circaso.payments.data.tables.PreviewAccessTable
 import com.circaso.payments.data.tables.QuotesTable
 import com.circaso.payments.data.tables.SettingsTable
@@ -47,6 +52,7 @@ import com.circaso.payments.domain.ports.UsdcContracts
 import com.circaso.payments.domain.repositories.CashOutRepository
 import com.circaso.payments.domain.repositories.ConsentRepository
 import com.circaso.payments.domain.repositories.PartnerCallRepository
+import com.circaso.payments.domain.repositories.PartnerStandingRepository
 import com.circaso.payments.domain.repositories.PreviewAccessRepository
 import com.circaso.payments.domain.repositories.PriceRepository
 import com.circaso.payments.domain.repositories.SettingsRepository
@@ -64,6 +70,8 @@ import com.circaso.payments.domain.support.OrderAlerts
 import com.circaso.payments.domain.support.PartnerBells
 import com.circaso.payments.domain.support.PartnerCalls
 import com.circaso.payments.domain.support.PartnerChoice
+import com.circaso.payments.domain.support.PartnerKycGate
+import com.circaso.payments.domain.support.PartnerKycReads
 import com.circaso.payments.domain.support.PartnerReads
 import com.circaso.payments.domain.support.PartnerWordings
 import com.circaso.payments.domain.support.PaymentGate
@@ -76,10 +84,13 @@ import com.circaso.payments.domain.support.TopUpFlow
 import com.circaso.payments.domain.support.TopUpGate
 import com.circaso.payments.domain.support.TopUpRows
 import com.circaso.payments.domain.support.TopUpViews
+import com.circaso.payments.domain.support.TopUpWordings
+import com.circaso.payments.domain.usecases.AgreeToPartnerKyc
 import com.circaso.payments.domain.usecases.CancelCashOut
 import com.circaso.payments.domain.usecases.CancelTopUp
 import com.circaso.payments.domain.usecases.CheckCashOutNow
 import com.circaso.payments.domain.usecases.CheckPartner
+import com.circaso.payments.domain.usecases.CheckPartnerKyc
 import com.circaso.payments.domain.usecases.CheckTopUpNow
 import com.circaso.payments.domain.usecases.CompareCashOuts
 import com.circaso.payments.domain.usecases.ConfirmTopUp
@@ -89,9 +100,11 @@ import com.circaso.payments.domain.usecases.FindCashOutQuoteOwner
 import com.circaso.payments.domain.usecases.FindOpenCashOut
 import com.circaso.payments.domain.usecases.FindTopUpQuoteOwner
 import com.circaso.payments.domain.usecases.FindUnsettledTopUp
+import com.circaso.payments.domain.usecases.ForgetPartnerStandings
 import com.circaso.payments.domain.usecases.GetCashOut
 import com.circaso.payments.domain.usecases.GetCashOutOffer
 import com.circaso.payments.domain.usecases.GetConsent
+import com.circaso.payments.domain.usecases.GetPartnerKyc
 import com.circaso.payments.domain.usecases.GetSettings
 import com.circaso.payments.domain.usecases.GetStaffCashOut
 import com.circaso.payments.domain.usecases.GetStaffTopUp
@@ -104,10 +117,12 @@ import com.circaso.payments.domain.usecases.IsCashOut
 import com.circaso.payments.domain.usecases.IsPartnerRoute
 import com.circaso.payments.domain.usecases.IsTopUpOpen
 import com.circaso.payments.domain.usecases.ListCashOuts
+import com.circaso.payments.domain.usecases.ListPartnerStandings
 import com.circaso.payments.domain.usecases.ListPreviewAccess
 import com.circaso.payments.domain.usecases.ListStaffCashOuts
 import com.circaso.payments.domain.usecases.ListStaffTopUps
 import com.circaso.payments.domain.usecases.ListTopUps
+import com.circaso.payments.domain.usecases.OpenPartnerKycPage
 import com.circaso.payments.domain.usecases.PriceCashOut
 import com.circaso.payments.domain.usecases.PriceTopUp
 import com.circaso.payments.domain.usecases.PromptTopUp
@@ -122,15 +137,18 @@ import com.circaso.payments.domain.usecases.UpdateSettings
 import com.circaso.payments.domain.usecases.WatchUnsentConfirms
 import com.circaso.payments.presentation.api.CashOutDeposits
 import com.circaso.payments.presentation.api.PartnerCashOutImpl
+import com.circaso.payments.presentation.api.PartnerKycImpl
 import com.circaso.payments.presentation.api.PartnerTopUpsImpl
 import com.circaso.payments.presentation.api.PaymentOrdersAdminImpl
 import com.circaso.payments.presentation.api.PaymentsAdminImpl
 import com.circaso.payments.presentation.api.PaymentsPartnerNotifications
 import com.circaso.payments.presentation.api.TopUpOrdersAdminImpl
+import com.circaso.payments.presentation.events.IdentityEventHandler
 import com.circaso.payments.presentation.events.WalletEventHandler
 import com.circaso.payments.presentation.services.CashOutEventsService
 import com.circaso.payments.presentation.services.CashOutOfferService
 import com.circaso.payments.presentation.services.CashOutService
+import com.circaso.payments.presentation.services.PartnerKycService
 import com.circaso.payments.presentation.services.PaymentEventsService
 import com.circaso.payments.presentation.services.PaymentOrdersAdminService
 import com.circaso.payments.presentation.services.PaymentsAdminService
@@ -138,12 +156,12 @@ import com.circaso.payments.presentation.services.TopUpOrdersAdminService
 import com.circaso.payments.presentation.services.TopUpService
 import com.circaso.shared.EventSubscription
 import com.circaso.wallet.api.RampSaleDeposits
+import java.time.Clock
+import java.time.Duration
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
 import org.koin.dsl.module
-import java.time.Clock
-import java.time.Duration
 
 /** Schema `payments`: its tables, its outbox and its Flyway scripts. */
 internal val paymentsDatabaseSpec =
@@ -158,6 +176,7 @@ internal val paymentsDatabaseSpec =
                 QuotesTable,
                 OrdersTable,
                 OrderEventsTable,
+                PartnerKycTable,
             ),
         migrationsLocation = "classpath:db/payments",
         outbox = true,
@@ -230,11 +249,12 @@ fun paymentsModule(): Module =
         }
         cashOut(clock)
         topUp(clock)
+        partnerKyc(clock)
 
         // presentation
         single { PaymentsAdminService(get(), get(), get(), get(), get()) }
         single { PaymentEventsService(get(), get(), get()) }
-        single<PaymentsAdmin> { PaymentsAdminImpl(get(), clock) }
+        single<PaymentsAdmin> { PaymentsAdminImpl(get(), get(), clock) }
         single { ListStaffCashOuts(get()) }
         single { GetStaffCashOut(get(), get()) }
         single { CheckCashOutNow(get(), clock) }
@@ -416,4 +436,42 @@ private fun Module.topUp(clock: Clock) {
     single { CheckTopUpNow(get(), clock) }
     single { TopUpOrdersAdminService(get(), get(), get()) }
     single<TopUpOrdersAdmin> { TopUpOrdersAdminImpl(get()) }
+}
+
+/**
+ * A partner's own identity check (2027-01-01). Whether we stand behind a person ([PartnerKycPolicy]) and who hears of
+ * a move ([PartnerKycListener]) are the ramp's; without the first, nobody is named to a partner.
+ */
+private fun Module.partnerKyc(clock: Clock) {
+    single<PartnerStandingRepository> { PartnerStandingRepositoryImpl(get(named("payments.database"))) }
+    single { TopUpWordings.IN_FORCE }
+    single {
+        val koin = this
+        PartnerKycGate(
+            gate = get(),
+            partners = get(),
+            wordings = get(),
+            consents = get(),
+            accounts = get(),
+            emails = get(),
+            alerts = get(),
+            clock = clock,
+            policy = { koin.getOrNull<PartnerKycPolicy>() },
+        )
+    }
+    single {
+        val koin = this
+        PartnerKycReads(get(), get(), clock, listener = { koin.getOrNull<PartnerKycListener>() })
+    }
+    single { CheckPartnerKyc(get()) }
+    single { GetPartnerKyc(get()) }
+    single { AgreeToPartnerKyc(get(), get(), get(), clock) }
+    single { OpenPartnerKycPage(get(), get()) }
+    single { ListPartnerStandings(get()) }
+    single { ForgetPartnerStandings(get()) }
+    single { PartnerKycService(get(), get(), get(), get(), get(), get()) }
+    single { PartnerKycImpl(get()) }
+    single<PartnerKyc> { get<PartnerKycImpl>() }
+    single<PartnerKycScreen> { get<PartnerKycImpl>() }
+    single<EventSubscription>(named("payments.identity-events")) { IdentityEventHandler(get()).subscription() }
 }

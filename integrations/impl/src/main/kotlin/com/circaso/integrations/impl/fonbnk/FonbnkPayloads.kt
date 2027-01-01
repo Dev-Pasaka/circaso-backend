@@ -279,6 +279,41 @@ internal data class ReceiptMeta(val paymentChannelAdditionalInfo: String? = null
     override fun toString(): String = "ReceiptMeta(***)"
 }
 
+// ---- The person's check --------------------------------------------------------------------------------------------
+
+/**
+ * `GET /api/v2/user/kyc`: where somebody stands with Fonbnk's own identity check. Their word on a rejection is not
+ * read. [kycDocuments] and [kycSettings] are read only for whether there are any: both are empty when the check is off.
+ */
+@Serializable
+internal data class KycReply(
+    val passedKycType: String? = null,
+    /** An explicit null is "nothing needed"; a reply without the field says nothing at all, so it reads as [ABSENT]. */
+    val requiredKycType: String? = ABSENT,
+    val reachedKycLimit: Boolean? = null,
+    val currentKycStatus: String? = null,
+    val kycDocuments: List<KycEntry>? = null,
+    val kycSettings: List<KycEntry>? = null,
+    val kycUrls: KycUrls? = null,
+    val message: String? = null,
+) {
+    override fun toString(): String = "KycReply(***)"
+
+    companion object {
+        /** No level: what a field that isn't there is read as. */
+        const val ABSENT = ""
+    }
+}
+
+@Serializable
+internal data class KycEntry(val type: String? = null)
+
+/** Signed links, one per level. */
+@Serializable
+internal data class KycUrls(val advanced: String? = null) {
+    override fun toString(): String = "KycUrls(***)"
+}
+
 // ---- The webhook ---------------------------------------------------------------------------------------------------
 
 /** The kind of a delivery, read before its `data`, whose shape depends on it. */

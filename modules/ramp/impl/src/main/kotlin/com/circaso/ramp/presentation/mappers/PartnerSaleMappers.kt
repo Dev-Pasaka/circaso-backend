@@ -6,6 +6,9 @@ import com.circaso.payments.api.CashOutLimits
 import com.circaso.payments.api.CashOutOffer
 import com.circaso.payments.api.CashOutOrder
 import com.circaso.payments.api.CashOutQuote
+import com.circaso.payments.api.PartnerKycPage
+import com.circaso.payments.api.PartnerKycView
+import com.circaso.payments.api.PartnerKycWording
 import com.circaso.ramp.api.RampAmount
 import com.circaso.ramp.domain.models.Direction
 import com.circaso.ramp.domain.models.OrderView
@@ -22,6 +25,9 @@ import com.circaso.ramp.presentation.dto.ConsentStateDto
 import com.circaso.ramp.presentation.dto.DepositDto
 import com.circaso.ramp.presentation.dto.OrderResponse
 import com.circaso.ramp.presentation.dto.PartnerDto
+import com.circaso.ramp.presentation.dto.PartnerKycConsentDto
+import com.circaso.ramp.presentation.dto.PartnerKycPageResponse
+import com.circaso.ramp.presentation.dto.PartnerKycResponse
 import com.circaso.ramp.presentation.dto.PartnerLimitsDto
 import com.circaso.ramp.presentation.dto.QuoteResponse
 import com.circaso.shared.FiatAmount
@@ -151,3 +157,14 @@ fun CashOutConsent.toResponse() =
         text = text,
         shares = shares.map { it.name },
     )
+
+fun PartnerKycView.toResponse() =
+    PartnerKycResponse(
+        state = state.name,
+        partner = partnerName,
+        consent = consent?.toDto(),
+    )
+
+private fun PartnerKycWording.toDto() = PartnerKycConsentDto(version, title, text, shares.map { it.name })
+
+fun PartnerKycPage.toResponse() = PartnerKycPageResponse(state.name, url)

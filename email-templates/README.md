@@ -32,6 +32,9 @@ Three security emails, designed with circaso.com's look (ink on white, grey pane
 | `merchant-kes-withdrawal-requested.html` | `MERCHANT_KES_WITHDRAWAL_REQUESTED` | M-Pesa withdrawal requested from your FinoQ payment wallet | `AMOUNT`, `FEE`, `LABEL`, `NUMBER`, `TIME`, `LOCK_URL` |
 | `merchant-kes-withdrawal-paid.html` | `MERCHANT_KES_WITHDRAWAL_PAID` | Your M-Pesa withdrawal is complete | `AMOUNT`, `LABEL`, `NUMBER`, `RECEIPT`, `TIME`, `LOCK_URL` |
 | `merchant-kes-withdrawal-failed.html` | `MERCHANT_KES_WITHDRAWAL_FAILED` | Your M-Pesa withdrawal did not go through | `AMOUNT`, `LABEL`, `NUMBER`, `REASON`, `TIME`, `LOCK_URL` |
+| `reset-requested-owner.html` | `RESET_REQUESTED_OWNER` | A change to your Circaso ID check was requested | `CONFIRMABLE_FROM` |
+| `reset-requested-owner-now.html` | `RESET_REQUESTED_OWNER_NOW` | A change to your Circaso ID check was requested | none |
+| `reset-requested-admin.html` | `RESET_REQUESTED_ADMIN` | A reset was requested for a verified Circaso account | `REQUESTED_BY`, `CONFIRMABLE_FROM`, `EXPIRES_AT` |
 
 ## Create each one in Resend
 
@@ -50,6 +53,8 @@ The 17 `merchant-*` templates after `merchant-taken-offline.html` are the mercha
 ## Changing them
 
 Edit `build.ts` (wording is at the top, layout below), then run `bun run build.ts` here. It rewrites the three `.html` files and checks that the variables used in each file are exactly the ones declared, and that each file stays far below the size where Gmail clips mail. The support address (`support@circaso.com`) is a constant at the top of `build.ts`.
+
+**The three `reset-requested-*` emails (2027-01-01) are not in `build.ts` yet.** Add them there before the next run: it rewrites `templates.json` from its own list and would drop them from it (their `.html` files stay).
 
 ## Rules these follow
 

@@ -70,6 +70,7 @@ import com.circaso.ramp.domain.models.StaffFeeBand
 import com.circaso.ramp.domain.models.StaffOrder
 import com.circaso.ramp.domain.models.StaffOrderFilter
 import com.circaso.ramp.domain.models.StatementTotals
+import com.circaso.ramp.domain.models.Subject
 import com.circaso.ramp.domain.models.Verification
 import com.circaso.ramp.domain.support.Amounts
 import com.circaso.ramp.domain.support.WithdrawalExplorer
@@ -137,6 +138,8 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
             .getOrNull()
             .orEmpty()
             .map { it.toOps() }
+
+    override suspend fun merchantEmail(merchantId: MerchantId): String? = admin.merchantEmail(merchantId).getOrNull()
 
     override suspend fun approve(merchantId: MerchantId, by: UUID): Resource<OpsMerchant> =
         admin.decide(merchantId, approve = true, by = by.toString()).map { it.toOps() }
@@ -341,6 +344,52 @@ class RampAdminImpl(private val admin: RampAdminService, private val fees: Provi
         by: UUID,
     ): Resource<Boolean> = environmentOf(environment).flatMap { admin.resetMerchantVerification(merchantId, it) }
 
+    override suspend fun keepVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.user(userId), environment, updatedAt)
+
+    override suspend fun keepVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> = keepOwner(Subject.merchant(merchantId), environment, updatedAt)
+
+    override suspend fun resetVerifiedUser(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun resetVerifiedMerchant(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Boolean> =
+        environmentOf(environment).flatMap { admin.resetVerified(Subject.merchant(merchantId), it, updatedAt) }
+
+    override suspend fun checkVerifiedUserReset(
+        userId: UserId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> = environmentOf(environment).flatMap { admin.checkReset(Subject.user(userId), it, updatedAt) }
+
+    override suspend fun checkVerifiedMerchantReset(
+        merchantId: MerchantId,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<Unit> =
+        environmentOf(environment).flatMap { admin.checkReset(Subject.merchant(merchantId), it, updatedAt) }
+
+    private suspend fun keepOwner(
+        subject: Subject,
+        environment: String,
+        updatedAt: Instant,
+    ): Resource<OpsRampVerification> =
+        environmentOf(environment).flatMap { admin.keepOwner(subject, it, updatedAt) }.map { it.toOps() }
+
     override suspend fun resolve(
         orderId: RampOrderId,
         resolution: String,
@@ -374,6 +423,9 @@ internal fun Verification.toOps() =
         startedAt = startedAt,
         verifiedAt = verifiedAt,
         updatedAt = updatedAt,
+        canKeepOwner = isHeldFromOwner,
+        resetNeedsApproval = isResetByTwo && !isHeldFromOwner,
+        finishedChecks = finishedChecks,
     )
 
 /** A user's block for staff; an identity's own row is never listed. */
@@ -460,6 +512,7 @@ private fun RampSettings.toOps(offered: List<String>, offeredKyc: List<String>) 
         kycEnvironment = kycEnvironment.name,
         kycWorkflowUser = kycWorkflowUser,
         kycWorkflowMerchant = kycWorkflowMerchant,
+        kycWorkflowRecovery = kycWorkflowRecovery,
         merchantPortalUrl = merchantPortalUrl,
         kycAttemptsPerDay = kycAttemptsPerDay,
         kycPendingHours = kycPendingHours,
@@ -535,6 +588,7 @@ private fun OpsRampSettings.toDomain(current: RampSettings): Resource<RampSettin
             kycEnvironment = environment ?: current.kycEnvironment,
             kycWorkflowUser = kycWorkflowUser?.trim() ?: current.kycWorkflowUser,
             kycWorkflowMerchant = kycWorkflowMerchant?.trim() ?: current.kycWorkflowMerchant,
+            kycWorkflowRecovery = kycWorkflowRecovery?.trim() ?: current.kycWorkflowRecovery,
             merchantPortalUrl = merchantPortalUrl?.trim() ?: current.merchantPortalUrl,
             kycAttemptsPerDay = kycAttemptsPerDay ?: current.kycAttemptsPerDay,
             kycPendingHours = kycPendingHours ?: current.kycPendingHours,

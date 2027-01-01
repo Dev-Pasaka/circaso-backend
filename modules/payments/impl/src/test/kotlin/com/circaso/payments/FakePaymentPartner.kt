@@ -3,12 +3,15 @@ package com.circaso.payments
 import com.circaso.integrations.api.IntegrationError
 import com.circaso.integrations.api.MobileOperator
 import com.circaso.integrations.api.NewPartnerOrder
+import com.circaso.integrations.api.PartnerCheckLevel
 import com.circaso.integrations.api.PartnerLimits
 import com.circaso.integrations.api.PartnerOrder
 import com.circaso.integrations.api.PartnerOrderStatus
 import com.circaso.integrations.api.PartnerQuote
 import com.circaso.integrations.api.PartnerRefusal
 import com.circaso.integrations.api.PartnerReply
+import com.circaso.integrations.api.PartnerVerification
+import com.circaso.integrations.api.PartnerVerificationAsk
 import com.circaso.integrations.api.PaymentPartner
 import com.circaso.integrations.api.PaymentPartners
 import com.circaso.integrations.api.PayoutAsk
@@ -86,6 +89,20 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
         return pricing(ask)
     }
 
+    /** What the partner says of a person; a test changes it. */
+    @Volatile
+    var verifying: suspend (PartnerVerificationAsk) -> Resource<PartnerVerification> = {
+        Resource.success(verification())
+    }
+
+    val verified = CopyOnWriteArrayList<PartnerVerificationAsk>()
+
+    override suspend fun verification(network: Network, ask: PartnerVerificationAsk): Resource<PartnerVerification> {
+        reads += "verification $network"
+        verified += ask
+        return verifying(ask)
+    }
+
     /** What the partner was handed with each create. */
     val created = CopyOnWriteArrayList<NewPartnerOrder>()
 
@@ -147,6 +164,16 @@ class FakePaymentPartner(private val networks: Set<Network> = Network.entries.to
     }
 
     companion object {
+        /** Nobody has done anything there yet, and nothing is needed. */
+        fun verification(
+            isOn: Boolean = true,
+            passed: PartnerCheckLevel? = null,
+            required: PartnerCheckLevel? = null,
+            isLimitReached: Boolean = false,
+            isInProgress: Boolean = false,
+            pageUrl: String? = "https://partner.test/page",
+        ) = PartnerVerification(isOn, passed, required, isLimitReached, isInProgress, pageUrl)
+
         const val USDC = "0xAbCdEf0000000000000000000000000000000001"
 
         fun route(

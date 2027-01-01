@@ -17,6 +17,8 @@ For **Claude Code working in the Circaso mobile app** (Kotlin Multiplatform: one
 > 5. **Never say "you weren't charged"** unless `charge` is `NONE`.
 > 6. **R1's `onRamp.unsettledOrder`** is a purchase that ended while a payment for it may still turn up: ask about it before a new amount.
 > 7. All of it is in section 7, "Buying through a payment partner".
+>
+> **Added on 2027-01-01, the payment partner's identity check before topping up (R11, three new routes, one frame, two codes; additive). The backend is built and stays switched off until staff open it:** `GET /v1/ramp/partner-kyc` answers `OFF` for everyone, and an app that doesn't know it misses nothing. See section 7, "Before buying: the payment partner's identity check, R11".
 
 > **Changed on 2026-12-31, cash-out through a payment partner (one new route pair R10, new optional fields on R1, R2 and the order, new error codes; additive, nothing changes for people on the merchant route). The backend is built and stays switched off until staff open it:**
 > 1. **What it is.** For people staff open it to, "Sell USDC for M-Pesa" is paid by a company (the *partner*, first Fonbnk) instead of a Circaso merchant. Same routes (R1, R2, R4 to R7), same W4, same state names. **R1's `offRamp.route`** says which: `MERCHANT` (or missing: today's flow, untouched) or `PARTNER`. A person on the partner route never falls back to merchants.
@@ -793,7 +795,7 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `VERIFIED` | Done | Nothing: go on to buying. Once, right after: "You're verified." | — |
 | `DECLINED`, `canStart` true | Declined for something another try can fix | The line for `reason` below | "Try again" → R0 |
 | `DECLINED`, `canStart` false, `retryAt` set | Declined, and today's tries are used up | The line for `reason`, then "You can try again" + the time of `retryAt` | none until `retryAt` |
-| `DECLINED`, `canStart` false, no `retryAt` | Declined for good (`identity_in_use`, `blocked`, `not_approved`) | The line for `reason` below | "Contact support" |
+| `DECLINED` or `EXPIRED`, `canStart` false, no `retryAt` | Declined for good (`identity_in_use`, `blocked`, `not_approved`), or every check is used up (`checks_used_up`) | The line for `reason` below | "Contact support" |
 | `EXPIRED` | The check wasn't finished in time, or the ID has since expired | The line for `reason` below | "Verify again" → R0 (when `canStart`) |
 
 `blocked: true` on R1 wins over all of it: "You can't add money on Circaso. Contact support if you think this is a mistake.", with "Contact support" and no verify button.
@@ -809,10 +811,15 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `face_match` | "Your selfie didn't match the photo on your ID. Try again with your own ID." |
 | `declined` | "We couldn't verify your identity this time. Please try again." |
 | `not_approved` | "We couldn't verify your identity. Contact support for help." (no retry) |
+| `checks_used_up` | "We couldn't verify your identity. Contact support for help." (no retry; five checks were decided, and only staff can give more) |
 | `identity_in_use` | "This ID is already verified on another Circaso account. Sign in to that account, or contact support." (no retry) |
+| `identity_unconfirmed` (with `IN_REVIEW`) | "We're checking your details. This can take a little longer." (nothing to do but wait) |
+| `identity_changed` (with `IN_REVIEW`) | "We're checking your details. This can take a little longer." (the ID isn't the one the account was verified with; nothing to do but wait) |
 | `blocked` | "You can't add money on Circaso. Contact support if you think this is a mistake." (no retry) |
 | `session_expired` | "Your verification wasn't finished in time. Start again when you're ready." |
 | `resubmission_requested` | "We need one more thing to finish verifying you." |
+
+Since 2027-01-01 `not_approved` covers more declines (a blocklist, an attack on the camera, an age outside the limits). Nothing in the app changes: never say which, and offer support.
 
 An unknown `reason` (a newer backend): use the line for `declined` when `canStart`, else the one for `not_approved`.
 
@@ -1096,7 +1103,7 @@ Not sending at all gives `EXPIRED`. The dev server never offers it.
 
 **Status: ready; off everywhere until staff open it to a person.** The person pays the partner from **their own verified M-Pesa number**, and the partner sends USDC to their own Circaso wallet.
 
-**The flow.** R1 (`onRamp.route` is `PARTNER`) → identity verified (R0, as today) → R2 with `acceptsPartner: true` → R3 → R12 → the person enters their M-Pesa PIN → R13 → frames.
+**The flow.** R1 (`onRamp.route` is `PARTNER`) → identity verified (R0, as today) → the partner's own check (R11, next heading) → R2 with `acceptsPartner: true` → R3 → R12 → the person enters their M-Pesa PIN → R13 → frames.
 
 **R1** gains `onRamp`:
 
@@ -1158,7 +1165,7 @@ When a `...At` time arrives, read R4 again rather than switching the button on y
 
 | Code | When | Show |
 | --- | --- | --- |
-| `ramp.partner_kyc_required` (403) | R2, R3: the partner wants to check the person's identity on its own page | "Our payment partner needs to check your identity first." |
+| `ramp.partner_kyc_required` (403) | R2, R3: the partner wants to check the person's identity on its own page | "Our payment partner needs to check your identity first.", and open the R11 screen |
 | `ramp.partner_kyc_refused` (403) | R2, R3: the partner doesn't take this amount from this person now | The server's `message` |
 | `ramp.phone_unsupported` (400) | The account's number isn't a Safaricom one | The server's `message` |
 | `ramp.limit_exceeded` (400) | Outside the partner's live limits, on either side | The server's `message`; read R1 again |
@@ -1166,6 +1173,41 @@ When a `...At` time arrives, read R4 again rather than switching the button on y
 | `ramp.prompt_not_available` (409) | R12 when `actions` doesn't allow it | Read R4 |
 | `ramp.confirm_not_available` (409) | R13 too early, or the order moved | Read R4 |
 | `ramp.mpesa_code_invalid` (400), `ramp.mpesa_code_not_needed` (409) | R14 | The server's `message` |
+
+#### Before buying: the payment partner's identity check, R11 (2027-01-01)
+
+**READY, and off until staff open it.** Before somebody tops up through a company (first Fonbnk), that company may want to check who they are. They do it **on the company's own page**, opened from the app. Circaso sends it no ID and no photo. R2 and R3 answer `ramp.partner_kyc_required` until it is done, and agreeing to share details for **selling** doesn't count here.
+
+| Route | Answer (`data`) |
+| --- | --- |
+| `GET /v1/ramp/partner-kyc` | `{ state, partner, consent }` |
+| `POST /v1/ramp/partner-kyc/consent` `{ version }` (Idempotency-Key) | the same |
+| `GET /v1/ramp/partner-kyc/page` | `{ state, url }` |
+
+Scope `app`, with `X-Wallet-Network`. `partner` is the company's name to show, null while `OFF`. `consent` is there only when `state` is `CONSENT`: `{ version, title, text, shares }`, **shown as it comes, never copied into the app**.
+
+| `state` | Show |
+| --- | --- |
+| `OFF` | Nothing: topping up this way isn't offered to them |
+| `VERIFY_FIRST` | Circaso's own verification first (R0) |
+| `CONSENT` | The wording, and agree or close. Closing records nothing |
+| `NEEDS_PAGE` | "Continue with Fonbnk": opens the page |
+| `PENDING` | Fonbnk is checking. Keep "Continue with Fonbnk" too: a check that was opened and left is gone on with there |
+| `PASSED`, `NOT_NEEDED` | Ready to top up |
+| `HELD` | Circaso is looking at the account. "Contact support" |
+| `LIMIT` | No tries left at the company, and waiting gives none. "Contact support" |
+
+Treat a state you don't know as `HELD`.
+
+1. Ask for the page **on every tap**, and open `url` at once in the system's in-app browser (`SFSafariViewController`, Custom Tabs). Never keep, log, share or prefetch it. `url` is null when there is nothing to open: go by `state`.
+2. When the browser closes, read `GET /v1/ramp/partner-kyc` again, and then on the frame or a pull to refresh. The server asks the company at most every five seconds, so asking faster shows nothing new.
+3. Nothing comes back from the page to the app: a closed browser says nothing about how it went.
+
+**Frame** `ramp` / `partner_kyc.updated` `{ network, state }`, replayed like the ramp's others, never pushed. It comes when an answer moved the state, and never carries the link.
+
+**Errors:** `ramp.partner_kyc_closed` (403: not open to them; read the state again), `ramp.partner_kyc_unavailable` (502: try again; after `POST` the agreement is kept), `ramp.consent_outdated` (409: show the new wording), `ramp.kyc_required`, `ramp.email_unconfirmed` (the sign-in of "Selling through a payment partner"), `ramp.account_restricted`, `ramp.blocked`.
+
+`PASSED` here is about the person. One order can still need more, and says so itself.
 
 ### Group wallets (Spaces phase 2)
 

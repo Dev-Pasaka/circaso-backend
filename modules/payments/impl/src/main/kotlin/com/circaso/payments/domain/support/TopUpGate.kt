@@ -34,7 +34,7 @@ class TopUpPayer(val phone: PhoneNumber, val operator: MobileOperator) {
 class TopUpGate(
     private val gate: PaymentGate,
     private val partners: PaymentPartners,
-    private val wordings: PartnerWordings,
+    private val wordings: TopUpWordings,
     private val accounts: AccountDirectory,
     private val phones: VerifiedPhones,
     private val alerts: PaymentAlerts,
@@ -57,7 +57,9 @@ class TopUpGate(
         }
 
     fun offered(settings: PaymentSettings): List<String> =
-        settings.onRampPartners.filter { wordings.of(it) != null && partners.named(it)?.topUps != null }
+        settings.onRampPartners.filter {
+            wordings.shownIn(settings.onRampState, it) != null && partners.named(it)?.topUps != null
+        }
 
     /** The settings when nothing known about the person stops a new price or order on [network]. */
     suspend fun enter(userId: UserId, network: Network): Resource<PaymentSettings> {

@@ -21,6 +21,8 @@ import com.circaso.identity.domain.usecases.ListSupportAccounts
 import com.circaso.identity.domain.usecases.SuspendAccount
 import com.circaso.identity.domain.usecases.UnsuspendAccount
 import com.circaso.identity.presentation.api.SupportAccountsImpl
+import com.circaso.identity.presentation.mappers.signInEmail
+import com.circaso.identity.presentation.mappers.toAdmin
 import com.circaso.identity.presentation.services.SupportAccountService
 import com.circaso.integrations.api.SocialProvider
 import com.circaso.shared.PhoneNumber
@@ -119,6 +121,8 @@ class AccountAdminTest {
                     .type,
             )
             assertEquals(listOf("amina@example.com"), suspended.links.map { it.email })
+            assertEquals("amina@example.com", suspended.signInEmail(), "whole: the server sends a notice to it")
+            assertTrue("amina@example.com" !in suspended.toAdmin().toString(), "staff see it masked")
         }
 
     @Test

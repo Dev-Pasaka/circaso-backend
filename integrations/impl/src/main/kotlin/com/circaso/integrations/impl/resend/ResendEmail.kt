@@ -48,6 +48,20 @@ private data class SignInCodeVariables(
     @SerialName("MINUTES") val minutes: Int,
 )
 
+/** `reset-requested-owner`'s variable. */
+@Serializable
+private data class ResetOwnerVariables(
+    @SerialName("CONFIRMABLE_FROM") val confirmableFrom: String,
+)
+
+/** `reset-requested-admin`'s variables. */
+@Serializable
+private data class ResetAdminVariables(
+    @SerialName("REQUESTED_BY") val requestedBy: String,
+    @SerialName("CONFIRMABLE_FROM") val confirmableFrom: String,
+    @SerialName("EXPIRES_AT") val expiresAt: String,
+)
+
 /**
  * The merchant alerts' variables (2026-11-24), under the names their Resend templates use. One class for all of them:
  * each email fills exactly its own fields and the rest stay out of the body (null fields are not written), so a
@@ -317,7 +331,32 @@ private fun sendBody(
             )
         }
 
-        Email.RecoveryStarted, Email.RecoveryCompleted, Email.Welcome, Email.MerchantTakenOffline -> {
+        is Email.ResetRequestedOwner -> {
+            encode(
+                from,
+                to,
+                templateId,
+                ResetOwnerVariables(email.confirmableFrom),
+                ResetOwnerVariables.serializer(),
+            )
+        }
+
+        is Email.ResetRequestedAdmin -> {
+            encode(
+                from,
+                to,
+                templateId,
+                ResetAdminVariables(email.requestedBy, email.confirmableFrom, email.expiresAt),
+                ResetAdminVariables.serializer(),
+            )
+        }
+
+        Email.RecoveryStarted,
+        Email.RecoveryCompleted,
+        Email.Welcome,
+        Email.MerchantTakenOffline,
+        Email.ResetRequestedOwnerNow,
+        -> {
             encode(from, to, templateId, NoVariables, NoVariables.serializer())
         }
 

@@ -33,7 +33,7 @@ class TopUpChoice(
     private val reads: PartnerReads,
     private val contracts: RouteContracts,
     private val alerts: PaymentAlerts,
-    private val wordings: PartnerWordings,
+    private val wordings: TopUpWordings,
 ) {
     suspend fun forTopUp(network: Network, amount: TopUpAmount): Resource<TopUpPick> {
         var outside: TopUpLimits? = null
@@ -61,8 +61,10 @@ class TopUpChoice(
     }
 
     /** [partner] as far as [network] and its wording go. */
-    fun usable(name: String, network: Network): TopUpPartner? =
-        partners.named(name)?.takeIf { it.isAvailable(network) && wordings.of(name) != null }?.topUps
+    suspend fun usable(name: String, network: Network): TopUpPartner? {
+        val isShown = wordings.shownIn(settings.of(network).onRampState, name) != null
+        return partners.named(name)?.takeIf { isShown && it.isAvailable(network) }?.topUps
+    }
 
     /** The one way in: a partner that lists several isn't guessed about. */
     private suspend fun routeOf(

@@ -13,7 +13,7 @@ import com.circaso.payments.domain.models.TopUpState
 import java.time.Clock
 
 /** Top-ups and their prices as their person may see them, with what they may do about one now. */
-class TopUpViews(private val wordings: PartnerWordings, private val calls: PartnerCalls, private val clock: Clock) {
+class TopUpViews(private val wordings: TopUpWordings, private val calls: PartnerCalls, private val clock: Clock) {
     suspend fun of(order: TopUp): TopUpView {
         val made = calls.of(order.orderId)
         val actions = TopUpActions.of(order, made, clock.instant())
@@ -62,7 +62,7 @@ class TopUpViews(private val wordings: PartnerWordings, private val calls: Partn
 
     fun of(limits: TopUpLimits): TopUpLimitsView = limits.toView()
 
-    fun nameOf(partner: String): String = wordings.of(partner)?.partnerName ?: partner
+    fun nameOf(partner: String): String = wordings.nameOf(partner)
 
     private fun PriceFees.toView() = CashOutFees(inFiat.map { it.amount }, inCoin.map { it.amount })
 }

@@ -165,3 +165,18 @@ internal object Directions {
     const val CASH_OUT = "CASH_OUT"
     const val TOP_UP = "TOP_UP"
 }
+
+/** Where a person stands with a partner's own identity check, as the partner last said. Deleted with the account. */
+object PartnerKycTable : Table("payments.partner_kyc") {
+    val userId = javaUUID("user_id")
+    val partner = text("partner")
+    val network = text("network")
+    val state = text("state").nullable()
+    val consentVersion = text("consent_version")
+    val consentedAt = timestamp("consented_at")
+    val checkedAt = timestamp("checked_at")
+    val passedAt = timestamp("passed_at").nullable()
+    val createdAt = timestamp("created_at")
+    val updatedAt = timestamp("updated_at")
+    override val primaryKey = PrimaryKey(userId, partner, network)
+}

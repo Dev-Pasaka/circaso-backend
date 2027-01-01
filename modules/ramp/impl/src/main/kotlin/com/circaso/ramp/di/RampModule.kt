@@ -1,5 +1,6 @@
 package com.circaso.ramp.di
 
+import com.circaso.identity.api.RecoveryChecks
 import com.circaso.infrastructure.api.Config
 import com.circaso.infrastructure.api.DatabaseModuleSpec
 import com.circaso.infrastructure.api.Databases
@@ -17,6 +18,9 @@ import com.circaso.integrations.api.TreasuryCustody
 import com.circaso.payments.api.CashOutOrderListener
 import com.circaso.payments.api.CashOutPolicy
 import com.circaso.payments.api.PartnerCashOut
+import com.circaso.payments.api.PartnerKycListener
+import com.circaso.payments.api.PartnerKycPolicy
+import com.circaso.payments.api.PartnerKycScreen
 import com.circaso.payments.api.PartnerTopUps
 import com.circaso.payments.api.TopUpListener
 import com.circaso.ramp.api.Ramp
@@ -53,6 +57,7 @@ import com.circaso.ramp.data.repositories.PreviewAccessRepositoryImpl
 import com.circaso.ramp.data.repositories.PricingRepositoryImpl
 import com.circaso.ramp.data.repositories.QuoteRepositoryImpl
 import com.circaso.ramp.data.repositories.RampOutboxImpl
+import com.circaso.ramp.data.repositories.RecoveryCheckRepositoryImpl
 import com.circaso.ramp.data.repositories.ReservationRepositoryImpl
 import com.circaso.ramp.data.repositories.RevenueWalletRepositoryImpl
 import com.circaso.ramp.data.repositories.RoutingLogRepositoryImpl
@@ -98,6 +103,7 @@ import com.circaso.ramp.data.tables.PayoutNumbersTable
 import com.circaso.ramp.data.tables.PreviewAccessTable
 import com.circaso.ramp.data.tables.QuotesTable
 import com.circaso.ramp.data.tables.RealtimeTable
+import com.circaso.ramp.data.tables.RecoveryChecksTable
 import com.circaso.ramp.data.tables.ReservationsTable
 import com.circaso.ramp.data.tables.RevenueWalletsTable
 import com.circaso.ramp.data.tables.RoutingDecisionsTable
@@ -151,6 +157,7 @@ import com.circaso.ramp.domain.repositories.PayoutNumberRepository
 import com.circaso.ramp.domain.repositories.PreviewAccessRepository
 import com.circaso.ramp.domain.repositories.PricingSettingsRepository
 import com.circaso.ramp.domain.repositories.QuoteRepository
+import com.circaso.ramp.domain.repositories.RecoveryCheckRepository
 import com.circaso.ramp.domain.repositories.ReservationRepository
 import com.circaso.ramp.domain.repositories.RevenueWalletRepository
 import com.circaso.ramp.domain.repositories.RoutingLogRepository
@@ -174,6 +181,7 @@ import com.circaso.ramp.domain.support.FeeSweeps
 import com.circaso.ramp.domain.support.FloatWallets
 import com.circaso.ramp.domain.support.FloatWithdrawals
 import com.circaso.ramp.domain.support.Gates
+import com.circaso.ramp.domain.support.HeldIdentities
 import com.circaso.ramp.domain.support.KesWithdrawals
 import com.circaso.ramp.domain.support.MerchantAlerts
 import com.circaso.ramp.domain.support.MerchantInsights
@@ -182,13 +190,16 @@ import com.circaso.ramp.domain.support.MerchantStatsBook
 import com.circaso.ramp.domain.support.MerchantTopUps
 import com.circaso.ramp.domain.support.MerchantViews
 import com.circaso.ramp.domain.support.OrderFlow
+import com.circaso.ramp.domain.support.PartnerKycStandings
 import com.circaso.ramp.domain.support.PartnerRoute
 import com.circaso.ramp.domain.support.PayoutFees
+import com.circaso.ramp.domain.support.PersonKeys
 import com.circaso.ramp.domain.support.PinGuard
 import com.circaso.ramp.domain.support.Presence
 import com.circaso.ramp.domain.support.PricingBook
 import com.circaso.ramp.domain.support.ProviderBalancesReader
 import com.circaso.ramp.domain.support.PurchaseRouting
+import com.circaso.ramp.domain.support.RecoveryCheckBook
 import com.circaso.ramp.domain.support.Releases
 import com.circaso.ramp.domain.support.RoutingSimulator
 import com.circaso.ramp.domain.support.SaleFlow
@@ -207,16 +218,21 @@ import com.circaso.ramp.domain.support.WithdrawalSends
 import com.circaso.ramp.domain.usecases.AddPayoutNumber
 import com.circaso.ramp.domain.usecases.AddWithdrawalDestination
 import com.circaso.ramp.domain.usecases.AgreeToPartner
+import com.circaso.ramp.domain.usecases.AgreeToPartnerKyc
 import com.circaso.ramp.domain.usecases.AnnounceVerifications
 import com.circaso.ramp.domain.usecases.ApplyAsMerchant
 import com.circaso.ramp.domain.usecases.AskWhetherPaid
 import com.circaso.ramp.domain.usecases.BlockUser
 import com.circaso.ramp.domain.usecases.CallbackSigningSecret
+import com.circaso.ramp.domain.usecases.CanCheckRecovery
 import com.circaso.ramp.domain.usecases.CancelOrder
 import com.circaso.ramp.domain.usecases.CancelPartnerPurchase
 import com.circaso.ramp.domain.usecases.CancelPartnerSale
 import com.circaso.ramp.domain.usecases.ChangePin
+import com.circaso.ramp.domain.usecases.CheckVerifiedReset
+import com.circaso.ramp.domain.usecases.ConfirmPartnerKycStanding
 import com.circaso.ramp.domain.usecases.ConfirmPartnerPurchase
+import com.circaso.ramp.domain.usecases.ConfirmRecoveryMatch
 import com.circaso.ramp.domain.usecases.CreateQuote
 import com.circaso.ramp.domain.usecases.DecideMerchant
 import com.circaso.ramp.domain.usecases.EndSessions
@@ -228,7 +244,9 @@ import com.circaso.ramp.domain.usecases.GetCashOutStanding
 import com.circaso.ramp.domain.usecases.GetEarnings
 import com.circaso.ramp.domain.usecases.GetEngineSettings
 import com.circaso.ramp.domain.usecases.GetKesWithdrawal
+import com.circaso.ramp.domain.usecases.GetKnownPartnerKycStanding
 import com.circaso.ramp.domain.usecases.GetMerchant
+import com.circaso.ramp.domain.usecases.GetMerchantEmail
 import com.circaso.ramp.domain.usecases.GetMerchantPerformance
 import com.circaso.ramp.domain.usecases.GetMerchantSecurity
 import com.circaso.ramp.domain.usecases.GetMerchantSummary
@@ -236,12 +254,14 @@ import com.circaso.ramp.domain.usecases.GetMerchantVerification
 import com.circaso.ramp.domain.usecases.GetNotificationChoices
 import com.circaso.ramp.domain.usecases.GetOrder
 import com.circaso.ramp.domain.usecases.GetPartnerConsent
+import com.circaso.ramp.domain.usecases.GetPartnerKyc
 import com.circaso.ramp.domain.usecases.GetPartnerPurchase
 import com.circaso.ramp.domain.usecases.GetPartnerSale
 import com.circaso.ramp.domain.usecases.GetPricingSettings
 import com.circaso.ramp.domain.usecases.GetRampOverview
 import com.circaso.ramp.domain.usecases.GetRampStatus
 import com.circaso.ramp.domain.usecases.GetRates
+import com.circaso.ramp.domain.usecases.GetRecoveryResult
 import com.circaso.ramp.domain.usecases.GetRoutingDecision
 import com.circaso.ramp.domain.usecases.GetSecuritySettings
 import com.circaso.ramp.domain.usecases.GetSettings
@@ -259,6 +279,7 @@ import com.circaso.ramp.domain.usecases.HandlePaymentCallback
 import com.circaso.ramp.domain.usecases.HandlePayoutCallback
 import com.circaso.ramp.domain.usecases.HandleSaleTransfer
 import com.circaso.ramp.domain.usecases.HasOpenOrder
+import com.circaso.ramp.domain.usecases.KeepVerifiedOwner
 import com.circaso.ramp.domain.usecases.ListBlocks
 import com.circaso.ramp.domain.usecases.ListCollectionProviders
 import com.circaso.ramp.domain.usecases.ListKesWithdrawals
@@ -277,6 +298,7 @@ import com.circaso.ramp.domain.usecases.ListTopUps
 import com.circaso.ramp.domain.usecases.ListWithdrawalDestinations
 import com.circaso.ramp.domain.usecases.ListWithdrawals
 import com.circaso.ramp.domain.usecases.LockWithdrawals
+import com.circaso.ramp.domain.usecases.OpenPartnerKycPage
 import com.circaso.ramp.domain.usecases.PromptPartnerPurchase
 import com.circaso.ramp.domain.usecases.PruneRoutingLog
 import com.circaso.ramp.domain.usecases.QueueDailySummaries
@@ -291,6 +313,7 @@ import com.circaso.ramp.domain.usecases.RequestSecurityCode
 import com.circaso.ramp.domain.usecases.RequestSignInCode
 import com.circaso.ramp.domain.usecases.ResetMerchantVerification
 import com.circaso.ramp.domain.usecases.ResetVerification
+import com.circaso.ramp.domain.usecases.ResetVerifiedAccount
 import com.circaso.ramp.domain.usecases.ResolveOrder
 import com.circaso.ramp.domain.usecases.ResolveSession
 import com.circaso.ramp.domain.usecases.RestoreSessions
@@ -313,14 +336,17 @@ import com.circaso.ramp.domain.usecases.StartPartnerPurchase
 import com.circaso.ramp.domain.usecases.StartPartnerSale
 import com.circaso.ramp.domain.usecases.StartPasskeyRegistration
 import com.circaso.ramp.domain.usecases.StartPasskeySignIn
+import com.circaso.ramp.domain.usecases.StartRecoveryCheck
 import com.circaso.ramp.domain.usecases.StartStepUp
 import com.circaso.ramp.domain.usecases.StartTestPayout
 import com.circaso.ramp.domain.usecases.StartTopUp
 import com.circaso.ramp.domain.usecases.StartUserKyc
 import com.circaso.ramp.domain.usecases.StorePaymentAccount
 import com.circaso.ramp.domain.usecases.SweepOrders
+import com.circaso.ramp.domain.usecases.SweepRecoveryChecks
 import com.circaso.ramp.domain.usecases.SweepSales
 import com.circaso.ramp.domain.usecases.SweepVerifications
+import com.circaso.ramp.domain.usecases.TellPartnerKycMoved
 import com.circaso.ramp.domain.usecases.TellPartnerPurchaseMoved
 import com.circaso.ramp.domain.usecases.TellPartnerSaleMoved
 import com.circaso.ramp.domain.usecases.UnblockUser
@@ -334,6 +360,8 @@ import com.circaso.ramp.domain.usecases.WithdrawFloat
 import com.circaso.ramp.domain.usecases.WithdrawKes
 import com.circaso.ramp.presentation.api.CashOutOrderListenerImpl
 import com.circaso.ramp.presentation.api.CashOutPolicyImpl
+import com.circaso.ramp.presentation.api.PartnerKycListenerImpl
+import com.circaso.ramp.presentation.api.PartnerKycPolicyImpl
 import com.circaso.ramp.presentation.api.RampAdminImpl
 import com.circaso.ramp.presentation.api.RampCollectionNotifications
 import com.circaso.ramp.presentation.api.RampEngineAdminImpl
@@ -343,15 +371,18 @@ import com.circaso.ramp.presentation.api.RampRatesAdminImpl
 import com.circaso.ramp.presentation.api.RampRealtimeReplay
 import com.circaso.ramp.presentation.api.RampSaleDepositsImpl
 import com.circaso.ramp.presentation.api.RampSecurityAdminImpl
+import com.circaso.ramp.presentation.api.RecoveryChecksImpl
 import com.circaso.ramp.presentation.api.TopUpListenerImpl
 import com.circaso.ramp.presentation.controllers.merchantController
 import com.circaso.ramp.presentation.controllers.partnerConsentController
+import com.circaso.ramp.presentation.controllers.partnerKycController
 import com.circaso.ramp.presentation.controllers.partnerPurchaseController
 import com.circaso.ramp.presentation.controllers.rampController
 import com.circaso.ramp.presentation.events.WalletEventHandler
 import com.circaso.ramp.presentation.services.KesWithdrawalService
 import com.circaso.ramp.presentation.services.MerchantAuthService
 import com.circaso.ramp.presentation.services.MerchantService
+import com.circaso.ramp.presentation.services.PartnerKycService
 import com.circaso.ramp.presentation.services.PartnerPurchaseService
 import com.circaso.ramp.presentation.services.PartnerSaleService
 import com.circaso.ramp.presentation.services.RampAdminService
@@ -361,6 +392,7 @@ import com.circaso.ramp.presentation.services.RampOpsJobsService
 import com.circaso.ramp.presentation.services.RampRatesService
 import com.circaso.ramp.presentation.services.RampSecurityService
 import com.circaso.ramp.presentation.services.RampService
+import com.circaso.ramp.presentation.services.RecoveryCheckService
 import com.circaso.ramp.presentation.services.SaleDepositService
 import com.circaso.ramp.presentation.services.SecurityService
 import com.circaso.ramp.presentation.services.WithdrawalService
@@ -370,16 +402,16 @@ import com.circaso.shared.RealtimeModule
 import com.circaso.shared.WalletNetwork
 import com.circaso.wallet.api.RampSaleDeposits
 import com.circaso.web.RouteContributor
+import java.time.Clock
+import java.time.Duration
+import java.util.UUID
+import kotlin.random.Random
 import kotlinx.coroutines.withContext
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.core.scope.Scope
 import org.koin.dsl.module
 import org.slf4j.LoggerFactory
-import java.time.Clock
-import java.time.Duration
-import java.util.UUID
-import kotlin.random.Random
 
 /** Schema `ramp`: its tables, its Flyway scripts and its outbox. */
 internal val rampDatabaseSpec =
@@ -402,6 +434,7 @@ internal val rampDatabaseSpec =
                 RealtimeTable,
                 VerificationsTable,
                 BlocksTable,
+                RecoveryChecksTable,
                 OrderEventsTable,
                 EngineSettingsTable,
                 EngineSettingsHistoryTable,
@@ -504,6 +537,7 @@ fun rampModule(config: Config): Module =
         single<StatementRepository> { StatementRepositoryImpl(get(named("ramp.database"))) }
         single<InsightRepository> { InsightRepositoryImpl(get(named("ramp.database"))) }
         single<VerificationRepository> { VerificationRepositoryImpl(get(named("ramp.database"))) }
+        single<RecoveryCheckRepository> { RecoveryCheckRepositoryImpl(get(named("ramp.database"))) }
         single<BlockRepository> { BlockRepositoryImpl(get(named("ramp.database"))) }
         single<OrderEventRepository> { OrderEventRepositoryImpl(get(named("ramp.database"))) }
         single<EngineSettingsRepository> { EngineSettingsRepositoryImpl(get(named("ramp.database"))) }
@@ -573,6 +607,8 @@ fun rampModule(config: Config): Module =
             )
         }
         single<KycGate> { get<Verifications>() }
+        single { HeldIdentities(get(), get(), get(), get(), get(), get(), get(), get(), clock) }
+        single { RecoveryCheckBook(get(), get(), get(), get(), get(), get(), clock) }
         single { Gates(get(), get(), get()) }
         single { EngineBook(get(), get(), clock) }
         single { PricingBook(get(), get(), clock) }
@@ -772,16 +808,24 @@ fun rampModule(config: Config): Module =
         single { StartUserKyc(get(), get(), get()) }
         single { GetUserKyc(get(), get(), get()) }
         single { StartMerchantKyc(get(), get(), get()) }
-        single { HandleKycNotification(get(), get(), get()) }
+        single { HandleKycNotification(get(), get(), get(), get(), get()) }
         single { SweepVerifications(get(), get(), get(), clock) }
+        single { CanCheckRecovery(get()) }
+        single { StartRecoveryCheck(get(), get(), get(), get(), get(), clock) }
+        single { GetRecoveryResult(get(), get(), get()) }
+        single { ConfirmRecoveryMatch(get(), get()) }
+        single { SweepRecoveryChecks(get(), get(), clock) }
         single { GetUserVerifications(get(), get()) }
         single { GetMerchantVerification(get(), get()) }
         single { ListBlocks(get()) }
-        single { BlockUser(get(), get(), get(), clock) }
+        single { BlockUser(get(), get(), get(), get(), get(), get(), clock) }
         single { UnblockUser(get()) }
-        single { ResetVerification(get(), get(), get(), get(), get(), clock) }
+        single { ResetVerification(get()) }
         single { AnnounceVerifications(get(), get(), get(), get(), clock) }
         single { ResetMerchantVerification(get(), get()) }
+        single { KeepVerifiedOwner(get(), get()) }
+        single { ResetVerifiedAccount(get(), get()) }
+        single { CheckVerifiedReset(get(), get()) }
         single { ListKycProviders(get()) }
         single { CreateQuote(get(), get(), get(), get(), clock, get(), get()) }
         single { PurchaseRouting(get(), get(), get(), clock) }
@@ -871,6 +915,7 @@ fun rampModule(config: Config): Module =
         single { GetEarnings(get(), get(), get(), clock) }
         single { GetStatement(get(), clock) }
         single { ListMerchants(get(), get(), get(), get()) }
+        single { GetMerchantEmail(get()) }
         single { DecideMerchant(get(), get(), get(), get(), get(), get(), clock) }
         single { GetSettings(get(), get()) }
         single { UpdateSettings(get(), get(), get(), get(), clock) }
@@ -904,6 +949,7 @@ fun rampModule(config: Config): Module =
         // presentation
         single { PartnerSaleService(get(), get(), get(), get(), get()) }
         // Payments asks and tells these (E3): it never depends on the ramp.
+        partnerKyc(clock)
         single<CashOutPolicy> { CashOutPolicyImpl(get()) }
         single<CashOutOrderListener> { CashOutOrderListenerImpl(get()) }
         single { PartnerPurchaseService(get(), get(), get(), get(), get()) }
@@ -974,12 +1020,14 @@ fun rampModule(config: Config): Module =
                 get(),
                 get(),
                 get(),
+                get(),
             )
         }
         single { RampOpsJobsService(get(), get()) }
         single {
             RampAdminService(
                 listMerchants = get(),
+                getMerchantEmail = get(),
                 decideMerchant = get(),
                 getSettings = get(),
                 updateSettingsUseCase = get(),
@@ -998,6 +1046,9 @@ fun rampModule(config: Config): Module =
                 unblockUser = get(),
                 resetVerification = get(),
                 resetMerchantVerificationUseCase = get(),
+                keepVerifiedOwner = get(),
+                resetVerifiedAccount = get(),
+                checkVerifiedReset = get(),
                 resolveOrder = get(),
                 listStaffWithdrawals = get(),
             )
@@ -1014,10 +1065,12 @@ fun rampModule(config: Config): Module =
             val security = get<SecurityService>()
             val sales = get<PartnerSaleService>()
             val purchases = get<PartnerPurchaseService>()
+            val checks = get<PartnerKycService>()
             RouteContributor { route ->
                 route.rampController(ramp)
                 route.partnerConsentController(sales)
                 route.partnerPurchaseController(purchases)
+                route.partnerKycController(checks)
                 route.merchantController(auth, merchants, get(), security, get())
             }
         }
@@ -1033,6 +1086,9 @@ fun rampModule(config: Config): Module =
         single { RampRatesService(get(), get(), get()) }
         single<RampRatesAdmin> { RampRatesAdminImpl(get()) }
         single<CollectionNotifications> { RampCollectionNotifications(get()) }
+        // identity:api's RecoveryChecks, for account recovery (2026-12-31)
+        single { RecoveryCheckService(get(), get(), get(), get()) }
+        single<RecoveryChecks> { RecoveryChecksImpl(get()) }
         single<KycNotifications> { RampKycNotifications(get()) }
         single(named("ramp.replay")) { RealtimeModule(RampFrames.MODULE, RampRealtimeReplay(get())) }
         // The off-ramp: a confirmed W4 transfer that names a ramp order funds a sale (decision 2026-11-23).
@@ -1118,3 +1174,27 @@ private fun logSessions(tally: SessionTally) {
 
 private fun Scope.treasury(): TreasuryCustody? =
     getOrNull<TreasuryCustody>() ?: getOrNull<TreasuryCustody>(named(DEV_TREASURY))
+
+/** A payment partner's own identity check (2027-01-01): R11, and the two contracts payments looks up. */
+private fun Module.partnerKyc(clock: Clock) {
+    single { PersonKeys(get(), get(), get(), get(), get()) }
+    single { PartnerKycStandings(get(), get(), get(), get(), get(), get(), clock) }
+    single {
+        val koin = this
+        GetPartnerKyc { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single {
+        val koin = this
+        AgreeToPartnerKyc { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single {
+        val koin = this
+        OpenPartnerKycPage { koin.getOrNull<PartnerKycScreen>() }
+    }
+    single { GetKnownPartnerKycStanding(get()) }
+    single { ConfirmPartnerKycStanding(get()) }
+    single { TellPartnerKycMoved(get()) }
+    single { PartnerKycService(get(), get(), get(), get(), get(), get()) }
+    single<PartnerKycPolicy> { PartnerKycPolicyImpl(get()) }
+    single<PartnerKycListener> { PartnerKycListenerImpl(get()) }
+}

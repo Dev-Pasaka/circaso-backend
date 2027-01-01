@@ -65,6 +65,15 @@ enum class EmailTemplate {
     MERCHANT_SELL_COMPLETED,
     MERCHANT_TOPUP_RESULT,
     MERCHANT_DAILY_SUMMARY,
+
+    // Staff asked to reset an account that was verified before (2027-01-01): its owner and every ADMIN hear of it.
+
+    /** To the owner of an account whose reset waits: it can't happen before the time it says. */
+    RESET_REQUESTED_OWNER,
+
+    /** To the owner of an account whose reset can happen at any time. */
+    RESET_REQUESTED_OWNER_NOW,
+    RESET_REQUESTED_ADMIN,
 }
 
 /**
@@ -369,6 +378,26 @@ sealed interface Email {
         val earned: String,
     ) : Email {
         override val template = EmailTemplate.MERCHANT_DAILY_SUMMARY
+    }
+
+    /**
+     * Staff asked to reset the ID check of the owner's account (2027-01-01), at the earliest at [confirmableFrom], in
+     * words. It names nobody and gives no reason.
+     */
+    data class ResetRequestedOwner(val confirmableFrom: String) : Email {
+        override val template = EmailTemplate.RESET_REQUESTED_OWNER
+    }
+
+    data object ResetRequestedOwnerNow : Email {
+        override val template = EmailTemplate.RESET_REQUESTED_OWNER_NOW
+    }
+
+    /** The same request, to an ADMIN: [requestedBy] is the staff member's email. It doesn't say whose account. */
+    data class ResetRequestedAdmin(val requestedBy: String, val confirmableFrom: String, val expiresAt: String) :
+        Email {
+        override val template = EmailTemplate.RESET_REQUESTED_ADMIN
+
+        override fun toString(): String = "ResetRequestedAdmin"
     }
 }
 

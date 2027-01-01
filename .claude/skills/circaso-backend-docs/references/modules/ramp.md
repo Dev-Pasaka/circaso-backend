@@ -325,6 +325,7 @@ interface KycNotifications {                         // implemented by ramp, wir
 | `ramp.settings.kyc_environment` (database) | `SANDBOX` (TESTNET) \| `LIVE` (MAINNET) | Which Didit application a network's checks run in, and whose approvals it trusts |
 | `DIDIT_SANDBOX_API_KEY`, `DIDIT_SANDBOX_WEBHOOK_SECRET`, `DIDIT_LIVE_API_KEY`, `DIDIT_LIVE_WEBHOOK_SECRET` (secrets) | — | Per Didit application; both can be set at once, either may be absent |
 | `ramp.settings.kyc_workflow_user`, `kyc_workflow_merchant` (database) | workflow ids | Which Didit workflow each kind runs; edited in the admin; empty: that kind can't be verified on the network yet |
+| `ramp.settings.kyc_workflow_recovery` (database) | a workflow id | Which Didit workflow an account-recovery check runs, live only (mainnet's row first); empty, as it is seeded: none can be started |
 | `ramp.settings.merchant_portal_url`, `kyc_attempts_per_day`, `kyc_pending_hours` (database) | `https://merchants.circaso.com`, 3, 24 | The hosted flow's way back to the portal; the daily cap on new checks; how long a started check may stay unfinished |
 
 The `log` providers print what they were asked and answer with made-up references; `fake` records calls, and lets a test settle a payment or a transaction by hand.
@@ -548,6 +549,7 @@ CREATE TABLE ramp.settings (                             -- one row per network;
     kyc_required           boolean     NOT NULL,         -- staff's switch; never false on MAINNET (CHECK)
     -- V4: kyc_provider (didit), kyc_environment (SANDBOX | LIVE), kyc_workflow_user, kyc_workflow_merchant,
     --     merchant_portal_url, kyc_attempts_per_day (1..20, 3), kyc_pending_hours (1..672, 24)
+    -- V22: kyc_workflow_recovery ('': no recovery check can be started)
     callback_base_url      text        NOT NULL,         -- the public origin merchants' callback addresses are made on
     collections_provider   text        NOT NULL,         -- who sends the M-Pesa prompts (payhero); switched in the admin
     provider_fee_floor_minor bigint    NOT NULL DEFAULT 5000 CHECK (provider_fee_floor_minor >= 0),  -- V3: the least a merchant's service balance at the provider must hold to go online (KES minor units; 0: no check)
@@ -625,21 +627,48 @@ CREATE TABLE ramp.verifications (                        -- V4: who passed KYC f
     session_token      text,                             -- what the provider's SDK starts with; kept only while the check is unfinished
     session_url        text,                             -- the provider's hosted page for the same session
     session_expires_at timestamptz,
-    identity_key       text,                             -- HMAC of the approved document (live only); set with VERIFIED
+    identity_key       text,                             -- HMAC of the approved document (live only); set with VERIFIED, or when held
+    person_key         text,                             -- V21: HMAC of the country and national ID number: the same on every document
+    approved_session_id text,                            -- V22: the approval the account's face is known from; a later one moves it only when its face is linked; '' when it can't be named; null: nobody was verified here
     attempts           integer     NOT NULL DEFAULT 0,   -- sessions ever started
     attempt_day        date,                             -- the Nairobi day the count below is for
     attempts_on_day    integer     NOT NULL DEFAULT 0,   -- the daily cap
+    finished_checks    integer     NOT NULL DEFAULT 0,   -- V24: checks Didit decided, each once; five live ones and the person talks to support
+    finished_session_id text,                            -- V24: the last session counted in it
     started_at         timestamptz,
     checked_at         timestamptz NOT NULL,             -- when the provider was last asked: the sweep's order
-    verified_at        timestamptz,
+    verified_at        timestamptz,                      -- when the row's own session was approved; null again once that is taken back
     created_at         timestamptz NOT NULL,
     updated_at         timestamptz NOT NULL,
     PRIMARY KEY (subject_kind, subject_id, environment)
 );
 CREATE UNIQUE INDEX verifications_session_key ON ramp.verifications (session_id) WHERE session_id IS NOT NULL;
+CREATE UNIQUE INDEX verifications_person_key ON ramp.verifications (subject_kind, environment, person_key)
+    WHERE person_key IS NOT NULL;                                                               -- V21
 CREATE UNIQUE INDEX verifications_identity_key ON ramp.verifications (subject_kind, environment, identity_key)
     WHERE identity_key IS NOT NULL;                      -- one verified ramp user (and one merchant) per real identity
 CREATE INDEX verifications_open_idx ON ramp.verifications (checked_at) WHERE status IN ('PENDING', 'IN_REVIEW');
+
+CREATE TABLE ramp.recovery_checks (                      -- V22: account recovery's identity check; never a verification
+    case_id            uuid        PRIMARY KEY,          -- identity's recovery case; the provider is told recovery:<case_id>
+    account_id         uuid        NOT NULL,             -- the account asked for
+    answer             text        NOT NULL CHECK (answer IN ('PENDING', 'SAME', 'DIFFERENT', 'UNSURE', 'FAILED')),
+    reason             text,                             -- our own code; never the provider's text
+    provider           text        NOT NULL,
+    session_id         text,                             -- null while one is being started; its link is never stored
+    session_expires_at timestamptz,
+    attempts           integer     NOT NULL CHECK (attempts BETWEEN 1 AND 3),
+    matched_key        text,                             -- the account's key the person matched; forgotten 30 days on
+    raised_doubt       boolean     NOT NULL DEFAULT false, -- a reading showed somebody else or couldn't tell; never cleared
+    checked_at         timestamptz NOT NULL,
+    decided_at         timestamptz,
+    created_at         timestamptz NOT NULL,
+    updated_at         timestamptz NOT NULL,
+    CONSTRAINT recovery_checks_match_check CHECK (matched_key IS NULL OR answer = 'SAME')
+);
+CREATE UNIQUE INDEX recovery_checks_session_key ON ramp.recovery_checks (session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX recovery_checks_open_idx ON ramp.recovery_checks (checked_at) WHERE answer = 'PENDING';
+CREATE INDEX recovery_checks_matched_idx ON ramp.recovery_checks (decided_at) WHERE matched_key IS NOT NULL;
 
 CREATE TABLE ramp.merchant_credentials (                 -- sealed; never plaintext
     merchant_id  uuid        PRIMARY KEY,
@@ -731,13 +760,15 @@ CREATE INDEX commissions_merchant_idx ON ramp.commissions (merchant_id, earned_a
 CREATE TABLE ramp.blocks (                               -- V4
     block_id       uuid        PRIMARY KEY,
     user_id        uuid,                                 -- exactly one of the two is set (CHECK)
-    identity_key   text,                                 -- a KYC identity key (an HMAC), never a document number
+    identity_key   text,                                 -- an identity key or a person key (HMACs), never a number
     reason         text        NOT NULL,                 -- OPS | REVERSAL | IDENTITY (verified as a barred identity)
     note           text        NOT NULL DEFAULT '',      -- what staff wrote; never personal data
     source_user_id uuid,                                 -- on an identity row: the user whose block it came from
     created_by     text        NOT NULL,                 -- a staff id, or `system`
-    created_at     timestamptz NOT NULL
+    created_at     timestamptz NOT NULL,
+    person_key     text                                  -- V21: on an identity row, the person whose it is; null: unknown
 );
+CREATE INDEX blocks_person_idx ON ramp.blocks (person_key) WHERE person_key IS NOT NULL;      -- V21
 CREATE UNIQUE INDEX blocks_user_key ON ramp.blocks (user_id) WHERE user_id IS NOT NULL;
 CREATE UNIQUE INDEX blocks_identity_key ON ramp.blocks (identity_key) WHERE identity_key IS NOT NULL;
 CREATE INDEX blocks_source_idx ON ramp.blocks (source_user_id) WHERE source_user_id IS NOT NULL;
@@ -764,7 +795,8 @@ CREATE TABLE ramp.outbox (…);                                -- the shared DDL
 | --- | --- | --- |
 | `settings` | — | RO5 writes with `version = version + 1 WHERE version = ?`; 0 rows is a concurrent edit. Read through a 10-second cache per process; on a database error the last read stays in force |
 | `merchants` | — | The row is the lock for everything about a merchant's float: reservations and withdrawals take it `FOR UPDATE` first. Edits use `version` |
-| `verifications` | — (a staff reset deletes a row) | Every outcome moves a row by `updateReturning` guarded on its `session_id` and on not already being there, so a webhook, the sweep and a status read apply it once; `verifications_identity_key` refuses a second account on one identity, in the statement that would verify it |
+| `verifications` | — (a staff reset deletes a row) | Every outcome moves a row by `updateReturning` guarded on its `session_id` and on not already being there, so a webhook, the sweep and a status read apply it once; `verifications_identity_key` and `verifications_person_key` refuse a second account of one document or one person. A block and an approval lock the subject's rows first (`FOR UPDATE`), so neither misses the other. An approval locks its row and decides on it as it is whose keys it may replace and which session stands (`Verification`, the only place that rule is written), so another person's can never slip in |
+| `recovery_checks` | — | An attempt is taken by `insertIgnore`, or by an update guarded on `FAILED` and `attempts < 3`, before the provider is asked, and given back if it started nothing; the table refuses a fourth. Every answer is guarded on the `session_id` |
 | `merchant_credentials` | — | One row per merchant, replaced whole by RM5 and RM9 |
 | `quotes` | `expires_at`, purged by `ramp.purge-expired` | — |
 | `orders` | — (kept for the retention period) | R3 inserts with `insertIgnore` on `(quote_id, attempt)`: a repeat finds the quote's latest order. `orders_user_open_key` refuses a second open order. States move only by the transition guard, so two callbacks, a callback and the reconcile job, or two nodes can't both release. `orders_receipt_key` stops one M-Pesa payment from settling two orders |
@@ -798,7 +830,7 @@ CREATE TABLE ramp.outbox (…);                                -- the shared DDL
 | `ramp.expire-orders` | 30 s | An order unpaid 2 minutes after its prompt: **asks PayHero first**. `FAILED` or no payment → `EXPIRED` and the reservation `RELEASED`, in one transaction; `SUCCESS` → the normal verify and release; still `QUEUED` → left for the next run, and to `REVIEW` after 10 minutes. When the merchant's keys aren't available it changes nothing | Yes |
 | `ramp.reconcile` | 2 min | Orders stuck in `PAID`, `RELEASING`, `FUNDED` or `PAYING_OUT`: reads Circle and PayHero and applies what they say (a lost webhook or callback), retries a failed release with the same key, and alerts on anything in `REVIEW` or waiting on a locked merchant | Later (the first slice covers `RELEASING` through Circle's webhook and a manual re-read) |
 | `ramp.end-sessions` | 1 min | Merchants whose `online_until` passed (`WINDOW_ENDED`); a session whose keys this node doesn't hold is first restored from its working copy (2026-11-24), and only one with no usable copy is ended (`RESTART`, timed or open-ended, with an email). Also runs once as the app starts (`ramp.restore-sessions`, a `StartupJob`), before the scheduler. Renews open-ended sessions' marks; drops keys no open order needs. Open orders finish | Built (`RESTART` 2026-11-23) |
-| `ramp.sweep-verifications` | 2 min | Re-reads from the provider every `PENDING` verification not asked about in 5 minutes and every `IN_REVIEW` one not asked about in 30 (a lost webhook, an abandoned session). One the provider still calls unfinished after its time (`kyc_pending_hours`) is marked `EXPIRED`, and so is one whose provider can't be asked any more; while the provider is only out of reach nothing changes | Built 2026-11-22 |
+| `ramp.sweep-verifications` | 2 min | Re-reads from the provider every `PENDING` verification not asked about in 5 minutes and every `IN_REVIEW` one not asked about in 30 (a lost webhook, an abandoned session). One the provider still calls unfinished after its time (`kyc_pending_hours`) is marked `EXPIRED`, and so is one whose provider can't be asked any more; while the provider is only out of reach nothing changes. Then the open recovery checks, the same way (nothing older than 30 days; ended only when the provider says outright that the person hasn't finished), and matched keys older than 30 days are forgotten | Built 2026-11-22; recovery 2026-12-31 |
 | `ramp.purge-expired` | 5 min | Expired quotes; tomorrow's partitions and old ones for `realtime` and `outbox` | Yes |
 | `ramp.prune-routing` | 1 h | Deletes routing decisions older than each network and direction's `logRetentionDays` (90), 500 at a time | Built 2026-11-23 |
 
@@ -811,7 +843,7 @@ CREATE TABLE ramp.outbox (…);                                -- the shared DDL
 | `events:wallet` | `wallet.TransferConfirmed` with `rampOrderId` | Off-ramp: verifies the transfer and moves the order to `FUNDED` |
 | `events:wallet` | `wallet.TransferFailed` | Off-ramp: an order waiting on that transfer ends `FAILED` |
 | `events:identity` | `identity.AccountStatusChanged` | A suspended or blocked account: no new orders; a merchant goes offline |
-| `events:identity` | `identity.AccountDeleted` | Closes the user's quotes; keeps order records for the retention period (Open questions) |
+| `events:identity` | `identity.AccountDeleted` | **Not built:** the ramp doesn't hear it, and keeps its orders, verifications and blocks. What stays, and the proposal: [payments.md](payments.md) → "What a deletion leaves" |
 
 **From vendors** (through the integrations' notification interfaces, not a stream): `CollectionNotifications.onPaymentCallback` (and `onPayoutCallback` once a provider pays out: doorbells that start a status query), `KycNotifications.onStatusChanged` (ramp re-reads the decision, writes the verification, and refuses or blocks on a known identity key) and Circle's webhook for a developer-controlled wallet whose `refId` is an order (a release reaching the chain; a deposit into a merchant's wallet clears `rmp:float`).
 
@@ -968,15 +1000,134 @@ What the code does where it differs from, or settles, what is written above. Dec
 
 **The identity key, and why only live keeps one.** `HMAC-SHA256(secret, COUNTRY|TYPE|NUMBER)` as hex (`HmacIdentityKeys`). The parts are trimmed and upper-cased, inner whitespace collapsed in the country and the type, and everything but letters and digits removed from the number. The secret is derived, not a new secret: `HMAC-SHA256(RAMP_CREDENTIALS_MASTER_KEY, "ramp:identity-key:v1")`. **The master key must never change**: under another key the same document gives another identity key, so "one identity, one account" and every block by identity silently stop matching. The document is read from Didit once, on approval, and is never stored or logged. **In the sandbox no key is kept**: Didit's sandbox fabricates every document from one pinned sample identity (docs.didit.me → Sandbox testing), so a key there would make every tester the same person. One identity, one account and blocks by identity are therefore live-only; `verifications_identity_key` is unique on `(subject_kind, environment, identity_key)`, so one person may be one user **and** one merchant.
 
+**One person, one key** (2026-12-31). The identity key above is made from the document's own number, which on an ID card is the serial: a passport or a replaced card gave another key. `person_key` is made the same way from `COUNTRY|NATIONAL ID NUMBER` (digits and letters only, leading zeros dropped) under the label `ramp:person-key:v1`, so every document a person holds gives the same one. Both are computed on a live approval, both are claimed (`verifications_person_key` is unique like `verifications_identity_key`), and a block on either refuses. A barred person seen again has every key of theirs barred under the same source, so lifting the block lifts them all. No ID number (`KycDocument.nationalIdNumber` null) → `IN_REVIEW` `identity_unconfirmed`, never a fallback. On a first try staff reset it so another document can be tried; on an account that was verified before, the row still holds the owner's keys, so the reset is refused and staff keep the owner (below), who can then try another document. Verifications from before have no `person_key`, and until they do the same person on a different document is caught only by their old key.
+
+**An account keeps its person** (2026-12-31). An approval replaces the keys an account holds only when it is the same person's: an equal `person_key`, or, while the account has none, an equal `identity_key` (`Verification.mayBecome`, decided with the row locked). Otherwise nothing is written and the row goes to `IN_REVIEW` `identity_changed`, with an alert, for users and merchants alike. Starting a new check on an account that has only the older key first reads its person key from the old approval. While Didit can't be asked the start answers `ramp.kyc_unavailable` and opens nothing; if Didit answers and no longer shows the document, only the same document passes.
+
+*Only somebody who was really verified is kept.* `approved_session_id` (V22) names the live approval the account's face is known from, and a new check doesn't clear it. An account counts as verified with it, a `person_key` or a `verified_at` (`Verification.wasVerified`); the last two cover rows an older server writes during a deploy, which never fills the column. A first-timer held for `identity_unconfirmed` has a document key and none of those: barring them bars the document, but their next document may be another one, and there is nobody to recover. The migration fills the column from `session_id` for live rows with a `verified_at` that are `VERIFIED` or expired with their document, and with `''` ("verified, the session unknown") for every other live row with a key, except the `identity_unconfirmed` ones. An approval Didit takes back is no session to compare a face with; the account still keeps its person. Taking it back also clears `verified_at` (`Verification.movedTo`), so a "Kyc Expired" after it can't make the approval stand again.
+
+*The face stays the owner's.* The guard goes by the ID number, which a good forgery can carry. So when an account that was verified before is approved again, `approved_session_id` moves to the new session only if Didit ties the new face to the session it names (`Verification.approvedAgain`): a face match with the account's own reference and that `session_id`, said not to be blocklisted, with liveness and face match passed. Otherwise the person is verified all the same and nobody is refused; only the session a later recovery compares with stays the old one. What that costs an honest owner:
+
+| Case | The approved session | What the owner loses at a later recovery |
+| --- | --- | --- |
+| Unknown (`''`, or null on an account an older server verified) | becomes or stays `''`, whatever Didit links | `SAME`, for good: every case is `UNSURE` and an admin decides |
+| No match list, or one that doesn't name the session (left out, or crowded out of a full list) | stays the older one | nothing while Didit still links their face to the older one; otherwise `UNSURE` |
+| The older session can't be read at Didit any more | stays the older one, and can't be renewed | `SAME`, for good |
+| A chain of linked approvals | moves along, each linked to the one before | nothing |
+| Linked only to a session that was itself never linked, or to one before the current | stays the current one | as the second row |
+
+*Staff and held accounts* (2027-01-01). An account is **held from its owner** (`Verification.isHeldFromOwner`, `canKeepOwner` in the ops view) when it is `IN_REVIEW` with `identity_changed`, or with `identity_unconfirmed` where somebody was verified before (`wasVerified`): the newest approval may be a stranger's, and the row holds the owner's keys. A first try held for `identity_unconfirmed` has no owner and is reset as before. An ADMIN settles a held account with **keep the owner** (`HeldIdentities.keepOwner`; `POST /ops/ramp/users|merchants/{id}/verification/keep-owner`, ops.md). It drops the new approval and keeps the account's keys and `approved_session_id`. Didit is only read, for how the owner's own approval stands now:
+
+| Didit says of the approved session | The row becomes |
+| --- | --- |
+| Approved, for this account, with the document `identity_key` was made from | `VERIFIED` |
+| `Kyc Expired`, or approved with another document of the account's | `EXPIRED` `document_expired`: the owner verifies again, as they had to before |
+| Taken back or not known there any more, or no session can be named | `EXPIRED` `session_expired`, with no session: likewise. The keys stay, so anybody else is held again |
+| Nothing: it can't be asked | unchanged; `ramp.kyc_unavailable`, try again |
+
+In the first two the row names the owner's session again and `verified_at` is the date it had (`approved_at`, V23; where nobody knows it, the moment of the decision, which counts as recent). A webhook or sweep about the dropped session finds no row, or loses on the row's guard, so it is never held again for that session. The newcomer trying once more is a new session, and held again. No block is made or lifted. After a `VERIFIED` is written Didit is read once more, because an approval taken back between the read and the commit rang on a session the row didn't name yet; from then on the webhook finds the row. A second read that fails changes nothing and is the alert `kyc.keep_owner` `second_read_failed`: look at that approval in Didit's console, since nothing re-reads a verified row by itself. The decision names the `updated_at` staff read: a row that moved since answers `ramp.verification_changed`, one that isn't held from its owner answers `ramp.verification_not_held`.
+
+*The reset is refused* on a held account (`ramp.verification_held`, 409, users and merchants), decided under the row's lock. A warning wasn't enough: the reset erases the owner's keys and the approved session, and the account is then whoever verifies next, which may be the thief. Nothing is stuck by it: keeping the owner always works while Didit answers, and the row can be reset afterwards, by two ADMINs (or by one who waited, ops.md).
+
+*The reset takes two ADMINs where somebody was verified before* (2027-01-01; `Verification.isResetByTwo`, `resetNeedsApproval` in the ops view): any `LIVE` row that isn't held and has a person behind its keys, whatever its state. The plain reset answers `ramp.verification_reset_needs_approval` (409), decided under the row's lock, so a person verified in that very moment is seen. The ops module keeps the agreement and calls `RampAdmin.resetVerifiedUser` (or `…Merchant`) with the `updatedAt` that was read; the ramp removes that reading or nothing. A sandbox check is simulated and holds no keys, so one ADMIN resets it as before. The merchant hears of a request at `RampAdmin.merchantEmail`, a user at their sign-in address (ops.md).
+
+*How staff decide*, in Didit's own console, never by asking for documents over chat or email:
+
+1. Open the account in Didit by its reference, `user:<id>` or `merchant:<id>`, and put its approved sessions side by side. The newest is the held one. (Not tried on the live console yet: that it finds sessions by the reference, and how long it keeps the pictures.)
+2. Compare the faces, the names, the dates of birth and the ID numbers as printed on the pictures, not as Didit read them.
+3. Another face, or another name and date of birth: somebody else. **Keep the owner.** If a theft is likely, suspend the account as well; the block bars the person whose keys it holds, which is the owner.
+4. The same face, name and date of birth, and one ID number was read wrongly: the same person, misread. **Keep the owner**; there is no way to accept the new reading yet (decisions.md, 2027-01-01).
+   - The *newer* reading was wrong: tell them to verify again with a clear picture. That one passes.
+   - The *older* reading was wrong: they are held again every time, because the account keeps the wrong number. The way out is to keep the owner **and then reset**, which takes a second ADMIN, or 48 hours where there is none (ops.md → "Two ADMINs for one decision"). The risk: after a reset the account has no owner any more and belongs to whoever verifies next, so do it only when both sessions show the same person beyond doubt and the person who asks is the one in the pictures. Tell them to verify at once, and look at the new session in Didit afterwards.
+   - The owner's only document gives no ID number (`identity_unconfirmed` every time, the same face and name as before): they are held at every check too. The way out and its risk are the same: keep the owner, then reset. After that they are a first-timer, and are verified only once a document shows an ID number.
+5. Anything else, a poor picture, the older session gone, any doubt: **keep the owner**. It never gives the account away, and whoever is the owner can verify again.
+6. The reason says what was seen ("another face than the first approval"), never a name, a number or a date of birth: it is kept in the audit log. Copy nothing out of Didit.
+
+*For the recovery's staff slice.* `accountVerifiedAt` is null while the account is being verified again, after its approval was taken back, and after "keep the owner" where no approval stands. The 7-day recent-verification rule must treat null as recent (two ADMINs), never as "no recent verification".
+
+*Rolling back.* Settle the rows held from their owner first, each with "keep the owner". Older code re-reads every `IN_REVIEW` row, finds the approval and writes the newcomer's keys over the owner's; a settled row isn't `IN_REVIEW` any more and names the owner's session, so older code leaves it alone. While this count isn't 0, don't start older code (the first tries held for `identity_unconfirmed` are the re-key's note below); nor afterwards for long, since it has no guard and the next check by somebody else would replace the keys. During a rolling deploy settle nothing until the last old server is gone, and count again then. V23 only adds a column that older code ignores. **Never run a server with V22's code and without V23's**, not even beside a new one: it makes a new session the reference and leaves the earlier one's `approved_at` beside it, a date that is too old, which could skip the recovery's 7-day rule. Deploy V22 and V23 together, and roll back past both or neither.
+
+```sql
+SELECT count(*) FROM ramp.verifications
+WHERE environment = 'LIVE' AND status = 'IN_REVIEW'
+  AND (reason = 'identity_changed'
+    OR (reason = 'identity_unconfirmed'
+      AND (approved_session_id IS NOT NULL OR person_key IS NOT NULL OR verified_at IS NOT NULL)));
+```
+
+*Before the deploy*, how many accounts are mid-check, with an approval whose session is already forgotten (they keep their guard, but another document of the same person goes to staff, and a recovery check can't be `SAME`):
+
+```sql
+SELECT subject_kind, status, count(*)
+FROM ramp.verifications
+WHERE environment = 'LIVE' AND identity_key IS NOT NULL
+  AND NOT (status = 'VERIFIED' AND verified_at IS NOT NULL)
+  AND NOT (status = 'EXPIRED' AND reason IS NOT DISTINCT FROM 'document_expired' AND verified_at IS NOT NULL)
+  AND reason IS DISTINCT FROM 'identity_unconfirmed'
+GROUP BY subject_kind, status;
+```
+
+*Before the release*, look in Didit's console, live application: duplicate faces must be set to Review, not Decline, in the user and the merchant workflow, and must never decline in the recovery workflow. Also before it, read one real live approval through the new code: every KYC read, not only recovery's, now also parses `matches`, `warnings` and `session_id` in Didit's answer, and one of an unexpected shape would make the whole answer unreadable. Only pretend answers have been tried.
+
+**Recovery checks** (`RecoveryChecks` in identity:api, 2026-12-31). Identity asks whether the person who wants an account back is its owner: `canBeChecked` (somebody was verified live and a key is held), `start`, `result`, `stillMatches`. The session runs live under `kyc_workflow_recovery` with the reference `recovery:<caseId>`. `start` asks Didit for the link afresh each time (its answer for an unfinished session is the same one) and stores none; another session in its place counts as an attempt. **Don't connect `start` before I15 asks for proof of the SIM**: until then anyone who types a number could spend a paid check on its holder's account, and learn whether they were ever verified. Every reading ends in one of:
+
+| What came back | Answer |
+| --- | --- |
+| Approved document, liveness and face match; the ID number or the document is the account's; a face match with `user:<account>` in the session the account was approved in (`approved_session_id`, whatever was started since); no surprising match | `SAME` |
+| Another ID number, and another document | `DIFFERENT` |
+| The same document read with another ID number | `UNSURE` `keys_disagree` |
+| Another document, and no ID number on one side | `UNSURE` `not_comparable` |
+| No readable document | `UNSURE` `document_unreadable` |
+| No subject, or a check missing or not approved | `UNSURE` `checks_incomplete` |
+| A warning of Didit's other than having seen the person | `UNSURE` `document_doubted` |
+| A match with anybody but the account, this case, an earlier case of the same account that raised no doubt, or a merchant account verified as the same person; a blocklisted one, or one not said not to be; a full list, or a warning that names nobody | `UNSURE` `known_elsewhere` |
+| All of that right, and no face linked to the account's own approval | `UNSURE` `face_not_linked` |
+| The account's keys are gone (a staff reset) | `UNSURE` `nothing_to_compare` |
+| Declined, expired or unfinished | `FAILED` with the reason; another may be started, three in all |
+
+An owner whose account somebody else has started verifying again can still get `SAME`: the face is compared with the approved session, not the row's current one. Didit is asked once more whether it still stands by that approval, since nothing else would tell us.
+
+An earlier case of the same account is no surprise when it is over, was `SAME` or simply failed, and never raised a doubt. `raised_doubt` is set by any reading that was `DIFFERENT`, `UNSURE`, a failed face match or a screening hit, and is never cleared. An earlier `UNSURE` case is therefore still `known_elsewhere`: letting it pass would hide that the same face has tried with a forgery before.
+
+An `UNSURE` case settled by an ADMIN needs a recorded decision of its own in the staff slice; `stillMatches` stays strict and never says yes to it.
+
+An older account with no person key is compared through its old approval, which is read and not written down. `stillMatches` asks Didit again, needs `SAME` again and the matched key still on the account; false when Didit can't be asked. Codes: `ramp.recovery_nothing_to_compare` (409), `ramp.recovery_check_closed` (409), `ramp.recovery_attempts_exceeded` (429), and the two KYC ones below. The webhook and `ramp.sweep-verifications` serve both kinds of check. The local `log` provider gives no proofs, so there an answer is never `SAME`. **Not known until a live test:** whether Didit returns face matches every time and names their session (`matches[].session_id`), what an expired session still shows, whether a finished recovery session makes the person's later normal checks look like duplicates (and declines them, where a workflow declines duplicate faces), the price, and how long sessions are kept.
+
+**Re-keying the older rows** (`RekeyIdentities`; nothing runs or schedules it yet). For each live row it reads the approved document from Didit again, checks it is the one the old key was made from, and under the lock gives the row its person key. If any account or document of the person is barred, all their keys are, which bars a second account that trades today (`newlyBarred`). Nothing is removed. It reports what it can't settle: two accounts of one person (`sharing`), no ID number, a session Didit no longer shows, and which of those are barred. The order: (1) deploy and wait until no container runs the older code, because that code verifies a held person on its next read and can write a new `identity_key` beside an old `person_key`; (2) a dry run, whose report Pasaka approves; (3) the real run; (4) a second dry run, which should find only the unsettled. Rolling the code back is safe for blocks (the old keys are all still there) but would verify whoever is held: settle them first. The `sharing` accounts keep no person key, so if one of a pair is barred later, run the re-key again. A held person who is barred becomes `DECLINED` `blocked` on the next read; lifting the block doesn't undo that, so staff reset the verification too.
+
 **Statuses.** `PENDING` | `IN_REVIEW` | `VERIFIED` | `DECLINED` | `EXPIRED`; no row is `NONE`. (`PENDING` covers both a check the person hasn't finished and one they finished that Didit hasn't decided; `submitted` tells them apart, see "As built: submitted".) From Didit's exact strings: `Not Started`, `In Progress`, `Awaiting User` → `PENDING`; `Resubmitted` → `PENDING` with reason `resubmission_requested` (the same session reopens); `In Review` → `IN_REVIEW`; `Approved` → the approval path below; `Declined` → `DECLINED`; `Expired`, `Abandoned` → `EXPIRED` (`session_expired`); `Kyc Expired` → `EXPIRED` (`document_expired`: a verified person whose document has since expired must verify again). An unknown string is never guessed at. The ramp follows whatever Didit says now, so an approval a reviewer takes back un-verifies the subject.
 
-**Reason codes** (`verifications.reason`, the app's `reason`; never Didit's text): `document`, `document_expired`, `document_unreadable` (a live approval with no country, type or number: another document), `liveness`, `face_match`, `declined` (no check named), `not_approved` (a screening hit, never named to the person; no retry), `identity_in_use` (no retry), `blocked` (no retry), `session_expired`, `resubmission_requested`. Didit's reason is read from which feature declined (`id_verifications`, `liveness_checks`, `face_matches`, `aml_screenings`) and the `DOCUMENT_EXPIRED` risk.
+**Reason codes** (`verifications.reason`, the app's `reason`; never Didit's text): `document`, `document_expired`, `document_unreadable` (a live approval with no country, type or number: another document), `liveness`, `face_match`, `declined` (no check named), `not_approved` (a screening hit, a blocklist, an attack, somebody else's identity or an age outside the limits; never named to the person; no retry), `identity_in_use` (no retry), `blocked` (no retry), `identity_unconfirmed` (with `IN_REVIEW`: approved, but no ID number; staff decide), `identity_changed` (with `IN_REVIEW`: approved as somebody else than the account was verified as, or nobody can tell; staff decide), `session_expired`, `resubmission_requested`. Didit's reason is read from its risk codes and from which feature declined, in this order (`declineReasonOf`, 2027-01-01): a screening hit; a risk that ends it; `DOCUMENT_EXPIRED`; then the declined feature (`id_verifications`, `liveness_checks`, `face_matches`); then `declined`.
 
-**On approval** (`Verifications.approve`): in the sandbox, `VERIFIED` with no key. Live: no readable document → `DECLINED` `document_unreadable`; the key is barred (`blocks`) → `DECLINED` `blocked`, and a user is barred too (`blocks` row, reason `IDENTITY`, by `system`), in one transaction; otherwise `VerificationRepository.verify` claims the key under the unique index: the loser of the claim is `DECLINED` `identity_in_use` and nothing of theirs is written.
+**Which of Didit's risks end a check** (`DiditWarnings`, the one list of its codes, read from its documentation on 2027-01-01; the codes are matched exactly):
+
+| Kind | For example | Declined with it | Approved with it (`approvedPerson`) |
+| --- | --- | --- | --- |
+| Blocklist, the person's own face or document for certain; a match with `is_blocklisted` | `ID_DOCUMENT_IN_BLOCKLIST`, `FACE_IN_BLOCKLIST` | `not_approved`, at any level | `KNOWN_ELSEWHERE` |
+| Blocklist, a possible face, an address or a device (a household shares those) | `POSSIBLE_FACE_IN_BLOCKLIST`, `IP_ADDRESS_IN_BLOCKLIST`, `DEVICE_FINGERPRINT_IN_BLOCKLIST` | `not_approved`, unless only noted | `KNOWN_ELSEWHERE` |
+| A possible sanctions or politically exposed person hit | `POSSIBLE_MATCH_FOUND` | `not_approved` when the screening is `Declined`, or isn't `Approved` and the hit isn't only noted; otherwise it doesn't count | Nothing by itself |
+| Proven attack | `LIVENESS_FACE_ATTACK`, `INJECTION_ATTACK_DETECTED` | `not_approved`, at any level | `DOCUMENT_SUSPECT` |
+| Forgery, tampering, an automated device, a tie to an attack | `PORTRAIT_MANIPULATION_DETECTED`, `VIRTUAL_CAMERA_DETECTED`, `DEVICE_APP_TAMPERED`, `DEVICE_EMULATOR_DETECTED`, `DEVICE_DEBUGGER_ATTACHED`, `AUTOMATION_FRAMEWORK_DETECTED` | `not_approved`, unless only noted | `DOCUMENT_SUSPECT` |
+| The same face under another name or birthday | `DUPLICATED_FACE_NAME_MISMATCH`, `DUPLICATED_FACE_DOCUMENT_MISMATCH` | `not_approved`, unless only noted | `KNOWN_ELSEWHERE`, whatever the matches say |
+| Seen on another account | `POSSIBLE_DUPLICATED_USER`, `DUPLICATED_FACE` | `not_approved` only when it is what declined the session: one person may be a user and a merchant | `KNOWN_ELSEWHERE`, unless every match is the account's own |
+| Age | `MINIMUM_AGE_NOT_MET`, `AGE_BELOW_MINIMUM` | `not_approved`, unless only noted | `DOCUMENT_SUSPECT` |
+| **A code we don't know**, or an `ip_analyses` we can't read | | Counts for nothing: the check that failed gives the reason, with another try under the daily cap. Told to the people on call (ERROR) | `DOCUMENT_SUSPECT`, and the same alert |
+| Odd, often an honest mistake | `SCREEN_CAPTURE_DETECTED`, `DATA_INCONSISTENT` | Another try | `DOCUMENT_SUSPECT` |
+| Pictures, reading, similarity, network | `IMAGE_TOO_BLURRY`, `LOW_LIVENESS_SCORE`, `IP_LOCATION_NOT_ALLOWED` | Another try | `DOCUMENT_DOUBTED` on the document; nothing elsewhere |
+
+**In the log.** An unknown code is named only when it is capital letters and underscores; any other is counted as `withheld`, because a passport number looks like a code with digits. A decline is logged with our reason and the kinds above that ended it, and nothing else. An unknown code on a decline raises no doubt in a recovery check (`raised_doubt`); on a recovery's approval the answer stays `UNSURE`, as for any doubt.
+
+"Only noted" is Didit's `log_type` `information`: the workflow's setting for that risk is No action, so it didn't decline anybody. A `log_type` that is missing or new counts as a decline. Nobody is refused by us: these codes only decide what follows Didit's own decline, and a reviewer there can still approve the same session. A recovery check maps them to `NOT_APPROVED`.
+
+**On approval** (`Verifications.approve`): in the sandbox, `VERIFIED` with no key. Live, in one transaction that locks the subject's rows: no readable document → `DECLINED` `document_unreadable`; either key barred (`blocks`) → `DECLINED` `blocked`, a user is barred too (`blocks` row, reason `IDENTITY`, by `system`), and whichever of their keys wasn't barred is; no ID number → held, `IN_REVIEW` `identity_unconfirmed`, the document's key kept so barring them bars it; otherwise `VerificationRepository.verify` claims both keys, and the loser of a claim is `DECLINED` `identity_in_use` with nothing of theirs written; an account that holds another person's keys is held, `IN_REVIEW` `identity_changed`. A user barred while the check was open is verified, and their keys are barred with them.
 
 **Only the provider's own answer moves a verification.** The webhook, the app's status read and `ramp.sweep-verifications` all end in `Verifications.refresh`: read the decision from Didit (`KycProvider.decision`), check its `vendor_data` is the row's own reference, apply it through the repository's guards (`WHERE session_id = ? AND NOT (status = ? AND reason IS NOT DISTINCT FROM ?)`), and tell the user only when the row moved. So the same outcome is applied once, and an old session's late news never touches the session that replaced it.
 
-**Starting and resuming** (`Verifications.start`). The session's link (`session_token`, `session_url`, `session_expires_at`) is kept on the row while the check is unfinished and cleared on `VERIFIED`. R0 and RM3 answer the stored link while it works, without calling Didit; a new session is made only for no row, a `PENDING` whose link ran out, or a retryable `DECLINED`/`EXPIRED`. Each new session counts one attempt (`attempts`; `attempt_day` and `attempts_on_day` for the cap, by Nairobi day); `kyc_attempts_per_day` (3) refuses more with `ramp.kyc_attempts_exceeded` and `retryAt` at the next Nairobi midnight. Didit is asked for a link lasting `kyc_pending_hours` (`session_expiration_time`). A provider that needs nothing from the person (the local `log`) returns no link and is read at once, so a local run goes straight to `VERIFIED`.
+**Starting and resuming** (`Verifications.start`). The session's link (`session_token`, `session_url`, `session_expires_at`) is kept on the row while the check is unfinished and cleared on `VERIFIED`. R0 and RM3 answer the stored link while it works, without calling Didit; a new session is made only for no row, a `PENDING` whose link ran out, or a retryable `DECLINED`/`EXPIRED`. Each new session counts one attempt (`attempts`; `attempt_day` and `attempts_on_day` for the cap, by Nairobi day); `kyc_attempts_per_day` (3) refuses more with `ramp.kyc_attempts_exceeded` and `retryAt` at the next Nairobi midnight.
+
+**Five checks, and then support** (V24, 2027-01-01; **going ahead on the recommendation, Pasaka reviews later**). Each live check Didit really decided, approved or declined, counts once (`finished_checks`, `VerificationRepository.countFinished`, before the move and safe to repeat); one that expired, or is waiting, doesn't. After five (`Verification.MAX_FINISHED_CHECKS`) no new session starts: `canStart` is false with no `retryAt` and the reason `checks_used_up`, which is only said and never stored, so staff still see why the last one failed. R0 and RM3 then answer that state with no session, and Didit isn't asked. The fifth itself can still be resumed, reviewed or approved. **An account somebody was verified on has no such end** (`wasVerified`): its owner renews for years, and only the daily cap holds. It holds for users and merchants, and never in the sandbox. The way out is the staff reset, which deletes the row; one ADMIN does it, as nobody was verified there. "Keep the owner" keeps the count. Older rows start at 0.
+
+Didit is asked for a link lasting `kyc_pending_hours` (`session_expiration_time`). A provider that needs nothing from the person (the local `log`) returns no link and is read at once, so a local run goes straight to `VERIFIED`.
 
 **Routes as built.**
 
@@ -988,15 +1139,15 @@ What the code does where it differs from, or settles, what is written above. Dec
 - **RM2** gains `kyc` `{ status, required, canStart, reason, retryAt, submitted }` and `steps.kyc`; `missing` has `kyc` (before `approval`) while the network requires it and the merchant isn't verified. RM2 asks the provider while the merchant's check is unfinished (the portal reads it after the callback). Merchants get no frames.
 - **RM6** refuses with `ramp.merchant_setup_incomplete` and `details.fields: [{ field: "kyc" }]`; **the engine** takes no merchant who isn't verified in the order's network's environment where that network requires KYC (a merchant's trading window is one for both networks, so being online never stands in for being verified).
 - **Staff approval** (`RampAdmin.approve`, `DecideMerchant`): `ramp.merchant_kyc_required` (409, the networks named) while the merchant isn't `VERIFIED` on every network whose ramp is open (`PREVIEW` or `ON`) and requires KYC. A network that is `OFF` asks nothing yet; when it opens, RM6 and the engine keep an unverified merchant out.
-- **Ops gateway** (`ramp.read` for FINANCE and ADMIN, `ramp.manage` for ADMIN, every write audited with a reason): `GET /ops/ramp/users/{userId}/verification` → `{ userId, verifications: [ { environment, status, reason, provider, attempts, hasIdentity, startedAt, verifiedAt, updatedAt } ], blocked, block }`; `GET /ops/ramp/blocks?cursor=&limit=` → `{ blocks: [ { blockId, userId, reason, note, createdBy, createdAt } ], nextCursor }`; `POST /ops/ramp/blocks` `{ userId, reason }` (audit `user.ramp_block`); `DELETE /ops/ramp/blocks/{userId}?reason=` (`user.ramp_unblock`); `POST /ops/ramp/users/{userId}/verification/reset` and `POST /ops/ramp/merchants/{merchantId}/verification/reset` `{ environment, reason }` (`user.ramp_verification_reset`, `ramp_merchant.verification_reset`). The merchant list gains `verifications` and RO7's `merchant` gains `kyc`. RO5 reads and writes the identity settings (each left out on an update stays as it is) and answers `kycProviders`. No document, name or key is ever shown: `hasIdentity` only says a key is held.
+- **Ops gateway** (`ramp.read` for FINANCE and ADMIN, `ramp.manage` for ADMIN, every write audited with a reason): `GET /ops/ramp/users/{userId}/verification` → `{ userId, verifications: [ { environment, status, reason, provider, attempts, hasIdentity, startedAt, verifiedAt, updatedAt, canKeepOwner, resetNeedsApproval, finishedChecks } ], blocked, block }`; `GET /ops/ramp/blocks?cursor=&limit=` → `{ blocks: [ { blockId, userId, reason, note, createdBy, createdAt } ], nextCursor }`; `POST /ops/ramp/blocks` `{ userId, reason }` (audit `user.ramp_block`); `DELETE /ops/ramp/blocks/{userId}?reason=` (`user.ramp_unblock`); `POST /ops/ramp/users/{userId}/verification/reset` and `POST /ops/ramp/merchants/{merchantId}/verification/reset` `{ environment, reason }` (`user.ramp_verification_reset`, `ramp_merchant.verification_reset`); the same paths with `/keep-owner` `{ environment, updatedAt, reason }` (`user.ramp_verification_keep_owner`, `ramp_merchant.verification_keep_owner`, 2027-01-01). The merchant list gains `verifications` and RO7's `merchant` gains `kyc`. RO5 reads and writes the identity settings (each left out on an update stays as it is) and answers `kycProviders`. No document, name or key is ever shown: `hasIdentity` only says a key is held.
 
-**Blocks.** `ramp.blocks` rows name a user or an identity key, never both. Barring a user (`BlockUser`) also bars every identity key their verifications hold (`source_user_id` = the user), so the same person on a new account is refused at verification and barred. Lifting a user's block lifts the identity rows that came from it. A block is checked on R0, R1, R2 and R3 (`blocks.isBlocked(userId, their identity key)`). **The reset** is staff's way out of a dead end (a lost account holding the identity; a decline that can't be retried): it deletes the row and frees the key, and never lifts a block. `ramp.UserBlocked` is not published yet.
+**Blocks.** `ramp.blocks` rows name a user or an identity key, never both. Barring a user (`BlockUser`) also bars every identity key and person key their verifications hold (`source_user_id` = the user, `person_key` = whose document it is, V21), so the same person on a new account is refused at verification and barred. Lifting a user's block lifts the identity rows that came from it. A block is checked on R0, R1, R2 and R3 (`blocks.isBlocked(userId, their identity key)`). **The reset** is staff's way out of a dead end (a lost account holding the identity; a decline that can't be retried): it deletes the row and frees the key, never lifts a block, and is refused while the row is held from its owner. `ramp.UserBlocked` is not published yet.
 
-**Settings** (V4, seeded, validated in `UpdateSettings`, audited by name in RO5): `kyc_required` (unchanged; never false on MAINNET), `kyc_provider` (one of the offered names: `didit` everywhere, `log` on a local run only, where it is also the seed), `kyc_environment`, `kyc_workflow_user` and `kyc_workflow_merchant` (seeded on TESTNET with the sandbox's `a3cb5782-d5c1-4c35-832d-ed373d80a0ea` and `dabdb52a-b4bc-435a-b2bf-a636bb17bad6`; empty on MAINNET until the live workflows exist), `merchant_portal_url` (an origin), `kyc_attempts_per_day` (1 to 20, default 3), `kyc_pending_hours` (1 to 672, default 24).
+**Settings** (V4, seeded, validated in `UpdateSettings`, audited by name in RO5): `kyc_required` (unchanged; never false on MAINNET), `kyc_provider` (one of the offered names: `didit` everywhere, `log` on a local run only, where it is also the seed), `kyc_environment`, `kyc_workflow_user` and `kyc_workflow_merchant` (seeded on TESTNET with the sandbox's `a3cb5782-d5c1-4c35-832d-ed373d80a0ea` and `dabdb52a-b4bc-435a-b2bf-a636bb17bad6`; empty on MAINNET until the live workflows exist), `kyc_workflow_recovery` (V22; empty everywhere until Didit's exists), `merchant_portal_url` (an origin), `kyc_attempts_per_day` (1 to 20, default 3), `kyc_pending_hours` (1 to 672, default 24).
 
 **Didit, as built** (`integrations/impl/.../didit/`). `DiditKyc` over `HttpClients.named("didit-sandbox")` and `"didit-live"`, base `https://verification.didit.me`, `x-api-key`: `POST /v3/session/` (`workflow_id`, `vendor_data`, `callback?`, `session_expiration_time?`; never retried by the client) and `GET /v3/session/{id}/decision/` (the V3 plural arrays only). `KycProviders` binds every provider at once (`OfferedKyc`); an environment with no key answers `IntegrationError.NotConfigured`. `DiditWebhook` is the vendor `didit` at `/v1/hooks/didit` for both environments: the delivery's `environment` picks the secret; `X-Signature-V2` (HMAC-SHA256 hex over the canonical JSON: keys sorted by code point, compact, Unicode unescaped, whole floats as integers) is checked first and `X-Signature` over the raw bytes is the fallback; `X-Signature-Simple` is never accepted; the `-Previous` headers are accepted during a secret rotation; the `timestamp` inside the signed body must be within 300 seconds (and `X-Timestamp` too when sent); `event_id` is the delivery id. Only `status.updated` and `data.updated` of user sessions ring the bell, with the environment and the session id; a session the ramp never started is ignored, and so is one whose row belongs to the other environment. The gateway waits for the translation (as for Circle): when Didit can't be asked the answer is a 502 and Didit delivers again (twice, after about one and four minutes); the sweep is the net under that. The canonical JSON is rebuilt by a small reader of its own (`DiditCanonicalJson`), not by untyped JSON elements: it is not payload reading (the typed `WebhookEnvelope` does that).
 
-**Codes added:** `ramp.blocked` (403), `ramp.kyc_unavailable` (502), `ramp.kyc_not_configured` (503), `ramp.kyc_attempts_exceeded` (429), `ramp.merchant_kyc_required` (409). `ramp.identity_in_use` is a reason code on the verification, not an HTTP error.
+**Codes added:** `ramp.blocked` (403), `ramp.kyc_unavailable` (502), `ramp.kyc_not_configured` (503), `ramp.kyc_attempts_exceeded` (429), `ramp.merchant_kyc_required` (409); 2027-01-01: `ramp.verification_not_held`, `ramp.verification_changed`, `ramp.verification_held`, `ramp.verification_reset_needs_approval`, `ramp.verification_approval_not_needed` (all 409). `ramp.identity_in_use` is a reason code on the verification, not an HTTP error.
 
 **Assumptions about Didit** (from the docs on 2026-11-22; to confirm against real sessions):
 
@@ -1004,12 +1155,13 @@ What the code does where it differs from, or settles, what is written above. Dec
 - The body's `timestamp` is always present and equals `X-Timestamp`; the ramp checks the signed one in the body.
 - `id_verifications[].document_type` is stable for one document across sessions (it is Didit's human-readable class, "Identity Card"); a change of wording would change identity keys.
 - The decision's `vendor_data` echoes what the session was created with.
+- Didit leaves sessions with the **same** `vendor_data` out of `matches` (its ID and liveness reports, read 2027-01-01). A user's own earlier checks are `user:<id>` too, so Didit never links a new approval to them: `linkedSessions` stays empty and `approved_session_id` stays the older session, which is the safe side. Recovery checks aren't affected: they run as `recovery:<caseId>`, so the owner's `user:<id>` session can be matched and `SAME` stays possible.
 - `GET /v3/session/{id}/features/overrides/` says whether the person finished the flow (`person_in_flow`, `flow_finished_at`): see "As built: submitted" for what is unconfirmed.
 - A decline's cause can be read from the per-feature `status` (`Declined`) of `id_verifications`, `liveness_checks`, `face_matches`, `aml_screenings`.
 - Didit answers a 5xx from us by redelivering; a `Rejected` (400) from us is not retried, which is what an unreadable delivery should get.
 - Non-whole floats in a delivery are written as Python's shortest form (the canonical form keeps them as written).
 
-**To configure in Didit's console** (each application, sandbox and live): a webhook destination with URL `https://<api host>/v1/hooks/didit`, version `v3`, event `status.updated` (and `data.updated` if reviewers edit sessions); its `secret_shared_key` is that environment's `DIDIT_*_WEBHOOK_SECRET`. If the application has allowed domains, add the merchant portal's origin (the callback). The user workflow ("Basic KYC") must be published. Recommended in the workflows: decline duplicate faces, since a second document for the same person gives a second identity key.
+**To configure in Didit's console** (each application, sandbox and live): a webhook destination with URL `https://<api host>/v1/hooks/didit`, version `v3`, event `status.updated` (and `data.updated` if reviewers edit sessions); its `secret_shared_key` is that environment's `DIDIT_*_WEBHOOK_SECRET`. If the application has allowed domains, add the merchant portal's origin (the callback). The user workflow ("Basic KYC") must be published. Recommended in the user and merchant workflows: send duplicate faces to **Review**, not Decline (2027-01-01; it was Decline). A decline for a duplicate is `not_approved`, so an honest person with a user and a merchant account, or one who starts again on a new account, would be left with support only. One identity still can't verify two accounts of a kind: the person key refuses it without Didit's help. **The recovery workflow is the exception:** it must report people seen before and never decline them, because an owner always is one; it needs the document, the liveness and the face match, all three.
 
 **The verified badge (2026-11-24, decision of that day).** Every move of a **user's live** row (an approval, a decline or expiry after one, a reviewer taking it back, a barred refusal) and a staff reset of one publish `ramp.UserVerificationChanged` `{ userId, verified, verifiedAt?, changedAt }` on `events:ramp`: the state, never a document or the identity key. Sandbox rows and merchants never publish it. A move writes the outbox row in its own transaction (`Verifications.moved`, `refuseBarred`, `ResetVerification`); an approval right after it commits, since the identity claim's unique violation can't share a transaction. `ramp.announce-verifications` (every 6 hours) says it again for every user's live row that moved in the last 14 days, which covers that gap and backfilled the live approvals made before the event. Identity consumes it (the account's verification, support-recovery eligibility) and users shows the badge; see identity.md → "The verified badge". No ramp migration.
 
@@ -2026,3 +2178,26 @@ People staff open it to top up with a company instead of a merchant ([payments.m
 - **One open order a person**, over both directions and both routes.
 - **Bound here for payments:** `TopUpListener`: `order.updated` with `route` `PARTNER`, the pushes, and the one reminder (`reminder` `DID_YOU_PAY`).
 - **Codes added:** `ramp.partner_kyc_required`, `ramp.partner_kyc_refused` (403), `ramp.prompt_not_available`, `ramp.confirm_not_available`, `ramp.mpesa_code_not_needed` (409), `ramp.mpesa_code_invalid` (400).
+
+## As built: a payment partner's own identity check (2027-01-01, `feat/onramp-kyc-2`)
+
+The rules, the consent and the state are in payments ([payments.md](payments.md) → "The partner's identity check"). Here are the routes and our word on the person. Closed until staff open topping up.
+
+- **R11** `GET /ramp/partner-kyc`, `POST /ramp/partner-kyc/consent` `{version}`, `GET /ramp/partner-kyc/page` (`no-store`). For the app: `docs/mobile-integration.md` → "Topping up through a payment partner".
+- **Bound here for payments:** `PartnerKycPolicy` and `PartnerKycListener` (sends `ramp`/`partner_kyc.updated` `{network, state}`, never pushed).
+- **`PartnerKycStandings`, from our rows:** blocked → `BLOCKED`; not verified → `IDENTITY_REQUIRED`; on the mainnet also `CANT_SAY` where the network's checks are simulated, or for a row without a session or an `identity_key`.
+- **And from Didit, asked before anything reaches the partner:** the approval must still stand and carry no sign of another account. Known elsewhere, a shared face, a doubt about it or a screening that didn't simply pass → `UNDER_REVIEW`. No answer, an answer about somebody else, or one we can't read → `CANT_SAY`. Both are an ERROR line. Afterwards our rows are read once more, as a block may have come meanwhile.
+- **Verified before the person key (V21):** the same answer from Didit gives them theirs (`PersonKeys`), at their first contact with the partner after they agreed. No new check starts and only the HMAC is kept. It must show the very document their `identity_key` was made from, and its ID number; else `CANT_SAY`. Written under the lock a block takes. A block on either key, another account holding the key, or **any block whose person isn't known** (`blocks.person_key` is null) → nothing is written, nobody is barred, `UNDER_REVIEW`. Left open until `RekeyIdentities` is run: when an account is barred, its owner's other one from before the key goes on with everything else until it gets its own. Counts for staff:
+
+  ```sql
+  SELECT count(*) AS verified, count(*) FILTER (WHERE person_key IS NULL) AS without_key FROM ramp.verifications
+  WHERE environment = 'LIVE' AND subject_kind = 'USER' AND status = 'VERIFIED';
+  -- above 0: everybody without a key is held
+  SELECT count(*) FROM ramp.blocks WHERE identity_key IS NOT NULL AND person_key IS NULL;
+  ```
+- **Whose document a block is on** (V21, `ramp.blocks.person_key`). Every block on an identity carries the person key of whoever holds that document, where an approval gave it; blocks from before it have none. It bars the person by itself, so of one person's two barred accounts either block is enough. A block that had none gets it when the same document is barred again with its person, whichever account that comes from. Barring somebody verified before the person key (`BlockUser`) writes the block first and then reads their own approval for the key; when Didit can't say, the log has `blocks.block-user` `person_unknown`, and barring them again tries again.
+- **An approval Didit has taken back** is applied at once, as its webhook would: the person loses their verification for the whole app, not only here. Only four words take it back: declined, in review, to be redone, and the document expired. A finished approval that reads as unfinished or run out changes nothing: `CANT_SAY`, and staff are told.
+- **Remembered for 30 seconds** on each server: an `UNDER_REVIEW` or a `CANT_SAY`, for that approval, so tapping again doesn't ask Didit again. A yes never is. Staff hear of each cause once an hour for one person.
+- On the testnet our rows are enough. Its checks are simulated and no real partner works there.
+- No detail of the person leaves the ramp. `approvedPerson` has no caller.
+- **Codes added:** `ramp.partner_kyc_closed` (403), `ramp.partner_kyc_unavailable` (502).
