@@ -29,7 +29,8 @@ import java.time.format.DateTimeFormatter
  * decided 2026-12-31). [NOT_NATIONAL_IDS] are cards Didit also calls `Identity Card` that aren't one.
  *
  * **Seen before.** Didit's duplicate warnings can mean somebody barred coming back. They are ignored only when every
- * session it matched, by document or by face, is this same person's; anything else is staff's to decide.
+ * session it matched, by document or by face, is this same person's; anything else is staff's to decide. So are a
+ * blocklist, and signs of a forgery or an attack on any of the checks ([DiditWarnings]).
  *
  * **Names.** Didit splits the same three names differently: the ID gives `A` + `B C`, the passport `A B` + `C`. Both
  * give the same first word and the same last word, so those are the first and last name and the middle one is left
@@ -39,13 +40,17 @@ internal object DiditPersonRules {
     fun personOf(reply: PersonReply): ApprovedPerson {
         if (reply.status != APPROVED) return unclear(UnclearPerson.NOT_APPROVED)
         if (isKnownElsewhere(reply)) return unclear(UnclearPerson.KNOWN_ELSEWHERE)
+        if (warningsOf(reply).any { DiditWarnings.riskOf(it.risk) in SUSPECT }) {
+            return unclear(UnclearPerson.DOCUMENT_SUSPECT)
+        }
         val document =
             reply.idVerifications
                 .orEmpty()
                 .filter { it.status == APPROVED }
                 .singleOrNull() ?: return unclear(UnclearPerson.NOT_ONE_DOCUMENT)
         val kind = kindOf(document) ?: return unclear(UnclearPerson.DOCUMENT_NOT_PROVEN)
-        if (document.warnings.orEmpty().any { it.risk !in DUPLICATES }) return unclear(UnclearPerson.DOCUMENT_DOUBTED)
+        val isDoubted = document.warnings.orEmpty().any { !DiditWarnings.isExplained(it) }
+        if (isDoubted) return unclear(UnclearPerson.DOCUMENT_DOUBTED)
 
         val idNumber = idNumberOf(document, kind) ?: return unclear(UnclearPerson.ID_NUMBER)
         val (firstName, lastName) = namesOf(document) ?: return unclear(UnclearPerson.NAMES)
@@ -103,7 +108,7 @@ internal object DiditPersonRules {
             isLivenessApproved = areApproved(selfies.map { it.status }),
             isFaceMatchApproved = areApproved(faces.map { it.status }),
             isDoubted = warnings.any { it.risk !in DUPLICATES },
-            hasEveryMatch = seen.none { (warned, matches) -> mayHideOne(warned, matches) },
+            hasEveryMatch = seen.none { (warned, matches) -> mayHideOne(warned, matches) { it.risk in DUPLICATES } },
             documentMatches = documents.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
             faceMatches = selfies.flatMap { it.matches.orEmpty() }.map { matchOf(it) },
         )
@@ -114,8 +119,12 @@ internal object DiditPersonRules {
     private fun matchOf(match: PersonMatch) = KycMatch(match.vendorData, match.sessionId, match.isBlocklisted)
 
     /** Didit warned of somebody and named nobody, or its list is full. */
-    private fun mayHideOne(warnings: List<Warning>?, matches: List<PersonMatch>?): Boolean {
-        val isWarned = warnings.orEmpty().any { it.risk in DUPLICATES }
+    private fun mayHideOne(
+        warnings: List<Warning>?,
+        matches: List<PersonMatch>?,
+        isDuplicate: (Warning) -> Boolean,
+    ): Boolean {
+        val isWarned = warnings.orEmpty().any(isDuplicate)
         return (isWarned && matches.isNullOrEmpty()) || matches.orEmpty().size >= MOST_MATCHES
     }
 
@@ -156,16 +165,36 @@ internal object DiditPersonRules {
 
     private fun unclear(reason: UnclearPerson) = ApprovedPerson.Unclear(reason)
 
-    /** A duplicate warning or a match, unless all of them are this person's own sessions and none may be missing. */
+    /**
+     * On a blocklist, seen under another identity, or a duplicate or a match, unless all the matches are this person's
+     * own sessions and none may be missing.
+     */
     private fun isKnownElsewhere(reply: PersonReply): Boolean {
+        if (warningsOf(reply).any { isSomebodyElse(it) }) return true
         val checks =
             reply.idVerifications.orEmpty().map { it.warnings to it.matches } +
                 reply.livenessChecks.orEmpty().map { it.warnings to it.matches }
         return checks.any { (warnings, found) ->
             val isOwn = found.orEmpty().all { it.vendorData == reply.vendorData && it.isBlocklisted != true }
-            !isOwn || mayHideOne(warnings, found)
+            !isOwn || mayHideOne(warnings, found, DiditWarnings::isExplained)
         }
     }
+
+    /** Whatever the matches say: a blocklist, another identity, or a duplicate whose matches aren't there to read. */
+    private fun isSomebodyElse(warning: Warning): Boolean =
+        when (DiditWarnings.riskOf(warning.risk)) {
+            DiditRisk.BLOCKLIST, DiditRisk.OTHER_IDENTITY -> true
+            DiditRisk.DUPLICATE -> !DiditWarnings.isExplained(warning)
+            else -> false
+        }
+
+    private fun warningsOf(reply: PersonReply): List<Warning> =
+        (
+            reply.idVerifications.orEmpty().map { it.warnings } +
+                reply.livenessChecks.orEmpty().map { it.warnings } +
+                reply.faceMatches.orEmpty().map { it.warnings } +
+                reply.ipAnalyses.orEmpty().map { it.warnings }
+        ).flatMap { it.orEmpty() }
 
     private fun kindOf(document: PersonDocument): KycDocumentKind? =
         when {
@@ -183,7 +212,11 @@ internal object DiditPersonRules {
 
     private val NOT_NATIONAL_IDS = setOf("REFUGEE_ID_CARD", "DIPLOMATIC_ID_CARD")
 
-    /** The warnings [isKnownElsewhere] answers for; they say nothing about how well the document was read. */
+    /** What [personOf] leaves to staff before it reads anything. */
+    private val SUSPECT =
+        DiditRisk.entries.toSet() - DiditRisk.ORDINARY - DiditRisk.DUPLICATE
+
+    /** For [proofsOf], the duplicates its caller judges by their matches; any other warning is a doubt. */
     private val DUPLICATES = setOf("POSSIBLE_DUPLICATED_USER", "DUPLICATED_FACE")
 
     /** Didit lists at most this many matches, so a full list may be hiding somebody else's. */

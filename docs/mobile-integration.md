@@ -792,6 +792,8 @@ A partner merchant sells the USDC; Circaso's engine picks one who is online with
 | `session_expired` | "Your verification wasn't finished in time. Start again when you're ready." |
 | `resubmission_requested` | "We need one more thing to finish verifying you." |
 
+Since 2027-01-01 `not_approved` covers more declines (a blocklist, an attack on the camera, an age outside the limits). Nothing in the app changes: never say which, and offer support.
+
 An unknown `reason` (a newer backend): use the line for `declined` when `canStart`, else the one for `not_approved`.
 
 **Errors** (the envelope's `code`; the server's `message` is already a calm sentence and safe to show):

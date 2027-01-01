@@ -54,6 +54,8 @@ internal data class DecisionReply(
     @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
     @SerialName("aml_screenings") val amlScreenings: List<FeatureResult>? = null,
+    /** The network and device the session came from. */
+    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
 ) {
     override fun toString(): String = "DecisionReply(***)"
 }
@@ -95,6 +97,8 @@ internal data class PersonReply(
     @SerialName("vendor_data") val vendorData: String? = null,
     @SerialName("liveness_checks") val livenessChecks: List<PersonLiveness>? = null,
     @SerialName("id_verifications") val idVerifications: List<PersonDocument>? = null,
+    @SerialName("face_matches") val faceMatches: List<FeatureResult>? = null,
+    @SerialName("ip_analyses") val ipAnalyses: List<FeatureResult>? = null,
 ) {
     override fun toString(): String = "PersonReply(***)"
 }
@@ -166,9 +170,15 @@ internal data class FlowReply(
     @SerialName("flow_finished_at") val flowFinishedAt: String? = null,
 )
 
-/** A risk signal on a feature: `risk` is Didit's stable code (`DOCUMENT_EXPIRED`). */
+/**
+ * A risk signal on a feature: [risk] is Didit's stable code (`DOCUMENT_EXPIRED`), [logType] what the workflow did with
+ * it: `error` (declined for it), `warning` (sent to review) or `information` (only noted).
+ */
 @Serializable
-internal data class Warning(val risk: String = "")
+internal data class Warning(
+    val risk: String = "",
+    @SerialName("log_type") val logType: String? = null,
+)
 
 /**
  * A webhook delivery's envelope: who sent what about which session. The `decision` it may carry is never read: the

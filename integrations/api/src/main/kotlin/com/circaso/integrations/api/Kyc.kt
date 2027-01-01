@@ -129,6 +129,12 @@ enum class KycDeclineReason {
 
     /** A screening hit (sanctions, politically exposed people). Never said to the person as such. */
     SCREENING,
+
+    /**
+     * Another try must not be offered: a blocklist, an attack on the camera or the selfie, somebody else's identity,
+     * an age outside the limits, or a risk we don't know. Never said to the person as such.
+     */
+    REFUSED,
     OTHER,
 }
 
@@ -213,6 +219,12 @@ enum class UnclearPerson {
      * barred coming back, so staff decide: nothing is sent and the person isn't sent on to a partner's own check.
      */
     KNOWN_ELSEWHERE,
+
+    /**
+     * The provider saw signs of a forgery or an attack, on the document, the selfie or the device, or gave a risk we
+     * don't know. Staff decide, as above.
+     */
+    DOCUMENT_SUSPECT,
 
     /** No approved document, or more than one: it can't be said which speaks for the person. */
     NOT_ONE_DOCUMENT,

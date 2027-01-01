@@ -651,6 +651,7 @@ class RecoveryChecksTest {
                     KycDeclineReason.LIVENESS to RecoveryReason.LIVENESS,
                     KycDeclineReason.FACE_MATCH to RecoveryReason.FACE_MATCH,
                     KycDeclineReason.SCREENING to RecoveryReason.NOT_APPROVED,
+                    KycDeclineReason.REFUSED to RecoveryReason.NOT_APPROVED,
                     KycDeclineReason.OTHER to RecoveryReason.DECLINED,
                 )
             start()

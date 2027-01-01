@@ -102,6 +102,7 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 is Resource.Success -> read.data
             }
         val status = statusOf(reply.status) ?: return Resource.error(IntegrationError.Unavailable(VENDOR))
+        if (status == KycStatus.APPROVED || status == KycStatus.DECLINED) logUnknownRisks(reply, environment)
         return Resource.success(
             KycDecision(
                 status = status,
@@ -112,6 +113,12 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                 proofs = if (status == KycStatus.APPROVED) DiditPersonRules.proofsOf(reply) else null,
             ),
         )
+    }
+
+    /** A code Didit added since we read its documentation is taken strictly, so somebody has to look it up. */
+    private fun logUnknownRisks(reply: DecisionReply, environment: KycEnvironment) {
+        val codes = DiditWarnings.unknownIn(warningsOf(reply))
+        if (codes.isNotEmpty()) log.warn("didit risk not known to us: environment={} risks={}", environment, codes)
     }
 
     override suspend fun approvedPerson(environment: KycEnvironment, sessionId: String): Resource<ApprovedPerson> {
@@ -290,19 +297,43 @@ internal class DiditKyc(private val accounts: Map<KycEnvironment, DiditAccount>)
                     }
                 }
 
-        /** Which check declined the session, as far as a person may be told; never Didit's own wording. */
+        /**
+         * Why the session was declined, as far as a person may be told; never Didit's own wording. What ends it comes
+         * before what another try may settle, so that a screening hit or an attack isn't hidden behind a bad picture.
+         */
         private fun declineReasonOf(reply: DecisionReply): KycDeclineReason {
             val documents = reply.idVerifications.orEmpty()
             val isExpired = documents.any { check -> check.warnings.orEmpty().any { it.risk == DOCUMENT_EXPIRED } }
             return when {
+                reply.amlScreenings.orEmpty().any { isHit(it) } -> KycDeclineReason.SCREENING
+                isRefused(reply) -> KycDeclineReason.REFUSED
                 isExpired -> KycDeclineReason.DOCUMENT_EXPIRED
                 documents.any { it.status == DECLINED } -> KycDeclineReason.DOCUMENT
                 reply.livenessChecks.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.LIVENESS
                 reply.faceMatches.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.FACE_MATCH
-                reply.amlScreenings.orEmpty().any { it.status == DECLINED } -> KycDeclineReason.SCREENING
                 else -> KycDeclineReason.OTHER
             }
         }
+
+        private fun isHit(screening: FeatureResult): Boolean =
+            screening.status == DECLINED ||
+                screening.warnings.orEmpty().any { DiditWarnings.riskOf(it.risk) == DiditRisk.SCREENING }
+
+        private fun isRefused(reply: DecisionReply): Boolean {
+            val matches =
+                reply.idVerifications.orEmpty().flatMap { it.matches.orEmpty() } +
+                    reply.livenessChecks.orEmpty().flatMap { it.matches.orEmpty() }
+            return matches.any { it.isBlocklisted == true } || warningsOf(reply).any { DiditWarnings.isFinal(it) }
+        }
+
+        private fun warningsOf(reply: DecisionReply): List<Warning> =
+            (
+                reply.idVerifications.orEmpty().map { it.warnings } +
+                    reply.livenessChecks.orEmpty().map { it.warnings } +
+                    reply.faceMatches.orEmpty().map { it.warnings } +
+                    reply.amlScreenings.orEmpty().map { it.warnings } +
+                    reply.ipAnalyses.orEmpty().map { it.warnings }
+            ).flatMap { it.orEmpty() }
 
         /**
          * The names of the fields a `400` complains about (`workflow_id`, `vendor_data`, `callback`, `detail`), for

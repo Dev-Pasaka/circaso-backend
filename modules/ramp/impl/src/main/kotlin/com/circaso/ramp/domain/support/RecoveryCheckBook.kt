@@ -246,7 +246,7 @@ class RecoveryCheckBook(
             KycDeclineReason.DOCUMENT_EXPIRED -> RecoveryReason.DOCUMENT_EXPIRED
             KycDeclineReason.LIVENESS -> RecoveryReason.LIVENESS
             KycDeclineReason.FACE_MATCH -> RecoveryReason.FACE_MATCH
-            KycDeclineReason.SCREENING -> RecoveryReason.NOT_APPROVED
+            KycDeclineReason.SCREENING, KycDeclineReason.REFUSED -> RecoveryReason.NOT_APPROVED
             KycDeclineReason.OTHER, null -> RecoveryReason.DECLINED
         }
 

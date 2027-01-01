@@ -256,6 +256,22 @@ class KycTest {
         }
 
     @Test
+    fun `a refusal ends in support, and a reviewer at the provider can still turn it round`() =
+        runTest {
+            ramp.requireKyc()
+            start()
+            ramp.didit.decline(session(), KycDeclineReason.REFUSED)
+            ramp.webhook(session())
+            assertEquals("not_approved", status().verification.reason?.code)
+            assertFalse(status().verification.canStart)
+            assertNull(start().link)
+
+            ramp.didit.approve(session(), id)
+            ramp.webhook(session())
+            assertEquals(KycState.VERIFIED, status().verification.state)
+        }
+
+    @Test
     fun `a session in review waits with nothing to do, then follows the reviewer's decision`() =
         runTest {
             ramp.requireKyc()

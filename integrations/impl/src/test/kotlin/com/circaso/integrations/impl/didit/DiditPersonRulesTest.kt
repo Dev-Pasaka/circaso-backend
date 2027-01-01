@@ -186,9 +186,83 @@ class DiditPersonRulesTest {
     }
 
     @Test
-    fun `a doubt about the document refuses it, one we don't know included`() {
-        for (risk in listOf("MRZ_VALIDATION_FAILED", "DATA_INCONSISTENT", "SOMETHING_NEW")) {
+    fun `a doubt about how the document was read refuses it`() {
+        for (risk in listOf("MRZ_VALIDATION_FAILED", "IMAGE_TOO_BLURRY", "DOCUMENT_NUMBER_FORMAT_MISMATCH")) {
             assertUnclear(UnclearPerson.DOCUMENT_DOUBTED, idCard.copy(warnings = listOf(Warning(risk))))
+        }
+    }
+
+    /** An approved session of `user:1` with [risk] on one of its checks. */
+    private fun warned(risk: String, vararg matches: PersonMatch): Map<String, ApprovedPerson> {
+        val warnings = listOf(Warning(risk, "information"))
+        val reply = PersonReply("Approved", vendorData = "user:1", idVerifications = listOf(idCard))
+        val document = idCard.copy(warnings = warnings, matches = matches.toList())
+        return mapOf(
+            "document" to reply.copy(idVerifications = listOf(document)),
+            "selfie" to reply.copy(livenessChecks = listOf(PersonLiveness(warnings, matches.toList()))),
+            "face match" to reply.copy(faceMatches = listOf(FeatureResult("Approved", warnings))),
+            "device" to reply.copy(ipAnalyses = listOf(FeatureResult("Approved", warnings))),
+        ).mapValues { (_, it) -> DiditPersonRules.personOf(it) }
+    }
+
+    @Test
+    fun `signs of a forgery or an attack are for staff, wherever they are and a risk we don't know included`() {
+        val signs =
+            listOf(
+                "PORTRAIT_MANIPULATION_DETECTED",
+                "SCREEN_CAPTURE_DETECTED",
+                "DATA_INCONSISTENT",
+                "INJECTION_ATTACK_DETECTED",
+                "FACE_MATCHES_LIVENESS_ATTACK",
+                "DEVICE_LINKED_TO_LIVENESS_ATTACK",
+                "SOMETHING_NEW",
+            )
+        for (risk in signs) {
+            for ((check, read) in warned(risk)) {
+                assertEquals(ApprovedPerson.Unclear(UnclearPerson.DOCUMENT_SUSPECT), read, "$risk on the $check")
+            }
+        }
+        val unreadable = idCard.copy(warnings = listOf(Warning("SPECIMEN_DOCUMENT_DETECTED")), personalNumber = null)
+        assertUnclear(UnclearPerson.DOCUMENT_SUSPECT, unreadable, passport)
+    }
+
+    @Test
+    fun `a blocklist or another identity is somebody known elsewhere, whatever the matches say`() {
+        val own = PersonMatch("user:1", isBlocklisted = false)
+        val risks =
+            listOf(
+                "ID_DOCUMENT_IN_BLOCKLIST",
+                "FACE_IN_BLOCKLIST",
+                "POSSIBLE_FACE_IN_BLOCKLIST",
+                "POSSIBLE_FRONT_CAMERA_FACE_IN_BLOCKLIST",
+                "DEVICE_FINGERPRINT_IN_BLOCKLIST",
+                "DUPLICATED_FACE_NAME_MISMATCH",
+                "DUPLICATED_FACE_DOCUMENT_MISMATCH",
+                "FRONT_CAMERA_DUPLICATED_FACE",
+            )
+        for (risk in risks) {
+            for ((check, read) in warned(risk, own)) {
+                assertEquals(ApprovedPerson.Unclear(UnclearPerson.KNOWN_ELSEWHERE), read, "$risk on the $check")
+            }
+        }
+        val possible = "POSSIBLE_DUPLICATED_FACE"
+        assertIs<ApprovedPerson.Found>(warned(possible, own).getValue("selfie"), "their own")
+        val nobody = warned(possible).getValue("selfie")
+        assertEquals(ApprovedPerson.Unclear(UnclearPerson.KNOWN_ELSEWHERE), nobody, "a warning that names nobody")
+    }
+
+    @Test
+    fun `the log names a code we don't know, and nothing that isn't shaped like one`() {
+        val risks = listOf("SOMETHING_NEW", "IMAGE_TOO_BLURRY", "Invented Name 12345678", "")
+        assertEquals(setOf("SOMETHING_NEW"), DiditWarnings.unknownIn(risks.map { Warning(it) }))
+    }
+
+    @Test
+    fun `an ordinary selfie or network warning on an approved session changes nothing`() {
+        for (risk in listOf("LOW_FACE_LUMINANCE", "FACE_MATCH_MAX_ATTEMPTS_EXCEEDED", "PRIVATE_NETWORK_DETECTED")) {
+            for (check in listOf("selfie", "face match", "device")) {
+                assertIs<ApprovedPerson.Found>(warned(risk).getValue(check), "$risk on the $check")
+            }
         }
     }
 

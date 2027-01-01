@@ -417,12 +417,96 @@ class DiditKycTest {
             assertIs<IntegrationError.Unavailable>((unreachable as Resource.Error).error)
         }
 
+    private fun reason(features: String) =
+        (decision("""{"session_id":"$sessionId","status":"Declined",$features}""") as Resource.Success)
+            .data.declineReason
+
+    /** The reason of a session whose [check] was declined with [risk], at Didit's [level] (`log_type`). */
+    private fun reason(
+        check: String,
+        risk: String,
+        level: String? = "error",
+    ): KycDeclineReason? {
+        val logType = level?.let { ""","log_type":"$it"""" }.orEmpty()
+        return reason(""""$check":[{"status":"Declined","warnings":[{"risk":"$risk"$logType}]}]""")
+    }
+
+    @Test
+    fun `a blocklist, an attack, another identity or an age isn't tried again`() {
+        val refused =
+            mapOf(
+                "id_verifications" to
+                    listOf(
+                        "ID_DOCUMENT_IN_BLOCKLIST",
+                        "FRONT_CAMERA_FACE_IN_BLOCKLIST",
+                        "PORTRAIT_MANIPULATION_DETECTED",
+                        "PUBLIC_DOCUMENT_IMAGE_DETECTED",
+                        "SPECIMEN_DOCUMENT_DETECTED",
+                        "MINIMUM_AGE_NOT_MET",
+                        "POSSIBLE_DUPLICATED_USER",
+                    ),
+                "liveness_checks" to
+                    listOf(
+                        "FACE_IN_BLOCKLIST",
+                        "LIVENESS_FACE_ATTACK",
+                        "VIRTUAL_CAMERA_DETECTED",
+                        "DUPLICATED_FACE",
+                        "DUPLICATED_FACE_NAME_MISMATCH",
+                        "AGE_BELOW_MINIMUM",
+                    ),
+                "face_matches" to listOf("INJECTION_ATTACK_DETECTED", "FRAME_INJECTION_SUSPECTED"),
+                "ip_analyses" to listOf("DEVICE_FINGERPRINT_IN_BLOCKLIST", "IP_ADDRESS_IN_BLOCKLIST"),
+            )
+        for ((check, risks) in refused) {
+            for (risk in risks) assertEquals(KycDeclineReason.REFUSED, reason(check, risk), "$risk on $check")
+        }
+    }
+
+    @Test
+    fun `a risk we don't know, or one without its level, is taken as the strict case`() {
+        assertEquals(KycDeclineReason.REFUSED, reason("id_verifications", "SOMETHING_NEW"))
+        assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", "SOMETHING_NEW", level = "warning"))
+        assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", "DUPLICATED_FACE", level = null))
+        assertEquals(KycDeclineReason.REFUSED, reason("ip_analyses", "DEVICE_APP_TAMPERED", level = "new"))
+    }
+
+    @Test
+    fun `what didit only noted didn't decline anybody, except a blocklist or a proven attack`() {
+        for (risk in listOf("SOMETHING_NEW", "VIRTUAL_CAMERA_DETECTED", "DUPLICATED_FACE_NAME_MISMATCH")) {
+            assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", risk, "information"), risk)
+        }
+        // Somebody who is both a user and a merchant is a duplicate to Didit: that alone ends nothing.
+        assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", "DUPLICATED_FACE", "warning"))
+        for (risk in listOf("POSSIBLE_FACE_IN_BLOCKLIST", "INJECTION_ATTACK_DETECTED")) {
+            assertEquals(KycDeclineReason.REFUSED, reason("liveness_checks", risk, "information"), risk)
+        }
+    }
+
+    @Test
+    fun `the reason that ends it is said before one that could be tried again`() {
+        val expired = """"id_verifications":[{"status":"Declined","warnings":[{"risk":"DOCUMENT_EXPIRED"}]}]"""
+        val screened = """"aml_screenings":[{"status":"Declined"}]"""
+        assertEquals(KycDeclineReason.SCREENING, reason("$expired,$screened"))
+        val possible = """"aml_screenings":[{"status":"In Review","warnings":[{"risk":"POSSIBLE_MATCH_FOUND"}]}]"""
+        assertEquals(KycDeclineReason.SCREENING, reason("$expired,$possible"))
+        val attack = """"liveness_checks":[{"status":"Declined","warnings":[{"risk":"LIVENESS_FACE_ATTACK"}]}]"""
+        assertEquals(KycDeclineReason.REFUSED, reason("$expired,$attack"))
+        val listed = """"liveness_checks":[{"status":"Declined","matches":[{"is_blocklisted":true}]}]"""
+        assertEquals(KycDeclineReason.REFUSED, reason(listed), "a blocklisted match without its warning")
+    }
+
+    @Test
+    fun `a bad picture, a doubtful copy or a low score may be tried again`() {
+        for (risk in listOf("IMAGE_TOO_BLURRY", "DATA_INCONSISTENT", "SCREEN_CAPTURE_DETECTED", "AGE_NOT_DETECTED")) {
+            assertEquals(KycDeclineReason.DOCUMENT, reason("id_verifications", risk), risk)
+        }
+        assertEquals(KycDeclineReason.LIVENESS, reason("liveness_checks", "LOW_LIVENESS_SCORE"))
+        assertEquals(KycDeclineReason.FACE_MATCH, reason("face_matches", "LOW_FACE_MATCH_SIMILARITY"))
+        assertEquals(KycDeclineReason.OTHER, reason("ip_analyses", "IP_LOCATION_NOT_ALLOWED"))
+    }
+
     @Test
     fun `a declined decision says which check declined it, in our words`() {
-        fun reason(features: String) =
-            (decision("""{"session_id":"$sessionId","status":"Declined",$features}""") as Resource.Success)
-                .data.declineReason
-
         assertEquals(
             KycDeclineReason.DOCUMENT_EXPIRED,
             reason(

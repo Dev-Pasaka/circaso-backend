@@ -721,7 +721,7 @@ class Verifications(
             KycDeclineReason.DOCUMENT_EXPIRED -> VerificationReason.DOCUMENT_EXPIRED
             KycDeclineReason.LIVENESS -> VerificationReason.LIVENESS
             KycDeclineReason.FACE_MATCH -> VerificationReason.FACE_MATCH
-            KycDeclineReason.SCREENING -> VerificationReason.NOT_APPROVED
+            KycDeclineReason.SCREENING, KycDeclineReason.REFUSED -> VerificationReason.NOT_APPROVED
             KycDeclineReason.OTHER, null -> VerificationReason.DECLINED
         }
 
